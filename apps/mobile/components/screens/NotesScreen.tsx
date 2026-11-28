@@ -36,6 +36,7 @@ import {
   parseEllieSuggestions,
   queueEllieSuggestion,
 } from '../../lib/ai/ellieSuggestions';
+import { setEllieOpenNote } from '../../lib/ai/ellieCurrentNote';
 import { createRendererEllieVault } from '../../lib/ai/ellieVault';
 import { convertNoteFormat, formatConversionBetween, willConvertFormat } from '../../lib/notes/renameTarget';
 import { linkRewriteKind, renamedPath, rewriteCanvasLinks, rewriteNoteLinks } from '../../lib/notes/linkRewrite';
@@ -829,6 +830,14 @@ export function NotesScreen({
   // leurs pastilles, pas à chaque frappe.
   const notePathList = useMemo(() => flattenNotes(tree).map((note) => note.relPath), [tree]);
   const activeNoteRelPath = activeNote?.relPath ?? null;
+  // La page Ellie (section de la barre latérale) ne voit pas cet écran :
+  // on lui publie la note ouverte (notes texte uniquement — jamais un
+  // canvas/graphique, où « Insérer dans la note » corromprait le fichier).
+  const activeNoteName = activeNote?.name ?? null;
+  const activeNoteIsText = activeNoteRelPath ? /\.mdx?$/i.test(activeNoteRelPath) : false;
+  useEffect(() => {
+    setEllieOpenNote(activeNoteRelPath && activeNoteName !== null && activeNoteIsText ? { relPath: activeNoteRelPath, name: activeNoteName } : null);
+  }, [activeNoteRelPath, activeNoteName, activeNoteIsText]);
   const isWikilinkResolved = useMemo(
     () => createWikilinkResolver(flattenNotes(tree), activeNoteRelPath).isResolved,
     [tree, activeNoteRelPath],
