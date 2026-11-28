@@ -809,12 +809,15 @@ declare global {
     occurrences?: OccurrencesBridge;
     search?: SearchBridge;
     // Proxy HTTP du chat Ellie (process principal, voir electron/ellieProxy.ts).
+    // Pas d'AbortSignal ici : le pont le clone en objet plat. L'annulation
+    // passe par `abort(id)` depuis le renderer (createElectronEllieHttp).
     ellie?: {
-      request: (input: { url: string; method: string; headers: Record<string, string>; body?: string }) => Promise<{ ok: boolean; status: number; text: string }>;
+      request: (input: { id?: string; url: string; method: string; headers: Record<string, string>; body?: string }) => Promise<{ ok: boolean; status: number; text: string }>;
       streamLines: (
-        input: { url: string; method: string; headers: Record<string, string>; body: string; signal?: AbortSignal },
+        input: { id: string; url: string; method: string; headers: Record<string, string>; body: string },
         onLine: (line: string) => void,
       ) => Promise<{ ok: boolean; status: number; text: string }>;
+      abort: (id: string) => void;
     };
   }
 }

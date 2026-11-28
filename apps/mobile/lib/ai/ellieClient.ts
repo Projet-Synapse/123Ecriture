@@ -10,6 +10,8 @@
 // Invariants :
 //   • Timeouts : 15 s pour la liste / le test, 5 min pour un tour de chat
 //     (chargement d'un modèle). Annulation via AbortSignal (bouton Stop).
+//     Sur le bureau, le signal reste dans le renderer : contextBridge le
+//     clone en objet plat (sans addEventListener).
 //   • Erreurs LISIBLES : timeout, CORS (conseil OLLAMA_ORIGINS=*),
 //     modèle introuvable, serveur injoignable.
 //   • Le flux est parsé comme NDJSON (Ollama) ou SSE (OpenAI).
@@ -95,21 +97,88 @@ export function formatEllieError(error: unknown, settings?: AiChatSettings): str
 function withTimeout(signal: AbortSignal | undefined, ms: number): { signal: AbortSignal; cancel: () => void } {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new DOMException('timeout', 'AbortError')), ms);
-  const onAbort = () => ctrl.abort(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
-  if (signal) {
-    if (signal.aborted) onAbort();
-    else signal.addEventListener('abort', onAbort, { once: true });
-  }
+  const onAbort = () => ctrl.abort((isAbortSignal(signal) ? signal.reason : undefined) ?? new DOMException('Aborted', 'AbortError'));
+  const stop = listenForAbort(signal, onAbort);
   return {
     signal: ctrl.signal,
     cancel: () => {
       clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
+      stop();
     },
   };
 }
 
-// fetch standard → EllieHttp (navigateur, tests, Node 18+).
+function isAbortSignal(value: unknown): value is AbortSignal {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as AbortSignal).addEventListener === 'function' &&
+    typeof (value as AbortSignal).removeEventListener === 'function'
+  );
+}
+
+function nativeSignal(signal: unknown): AbortSignal | undefined {
+  return isAbortSignal(signal) ? signal : undefined;
+}
+
+function listenForAbort(signal: AbortSignal | undefined, onAbort: () => void): () => void {
+  if (!isAbortSignal(signal)) return () => undefined;
+  if (signal.aborted) {
+    onAbort();
+    return () => undefined;
+  }
+  signal.addEventListener('abort', onAbort, { once: true });
+  return () => signal.removeEventListener('abort', onAbort);
+}
+
+function newEllieRequestId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+// Pont Electron : le renderer écoute le signal natif et n'envoie au preload
+// que des données cloneables (url, id, corps) plus un appel `abort(id)`.
+export type EllieBridgeApi = {
+  request: (input: { id?: string; url: string; method: string; headers: Record<string, string>; body?: string }) => Promise<EllieHttpResult>;
+  streamLines: (
+    input: { id: string; url: string; method: string; headers: Record<string, string>; body: string },
+    onLine: (line: string) => void,
+  ) => Promise<EllieHttpResult>;
+  abort: (id: string) => void;
+};
+
+export function createElectronEllieHttp(api: EllieBridgeApi): EllieHttp {
+  return {
+    async request(input) {
+      const id = newEllieRequestId();
+      const stop = listenForAbort(input.signal, () => api.abort(id));
+      try {
+        return await api.request({
+          id,
+          url: input.url,
+          method: input.method,
+          headers: input.headers,
+          body: input.body,
+        });
+      } finally {
+        stop();
+      }
+    },
+    async streamLines(input, onLine) {
+      const id = newEllieRequestId();
+      const stop = listenForAbort(input.signal, () => api.abort(id));
+      try {
+        return await api.streamLines(
+          { id, url: input.url, method: input.method, headers: input.headers, body: input.body },
+          onLine,
+        );
+      } finally {
+        stop();
+      }
+    },
+  };
+}
+
+// fetch standard → EllieHttp (navigateur, tests, Node 18+, mobile).
 export function createFetchHttp(fetchFn: typeof fetch = fetch): EllieHttp {
   return {
     async request(input) {
@@ -117,7 +186,7 @@ export function createFetchHttp(fetchFn: typeof fetch = fetch): EllieHttp {
         method: input.method,
         headers: input.headers,
         body: input.body,
-        signal: input.signal,
+        signal: nativeSignal(input.signal),
       });
       const text = await res.text();
       return { ok: res.ok, status: res.status, text };
@@ -127,7 +196,7 @@ export function createFetchHttp(fetchFn: typeof fetch = fetch): EllieHttp {
         method: input.method,
         headers: input.headers,
         body: input.body,
-        signal: input.signal,
+        signal: nativeSignal(input.signal),
       });
       if (!res.ok || !res.body || typeof res.body.getReader !== 'function') {
         const text = await res.text();
@@ -417,8 +486,7 @@ export async function streamEllieChat(
 // Transport du renderer : proxy Electron s'il existe (app packagée),
 // sinon fetch direct (web, mobile, tests).
 export function resolveEllieHttp(): EllieHttp {
-  if (typeof window !== 'undefined' && window.ellie?.request) {
-    return { request: window.ellie.request, streamLines: window.ellie.streamLines };
-  }
+  const api = typeof window !== 'undefined' ? window.ellie : undefined;
+  if (api) return createElectronEllieHttp(api);
   return createFetchHttp();
 }

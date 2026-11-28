@@ -209,28 +209,34 @@ contextBridge.exposeInMainWorld('taskLists', {
 });
 
 
+// Le pont contextBridge clone les arguments (Structured Clone) : un
+// AbortSignal du renderer arrive ici comme un objet plat `{ aborted }`,
+// sans addEventListener — d'où « input.signal.addEventListener is not a
+// function » au clic sur l'ampoule (et au chat). L'écoute du signal reste
+// donc côté renderer (createElectronEllieHttp) ; on n'échange qu'un id.
 contextBridge.exposeInMainWorld('ellie', {
-  request: (input: { url: string; method: string; headers: Record<string, string>; body?: string }) =>
-    ipcRenderer.invoke('ellie:request', input),
+  request: (input: { id?: string; url: string; method: string; headers: Record<string, string>; body?: string }) =>
+    ipcRenderer.invoke('ellie:request', {
+      id: input.id,
+      url: input.url,
+      method: input.method,
+      headers: input.headers,
+      body: input.body,
+    }),
   streamLines: (
-    input: { url: string; method: string; headers: Record<string, string>; body: string; signal?: AbortSignal },
+    input: { id: string; url: string; method: string; headers: Record<string, string>; body: string },
     onLine: (line: string) => void,
   ) => {
-    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const { id } = input;
     const handler = (_event: Electron.IpcRendererEvent, payload: { id: string; line: string }) => {
       if (payload.id === id) onLine(payload.line);
     };
     ipcRenderer.on('ellie:line', handler);
-    const abort = () => ipcRenderer.send('ellie:abort', id);
-    if (input.signal) {
-      if (input.signal.aborted) abort();
-      else input.signal.addEventListener('abort', abort, { once: true });
-    }
     return ipcRenderer
       .invoke('ellie:stream', { id, url: input.url, method: input.method, headers: input.headers, body: input.body })
       .finally(() => {
         ipcRenderer.removeListener('ellie:line', handler);
-        input.signal?.removeEventListener('abort', abort);
       });
   },
+  abort: (id: string) => ipcRenderer.send('ellie:abort', id),
 });
