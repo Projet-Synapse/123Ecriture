@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  createElectronEllieHttp,
   createFetchHttp,
   formatEllieError,
   listEllieModels,
@@ -141,5 +142,122 @@ describe('listEllieModels / testEllieConnection / streamEllieChat', () => {
     );
     expect(res.ok).toBe(true);
     expect(lines.join('\n')).toContain('content');
+  });
+});
+
+describe('createElectronEllieHttp (pont contextBridge)', () => {
+  // Un AbortSignal cloné par contextBridge / Structured Clone perd ses
+  // méthodes et devient un objet plat — c'est l'erreur de l'ampoule :
+  // « input.signal.addEventListener is not a function ».
+  const clonedSignal = { aborted: false } as unknown as AbortSignal;
+
+  function mockBridge() {
+    const aborted: string[] = [];
+    const seen: { request: unknown[]; stream: unknown[] } = { request: [], stream: [] };
+    const api = {
+      request: async (input: { id?: string; url: string; method: string; headers: Record<string, string>; body?: string }) => {
+        seen.request.push(input);
+        return { ok: true, status: 200, text: JSON.stringify({ models: [{ name: 'qwen2.5:7b' }] }) };
+      },
+      streamLines: async (
+        input: { id: string; url: string; method: string; headers: Record<string, string>; body: string },
+        onLine: (line: string) => void,
+      ) => {
+        seen.stream.push(input);
+        onLine('{"message":{"content":"ok"}}');
+        return { ok: true, status: 200, text: '' };
+      },
+      abort: (id: string) => {
+        aborted.push(id);
+      },
+    };
+    return { api, aborted, seen, http: createElectronEllieHttp(api) };
+  }
+
+  it('n’appelle pas addEventListener sur un signal cloné (ampoule / chat)', async () => {
+    const { http, aborted, seen } = mockBridge();
+    const lines: string[] = [];
+    await expect(
+      http.streamLines!(
+        { url: 'http://127.0.0.1:11434/api/chat', method: 'POST', headers: {}, body: '{}', signal: clonedSignal },
+        (line) => lines.push(line),
+      ),
+    ).resolves.toMatchObject({ ok: true, status: 200 });
+    expect(lines).toEqual(['{"message":{"content":"ok"}}']);
+    expect(aborted).toEqual([]);
+    expect(seen.stream).toHaveLength(1);
+    expect(seen.stream[0]).not.toHaveProperty('signal');
+    expect(seen.stream[0]).toHaveProperty('id');
+  });
+
+  it('n’envoie pas le signal au pont pour Tester / Lister les modèles', async () => {
+    const { http, seen } = mockBridge();
+    const models = await listEllieModels(
+      { ...DEFAULT_AI_CHAT, model: 'qwen2.5:7b' },
+      http,
+      clonedSignal,
+    );
+    expect(models).toEqual(['qwen2.5:7b']);
+    expect(seen.request).toHaveLength(1);
+    expect(seen.request[0]).not.toHaveProperty('signal');
+    expect(seen.request[0]).toHaveProperty('id');
+  });
+
+  it('propage l’annulation d’un AbortSignal natif via abort(id)', async () => {
+    const ctrl = new AbortController();
+    let resolveStream: (value: { ok: boolean; status: number; text: string }) => void = () => undefined;
+    let capturedId = '';
+    const aborted: string[] = [];
+    const http = createElectronEllieHttp({
+      request: async () => ({ ok: true, status: 200, text: '{}' }),
+      streamLines: (input) => {
+        capturedId = input.id;
+        return new Promise((resolve) => {
+          resolveStream = resolve;
+        });
+      },
+      abort: (id) => aborted.push(id),
+    });
+    const pending = http.streamLines!(
+      { url: 'http://x', method: 'POST', headers: {}, body: '{}', signal: ctrl.signal },
+      () => undefined,
+    );
+    expect(capturedId).not.toBe('');
+    ctrl.abort();
+    expect(aborted).toEqual([capturedId]);
+    resolveStream({ ok: true, status: 200, text: '' });
+    await expect(pending).resolves.toMatchObject({ ok: true });
+  });
+
+  it('streamEllieChat reste utilisable avec un signal cloné', async () => {
+    const { http } = mockBridge();
+    const result = await streamEllieChat(DEFAULT_AI_CHAT, [{ role: 'user', content: 'hi' }], {
+      http,
+      signal: clonedSignal,
+    });
+    expect(result.content).toBe('ok');
+  });
+});
+
+describe('createFetchHttp (signal invalide)', () => {
+  it('ignore un signal sans addEventListener au lieu de le passer à fetch', async () => {
+    const seen: unknown[] = [];
+    const fetchFn: typeof fetch = async (_url, init) => {
+      seen.push(init?.signal);
+      return {
+        ok: true,
+        status: 200,
+        text: async () => 'ok',
+        body: null,
+      } as unknown as Response;
+    };
+    const http = createFetchHttp(fetchFn);
+    await http.request({
+      url: 'http://x',
+      method: 'GET',
+      headers: {},
+      signal: { aborted: false } as unknown as AbortSignal,
+    });
+    expect(seen).toEqual([undefined]);
   });
 });

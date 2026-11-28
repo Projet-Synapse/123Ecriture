@@ -30,11 +30,22 @@ function assertLocalAiUrl(url: string): void {
 }
 
 export function registerEllieHandlers(): void {
-  ipcMain.handle('ellie:request', async (_event, input: EllieRequest) => {
+  ipcMain.handle('ellie:request', async (_event, input: EllieRequest & { id?: string }) => {
     assertLocalAiUrl(input.url);
-    const res = await fetch(input.url, { method: input.method, headers: input.headers, body: input.body });
-    const text = await res.text();
-    return { ok: res.ok, status: res.status, text };
+    const ctrl = new AbortController();
+    if (input.id) inflight.set(input.id, ctrl);
+    try {
+      const res = await fetch(input.url, {
+        method: input.method,
+        headers: input.headers,
+        body: input.body,
+        signal: ctrl.signal,
+      });
+      const text = await res.text();
+      return { ok: res.ok, status: res.status, text };
+    } finally {
+      if (input.id) inflight.delete(input.id);
+    }
   });
 
   ipcMain.handle('ellie:stream', async (event: IpcMainInvokeEvent, payload: EllieRequest & { id: string }) => {
