@@ -20,5 +20,6 @@ export const SECTIONS: Section[] = [
   { id: 'tables', label: 'Tables', icon: '🗂️' },
   { id: 'tasks', label: 'Tâches', icon: '✅' },
   { id: 'calendar', label: 'Calendrier', icon: '📅' },
+  { id: 'ellie', label: 'Ellie', icon: '💬' },
   { id: 'settings', label: 'Paramètres', icon: '⚙️' },
 ];

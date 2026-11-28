@@ -23,6 +23,8 @@ des mêmes règles : verrous 🔒, autorisations, dossiers autorisés, journal.
 
 Le bouton **💬** de l’en-tête de l’éditeur ouvre le panneau (onglet du
 panneau latéral droit sur le PC ; feuille plein écran sur le téléphone).
+La page de chat plein écran (section **💬 Ellie** de la barre latérale
+gauche) est décrite au § 6.
 
 ## 2. Configurer Ollama
 
@@ -83,9 +85,52 @@ empilables** (lisibles, fermables par ✕). Un clic sur une bulle ouvre le
 détail dans le panneau Ellie : **Copier** et **Insérer dans la note**
 exigent toujours un clic. Rien n’est modifié tout seul.
 
+## 6. Page de chat Ellie (barre latérale)
+
+La barre latérale gauche (PC) / la barre du bas (téléphone) a une section
+**💬 Ellie**, entre Calendrier et Paramètres. Elle ouvre une **page de chat
+plein écran** dans la zone principale, comme les autres sections
+(Alt+6 au clavier sur le PC ; Alt+1…5 restent inchangés).
+
+C’est le **même chat** que le panneau 💬, avec la même logique :
+
+- mêmes réglages (Paramètres → 🤖 IA / Passerelle), mêmes verrous 🔒,
+  mêmes permissions et dossiers autorisés, lecture seule ;
+- si l’IA n’est pas activée, la page l’explique et propose un bouton
+  **Ouvrir les paramètres** ;
+- **Entrée** envoie, **Maj+Entrée** fait un retour à la ligne (clavier du
+  PC ; sur téléphone, Entrée fait un retour à la ligne et le bouton
+  **Envoyer** envoie) ;
+- réponses affichées en Markdown, état « Ellie écrit… » avec la réponse
+  qui s’affiche au fil de l’eau, bouton **Stop** ;
+- **Copier** et **Insérer dans la note (à la fin)**, toujours sur clic ;
+- case **Joindre la note ouverte** (valeur par défaut = réglage « Joindre
+  la note ouverte par défaut ») ; la note jointe est la **dernière note
+  ouverte** dans l’écran Notes, relue depuis le coffre (jamais jointe si
+  elle est verrouillée 🔒 ou hors des dossiers autorisés) ;
+- **Nouvelle** crée une conversation ; sur grand écran, la liste des
+  conversations enregistrées reste affichée à gauche (sinon : bouton
+  **Historique**) ;
+- l’historique est enregistré dans `.123ecriture/ellie-conversations.json`
+  (comme le panneau : les deux partagent les mêmes conversations). Quitter
+  la page puis y revenir retrouve la conversation en cours (y compris une
+  « Nouvelle » encore vide) ; quitter la page interrompt une réponse en
+  cours.
+
+Différence avec le panneau : la page n’a pas d’éditeur, donc pas de
+curseur. **Insérer dans la note** ajoute la réponse **à la fin** de la
+note ouverte (ligne vide de séparation, contenu et propriétés intacts) ;
+le fichier est relu puis réécrit au moment du clic. Le bouton est grisé
+sans note ouverte, ou si la dernière note ouverte n’est pas une note texte
+(canvas, graphique, etc.). Un lien `[[…]]` cliqué dans une réponse ouvre la
+note dans l’écran Notes (pas de création automatique depuis la page).
+
 ## Limites actuelles
 
-- Le panneau s’ouvre depuis l’éditeur (une note ouverte).
+- Le panneau s’ouvre depuis l’éditeur (une note ouverte) ; la page Ellie
+  fonctionne sans note ouverte (la case « Joindre » est alors sans effet).
+- Sur la page, la note jointe est lue sur le disque : des frappes pas encore
+  enregistrées dans l’éditeur n’en font pas partie.
 - Pas d’écriture automatique, pas d’écran « Demander ».
 - Sur Android en version officielle, le HTTP local peut être bloqué
   (cleartext) ; à traiter dans un build de test / une version future.

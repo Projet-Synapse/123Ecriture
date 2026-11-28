@@ -4,6 +4,7 @@ import { Text, View } from 'react-native';
 
 import { AppShell, type NotesActions } from './components/AppShell';
 import { CalendarScreen } from './components/screens/CalendarScreen';
+import { EllieScreen } from './components/screens/EllieScreen';
 import { GraphView } from './components/editors/GraphView';
 import { usePreferences , PreferencesProvider } from './preferences/PreferencesContext';
 import { NotesScreen } from './components/screens/NotesScreen';
@@ -245,6 +246,8 @@ function Root() {
         onOpenedPendingNewEvent={clearPendingNewEvent}
       />
     );
+  } else if (activeId === 'ellie') {
+    content = <EllieScreen onRequestOpenNote={requestOpenNote} onOpenSettings={() => setActiveId('settings')} />;
   } else if (activeId === 'settings') {
     content = <SettingsScreen />;
   }
