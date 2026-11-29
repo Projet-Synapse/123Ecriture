@@ -1,9 +1,22 @@
-import { useEffect, useState, type ReactNode, type RefObject } from 'react';
-import { Image, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import {
+  Image,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from 'react-native';
 
 import type { Section } from '../navigation';
-import { useResizablePanel } from '../lib/ui/useResizablePanel';
 import { useSyncStatus } from '../lib/sync/SyncStatusContext';
+import { scrollTargetForTab, tabBarOverflowHints } from '../lib/ui/tabBarScroll';
+import { useResizablePanel } from '../lib/ui/useResizablePanel';
 import { usePreferences } from '../preferences/PreferencesContext';
 import { CommandPalette } from './CommandPalette';
 import { ResizeHandle } from './ResizeHandle';
@@ -33,8 +46,12 @@ import { VaultSwitcher } from './VaultSwitcher';
 //     Mod-1..6 est DÉJÀ pris par les titres H1-H6 de l'éditeur — un
 //     Alt+chiffre est libre partout dans l'app.
 //   • Chaque écran gère son propre scroll interne : la coquille ne pose
-//     JAMAIS de ScrollView extérieur (imbrication = casse de la chaîne
-//     flex:1 et molette capturée au mauvais niveau).
+//     JAMAIS de ScrollView vertical autour du contenu (imbrication =
+//     casse de la chaîne flex:1 et molette capturée au mauvais niveau).
+//   • Sur écran étroit, la barre d'onglets du bas défile horizontalement
+//     (les onglets gardent leur largeur, l'onglet actif est ramené dans
+//     le viewport, un dégradé signale qu'il en reste hors écran). La
+//     barre latérale large n'est pas concernée.
 //   • La nav large est redimensionnable/repliable au curseur
 //     (lib/useResizablePanel.ts) ; la poignée est web/desktop uniquement.
 //
@@ -42,7 +59,8 @@ import { VaultSwitcher } from './VaultSwitcher';
 //   1. Les constantes et types partagés (breakpoint, NotesActions, Props)
 //   2. AppShell — la coquille (nav, contenu, palette)
 //   3. SyncStatusChip — la puce de statut de synchro
-//   4. Les styles
+//   4. TabBarEdgeFade — dégradé d'indication de défilement
+//   5. Les styles
 //
 //////////////////////////////////////////////////////////////////////////////
 
@@ -97,6 +115,62 @@ export function AppShell({
   // d'onglets (étroit), la nav n'a pas de largeur à faire varier.
   const navPanel = useResizablePanel('nav', { min: 72, max: 360, edge: 1 });
 
+  // Barre d'onglets étroite : mesures + scroll vers l'onglet actif
+  // (libellés complets, pas d'écrasement — voir tabBarScroll.ts).
+  const tabScrollRef = useRef<ScrollView>(null);
+  const tabLayouts = useRef(new Map<string, { x: number; width: number }>());
+  const tabScrollX = useRef(0);
+  const tabViewportW = useRef(0);
+  const tabContentW = useRef(0);
+  const [tabOverflow, setTabOverflow] = useState({ left: false, right: false });
+
+  const updateTabOverflow = useCallback(() => {
+    setTabOverflow((prev) => {
+      const next = tabBarOverflowHints(tabContentW.current, tabViewportW.current, tabScrollX.current);
+      if (prev.left === next.left && prev.right === next.right) return prev;
+      return next;
+    });
+  }, []);
+
+  const ensureActiveTabVisible = useCallback(() => {
+    const layout = tabLayouts.current.get(activeId);
+    if (!layout) return;
+    const target = scrollTargetForTab(layout, tabScrollX.current, tabViewportW.current);
+    if (target === null) return;
+    tabScrollRef.current?.scrollTo({ x: target, animated: true });
+    tabScrollX.current = target;
+    updateTabOverflow();
+  }, [activeId, updateTabOverflow]);
+
+  useEffect(() => {
+    if (isWide) return;
+    ensureActiveTabVisible();
+  }, [isWide, ensureActiveTabVisible]);
+
+  const recordTabLayout = (id: string, event: LayoutChangeEvent) => {
+    const { x, width: tabWidth } = event.nativeEvent.layout;
+    tabLayouts.current.set(id, { x, width: tabWidth });
+    if (id === activeId) ensureActiveTabVisible();
+  };
+
+  const handleTabBarLayout = (event: LayoutChangeEvent) => {
+    tabViewportW.current = event.nativeEvent.layout.width;
+    updateTabOverflow();
+    ensureActiveTabVisible();
+  };
+
+  const handleTabBarContentSizeChange = (contentWidth: number) => {
+    tabContentW.current = contentWidth;
+    updateTabOverflow();
+    ensureActiveTabVisible();
+  };
+
+  const handleTabBarScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    tabScrollX.current = event.nativeEvent.contentOffset.x;
+    tabViewportW.current = event.nativeEvent.layoutMeasurement.width;
+    updateTabOverflow();
+  };
+
   // Ctrl/Cmd+K global (n'importe quel écran) — dégradé gracieusement si
   // `window` n'existe pas (mobile natif, pas de clavier physique standard).
   // Cmd sur macOS, Ctrl ailleurs — même détection que le reste de l'app pour
@@ -140,40 +214,68 @@ export function AppShell({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [sections, onSelect]);
 
-  const nav = (
-    <View
-      style={[
-        isWide ? [styles.sidebar, { width: navPanel.width }] : styles.tabBar,
-        { backgroundColor: theme.surface, borderColor: theme.border },
-      ]}
-    >
-      {isWide && <VaultSwitcher />}
-      {isWide && <SyncStatusChip />}
-      {sections.map((section, index) => {
-        const isActive = section.id === activeId;
-        return (
-          <Pressable
-            key={section.id}
-            onPress={() => onSelect(section.id)}
-            style={[
-              isWide ? styles.navItemWide : styles.navItemNarrow,
-              isActive && { backgroundColor: `${theme.accent}22` },
-            ]}
-            accessibilityLabel={index < 9 ? `${section.label} (Alt+${index + 1})` : section.label}
-          >
-            <Text style={styles.navIcon}>{section.icon}</Text>
-            <Text
-              style={[
-                styles.navLabel,
-                { color: isActive ? theme.accent : theme.textMuted },
-                !isWide && styles.navLabelNarrow,
-              ]}
-            >
-              {section.label}
-            </Text>
-          </Pressable>
-        );
-      })}
+  const sectionButton = (section: Section, index: number, narrow: boolean) => {
+    const isActive = section.id === activeId;
+    return (
+      <Pressable
+        key={section.id}
+        onPress={() => onSelect(section.id)}
+        onLayout={narrow ? (event) => recordTabLayout(section.id, event) : undefined}
+        style={[
+          narrow ? styles.navItemNarrow : styles.navItemWide,
+          isActive && { backgroundColor: `${theme.accent}22` },
+        ]}
+        accessibilityLabel={index < 9 ? `${section.label} (Alt+${index + 1})` : section.label}
+        accessibilityRole="button"
+        accessibilityState={{ selected: isActive }}
+      >
+        <Text style={styles.navIcon}>{section.icon}</Text>
+        <Text
+          style={[
+            styles.navLabel,
+            { color: isActive ? theme.accent : theme.textMuted },
+            narrow && styles.navLabelNarrow,
+          ]}
+        >
+          {section.label}
+        </Text>
+      </Pressable>
+    );
+  };
+
+  // Barre latérale (écrans larges) — inchangée : pas de défilement
+  // horizontal, largeur pilotée par useResizablePanel.
+  const sidebarNav = (
+    <View style={[styles.sidebar, { width: navPanel.width, backgroundColor: theme.surface, borderColor: theme.border }]}>
+      <VaultSwitcher />
+      <SyncStatusChip />
+      {sections.map((section, index) => sectionButton(section, index, false))}
+    </View>
+  );
+
+  // Barre d'onglets du bas (écrans étroits) : ScrollView horizontal pour
+  // que Paramètres (et toute section ajoutée ensuite) reste accessible
+  // sur un téléphone étroit, sans comprimer les libellés.
+  const tabBarNav = (
+    <View style={[styles.tabBarWrap, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+      {tabOverflow.left ? <TabBarEdgeFade side="left" color={theme.surface} /> : null}
+      <ScrollView
+        ref={tabScrollRef}
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        style={styles.tabBarScroll}
+        contentContainerStyle={styles.tabBarContent}
+        onLayout={handleTabBarLayout}
+        onContentSizeChange={handleTabBarContentSizeChange}
+        onScroll={handleTabBarScroll}
+        scrollEventThrottle={16}
+        accessibilityRole="tablist"
+        accessibilityLabel="Sections"
+      >
+        {sections.map((section, index) => sectionButton(section, index, true))}
+      </ScrollView>
+      {tabOverflow.right ? <TabBarEdgeFade side="right" color={theme.surface} /> : null}
     </View>
   );
 
@@ -197,7 +299,7 @@ export function AppShell({
       )}
       {isWide && (
         <>
-          <View style={styles.sidebarClip}>{nav}</View>
+          <View style={styles.sidebarClip}>{sidebarNav}</View>
           {/* Poignée de redimensionnement : web/desktop uniquement — elle
               repose sur les évènements souris du DOM (useResizablePanel),
               inexistants en natif (barre figée constatée en paysage). La
@@ -227,7 +329,7 @@ export function AppShell({
           <SyncStatusChip compact />
         </View>
       )}
-      {!isWide && nav}
+      {!isWide && tabBarNav}
 
       {commandPaletteOpen && (
         <CommandPalette
@@ -334,7 +436,27 @@ function SyncStatusChip({ compact }: { compact?: boolean }) {
   );
 }
 
-//////// 4. Les styles ////////////////////////////////////////////////////////////////////
+//////// 4. TabBarEdgeFade — dégradé d'indication de défilement ///////////////
+
+// Petit dégradé en couches (pas de dépendance LinearGradient) : signale
+// qu'il reste des onglets de ce côté, sans intercepter les appuis.
+function TabBarEdgeFade({ side, color }: { side: 'left' | 'right'; color: string }) {
+  const steps = side === 'left' ? [0.9, 0.65, 0.4, 0.15] : [0.15, 0.4, 0.65, 0.9];
+  return (
+    <View
+      pointerEvents="none"
+      style={[styles.tabBarFade, side === 'left' ? styles.tabBarFadeLeft : styles.tabBarFadeRight]}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      {steps.map((opacity, index) => (
+        <View key={index} style={{ flex: 1, backgroundColor: color, opacity }} />
+      ))}
+    </View>
+  );
+}
+
+//////// 5. Les styles ////////////////////////////////////////////////////////////////////
 
 const styles = StyleSheet.create({
   root: {
@@ -375,11 +497,34 @@ const styles = StyleSheet.create({
     borderRightWidth: 1,
     paddingVertical: 16,
   },
-  tabBar: {
-    flexDirection: 'row',
+  tabBarWrap: {
+    position: 'relative',
     borderTopWidth: 1,
-    paddingVertical: 8,
+  },
+  tabBarScroll: {
+    flexGrow: 0,
+  },
+  tabBarContent: {
+    flexDirection: 'row',
+    flexGrow: 1,
+    alignItems: 'center',
     justifyContent: 'space-around',
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+  },
+  tabBarFade: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: 20,
+    flexDirection: 'row',
+    zIndex: 1,
+  },
+  tabBarFadeLeft: {
+    left: 0,
+  },
+  tabBarFadeRight: {
+    right: 0,
   },
   navItemWide: {
     flexDirection: 'row',
@@ -396,6 +541,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 8,
     borderRadius: 8,
+    flexShrink: 0,
   },
   navIcon: {
     fontSize: 18,
@@ -436,7 +582,7 @@ const styles = StyleSheet.create({
   },
   // Barre du bas, écrans étroits : rangée fine juste au-dessus des onglets
   // pour l'indicateur compact (icône seule) — évite de surcharger la
-  // barre d'onglets elle-même, déjà dense (voir tabBar ci-dessus).
+  // barre d'onglets elle-même, déjà dense (voir tabBarWrap ci-dessus).
   narrowSyncRow: {
     alignItems: 'center',
     paddingVertical: 2,
