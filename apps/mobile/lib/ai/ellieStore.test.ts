@@ -37,4 +37,36 @@ describe('ellieStore', () => {
     expect(list).toHaveLength(ELLIE_CONVERSATIONS_MAX);
     expect(list[0].id).toBe(`id-${ELLIE_CONVERSATIONS_MAX + 4}`);
   });
+
+  it('conserve les références de notes jointes et ignore les entrées invalides', () => {
+    const [c] = parseEllieConversations(
+      JSON.stringify([
+        {
+          id: 'a',
+          title: 'T',
+          createdAt: '1',
+          updatedAt: '2',
+          messages: [
+            {
+              id: 'm',
+              role: 'user',
+              content: 'résume',
+              at: '1',
+              attachments: [
+                { relPath: 'Roman/A.md', name: 'A' },
+                { relPath: 1, name: 'bad' },
+                { name: 'sans chemin' },
+              ],
+            },
+          ],
+        },
+      ]),
+    );
+    expect(c.messages[0].attachments).toEqual([{ relPath: 'Roman/A.md', name: 'A' }]);
+    expect(serializeEllieConversations([c])).toContain('Roman/A.md');
+    const [empty] = parseEllieConversations(
+      JSON.stringify([{ id: 'b', messages: [{ role: 'user', content: 'x', attachments: [] }] }]),
+    );
+    expect(empty.messages[0].attachments).toBeUndefined();
+  });
 });

@@ -2,6 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 
 import { normalizeAiGateway } from '../../lib/ai/aiPolicy';
+import {
+  addEllieAttachment,
+  applyWikilinkPick,
+  canAttachNote,
+  filterEllieAttachableNotes,
+  findOpenWikilinkQuery,
+  historyContentWithAttachments,
+  listEllieAttachableNotes,
+  removeEllieAttachment,
+  ELLIE_ATTACHMENTS_MAX,
+  type EllieAttachmentRef,
+} from '../../lib/ai/ellieAttachments';
 import { runEllieTurn, type EllieNoteContext } from '../../lib/ai/ellieChat';
 import { resolveEllieHttp, type EllieChatMessage } from '../../lib/ai/ellieClient';
 import { shouldSendOnEnter } from '../../lib/ai/ellieInsert';
@@ -21,6 +33,7 @@ import {
 import { createRendererEllieVault } from '../../lib/ai/ellieVault';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import type { Theme } from '../../theme';
+import { EllieNotePicker } from './EllieNotePicker';
 import { NoteRenderer } from './NoteRenderer';
 
 // ✒️ 123ECRITURE — components/vault/ElliePanel.tsx — panneau de chat Ellie
@@ -39,6 +52,10 @@ import { NoteRenderer } from './NoteRenderer';
 //     latérale) — liste des conversations à gauche si la fenêtre est assez
 //     large, Entrée envoie / Maj+Entrée = retour à la ligne (clavier web).
 //
+// On peut joindre des notes du coffre (📎 ou en tapant `[[`) en plus de
+// la case « Joindre la note ouverte ». Les verrous 🔒 et permissions de
+// la passerelle s'appliquent ; l'historique ne garde que des références.
+//
 //////////////////////////////////////////////////////////////////////////////
 
 type Props = {
@@ -55,9 +72,8 @@ function newId(): string {
 }
 
 function toHistory(messages: EllieStoredMessage[]): EllieChatMessage[] {
-  return messages.map((m) => ({ role: m.role, content: m.content }));
+  return messages.map((m) => ({ role: m.role, content: historyContentWithAttachments(m.content, m.attachments) }));
 }
-
 
 function EllieBtn({
   label,
@@ -91,6 +107,40 @@ function EllieBtn({
   );
 }
 
+function AttachmentChips({
+  items,
+  theme,
+  onRemove,
+}: {
+  items: readonly EllieAttachmentRef[];
+  theme: Theme;
+  onRemove?: (relPath: string) => void;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <View style={styles.chips} accessibilityLabel="Notes jointes">
+      {items.map((item) => (
+        <View key={item.relPath} style={[styles.chip, { borderColor: theme.border, backgroundColor: theme.background }]}>
+          <Text style={{ color: theme.text, fontSize: 12 }} numberOfLines={1}>
+            📎 {item.name}
+          </Text>
+          {onRemove ? (
+            <Pressable
+              onPress={() => onRemove(item.relPath)}
+              accessibilityRole="button"
+              accessibilityLabel={`Retirer « ${item.name} »`}
+              hitSlop={8}
+              style={styles.chipRemove}
+            >
+              <Text style={{ color: theme.textMuted, fontSize: 12 }}>✕</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ))}
+    </View>
+  );
+}
+
 // Largeur à partir de laquelle la page affiche la liste des conversations
 // en colonne fixe (en dessous : bouton « Historique », comme le panneau).
 const PAGE_WIDE_BREAKPOINT = 900;
@@ -102,7 +152,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
   const { preferences } = usePreferences();
   const gateway = useMemo(() => normalizeAiGateway(preferences.aiGateway), [preferences.aiGateway]);
   const chat = useMemo(() => normalizeAiChat(preferences.aiChat), [preferences.aiChat]);
-  const locked = preferences.aiLockedPaths ?? [];
+  const locked = useMemo(() => preferences.aiLockedPaths ?? [], [preferences.aiLockedPaths]);
   const [conversations, setConversations] = useState<EllieConversation[]>([]);
   const [active, setActiveState] = useState<EllieConversation>(() => getEllieSessionConversation() ?? newConversation());
   // Toute sélection venant de l'utilisatrice est mémorisée pour la session
@@ -112,6 +162,11 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     setEllieSessionConversation(next);
   }, []);
   const [input, setInput] = useState('');
+  const [cursor, setCursor] = useState(0);
+  const [attachments, setAttachments] = useState<EllieAttachmentRef[]>([]);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [vaultNotes, setVaultNotes] = useState<EllieAttachmentRef[]>([]);
+  const [notesLoading, setNotesLoading] = useState(false);
   const [includeNoteOverride, setIncludeNoteOverride] = useState<boolean | null>(null);
   const includeNote = includeNoteOverride ?? chat.includeCurrentNote;
   const [busy, setBusy] = useState(false);
@@ -122,6 +177,29 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
   const abortRef = useRef<AbortController | null>(null);
   const loadedRef = useRef(false);
   const scrollRef = useRef<ScrollView>(null);
+  const notesLoadedRef = useRef(false);
+
+  const loadVaultNotes = useCallback(async () => {
+    const vault = typeof window !== 'undefined' ? window.vault : undefined;
+    if (!vault?.listTree) return;
+    setNotesLoading(true);
+    try {
+      setVaultNotes(listEllieAttachableNotes(await vault.listTree()));
+      notesLoadedRef.current = true;
+    } catch {
+      setVaultNotes([]);
+    } finally {
+      setNotesLoading(false);
+    }
+  }, []);
+
+  const ensureVaultNotes = useCallback(() => {
+    if (!notesLoadedRef.current) void loadVaultNotes();
+  }, [loadVaultNotes]);
+
+  useEffect(() => {
+    if (findOpenWikilinkQuery(input, cursor)) ensureVaultNotes();
+  }, [input, cursor, ensureVaultNotes]);
 
   useEffect(() => {
     let cancelled = false;
@@ -209,20 +287,54 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     setBusy(false);
   };
 
+  const attachNote = useCallback(
+    (note: EllieAttachmentRef) => {
+      const allowed = canAttachNote(gateway, locked, note.relPath);
+      if (!allowed.ok) {
+        setError(allowed.reason);
+        return false;
+      }
+      let accepted = true;
+      setAttachments((current) => {
+        if (current.length >= ELLIE_ATTACHMENTS_MAX && !current.some((item) => item.relPath === note.relPath)) {
+          accepted = false;
+          return current;
+        }
+        return addEllieAttachment(current, note);
+      });
+      if (!accepted) {
+        setError(`Tu as atteint la limite de ${ELLIE_ATTACHMENTS_MAX} notes jointes.`);
+        return false;
+      }
+      setError(null);
+      return true;
+    },
+    [gateway, locked],
+  );
+
   const send = async (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed || busy) return;
+    if ((!trimmed && attachments.length === 0) || busy) return;
     if (!gateway.enabled) {
       setError('L’IA n’est pas activée. Va dans Paramètres → 🤖 IA / Passerelle et coche « Activer la passerelle IA ».');
       return;
     }
     setError(null);
+    const pendingAttachments = attachments;
     setInput('');
+    setCursor(0);
+    setAttachments([]);
     const now = new Date().toISOString();
-    const userMsg: EllieStoredMessage = { id: newId(), role: 'user', content: trimmed, at: now };
+    const userMsg: EllieStoredMessage = {
+      id: newId(),
+      role: 'user',
+      content: trimmed,
+      at: now,
+      attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
+    };
     const started: EllieConversation = {
       ...active,
-      title: active.messages.length === 0 ? titleFromUserText(trimmed) : active.title,
+      title: active.messages.length === 0 ? titleFromUserText(trimmed || pendingAttachments[0]?.name || '') : active.title,
       updatedAt: now,
       messages: [...active.messages, userMsg],
     };
@@ -237,9 +349,10 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
         settings: chat,
         gateway,
         history: toHistory(started.messages.slice(0, -1)),
-        userText: trimmed,
+        userText: trimmed || 'Voici des notes jointes.',
         includeNote,
         note: currentNote,
+        attachments: pendingAttachments,
         http: resolveEllieHttp(),
         vault,
         signal: ctrl.signal,
@@ -248,14 +361,24 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
           requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: false }));
         },
       });
+      const deniedPaths = new Set(result.deniedAttachments.map((d) => d.relPath));
+      const kept = pendingAttachments.filter(
+        (item) => result.attached.some((a) => a.relPath === item.relPath) || (item.relPath === currentNote?.relPath && includeNote && !deniedPaths.has(item.relPath)),
+      );
+      const confirmedUser: EllieStoredMessage = { ...userMsg, attachments: kept.length > 0 ? kept : undefined };
+      const withKept: EllieConversation = {
+        ...started,
+        messages: [...started.messages.slice(0, -1), confirmedUser],
+      };
       const assistant: EllieStoredMessage = {
         id: newId(),
         role: 'assistant',
         content: result.content || '(réponse vide)',
         at: new Date().toISOString(),
       };
-      saveActive({ ...started, updatedAt: assistant.at, messages: [...started.messages, assistant] });
+      saveActive({ ...withKept, updatedAt: assistant.at, messages: [...withKept.messages, assistant] });
       setDraft('');
+      if (result.attachmentWarnings.length > 0) setError(result.attachmentWarnings.join('\n'));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (!/interrompue|Aborted/i.test(message)) setError(message);
@@ -325,6 +448,20 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
       }
     : undefined;
 
+  const wikilinkQuery = findOpenWikilinkQuery(input, cursor);
+  const wikilinkSuggestions = wikilinkQuery
+    ? filterEllieAttachableNotes(vaultNotes, wikilinkQuery.query).slice(0, 8)
+    : [];
+
+  const pickWikilink = (note: EllieAttachmentRef) => {
+    const applied = applyWikilinkPick(input, cursor, note.name);
+    if (!applied) return;
+    if (attachNote(note)) {
+      setInput(applied.text);
+      setCursor(applied.cursor);
+    }
+  };
+
   return (
     <View style={[styles.body, wide && styles.pageRow]}>
       {wide && (
@@ -354,6 +491,8 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                   setActive(fresh);
                   setError(null);
                   setDraft('');
+                  setAttachments([]);
+                  setInput('');
                 }}
               />
               {!wide && <EllieBtn theme={theme} label={listOpen ? 'Fermer' : 'Historique'} onPress={() => setListOpen((v) => !v)} />}
@@ -367,8 +506,8 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
           <ScrollView ref={scrollRef} style={styles.thread} contentContainerStyle={styles.threadContent} onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}>
             {isPage && active.messages.length === 0 && !busy && (
               <Text style={{ color: theme.textMuted, fontSize: 13, lineHeight: 20, padding: 4 }}>
-                Écris à {chat.name} ci-dessous. Elle lit tes notes en lecture seule (verrous 🔒 et autorisations de la passerelle respectés) et
-                ne modifie rien sans ton clic sur « Insérer dans la note ».
+                Écris à {chat.name} ci-dessous, ou joins une note avec 📎. Elle lit tes notes en lecture seule (verrous 🔒 et autorisations de la
+                passerelle respectés) et ne modifie rien sans ton clic sur « Insérer dans la note ».
               </Text>
             )}
             {active.messages.map((msg) => (
@@ -385,6 +524,9 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 ) : (
                   <Text selectable style={{ color: theme.text, fontSize, lineHeight }}>{msg.content}</Text>
                 )}
+                {msg.role === 'user' && msg.attachments && msg.attachments.length > 0 ? (
+                  <AttachmentChips items={msg.attachments} theme={theme} />
+                ) : null}
                 {msg.role === 'assistant' && (
                   <View style={styles.actions}>
                     <EllieBtn theme={theme} label={copiedId === msg.id ? 'Copié' : 'Copier'} onPress={() => void copy(msg.id, msg.content)} />
@@ -425,10 +567,44 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
           </Pressable>
 
           <View style={[styles.composer, { borderTopColor: theme.border }]}>
+            <AttachmentChips
+              items={attachments}
+              theme={theme}
+              onRemove={(relPath) => setAttachments((current) => removeEllieAttachment(current, relPath))}
+            />
+            {wikilinkSuggestions.length > 0 && (
+              <View style={[styles.suggest, { borderColor: theme.border, backgroundColor: theme.surface }]} accessibilityLabel="Suggestions de notes">
+                {wikilinkSuggestions.map((note) => {
+                  const allowed = canAttachNote(gateway, locked, note.relPath);
+                  return (
+                    <Pressable
+                      key={note.relPath}
+                      onPress={() => (allowed.ok ? pickWikilink(note) : setError(allowed.reason))}
+                      accessibilityRole="button"
+                      accessibilityLabel={allowed.ok ? `Joindre « ${note.name} »` : `« ${note.name} » non joignable`}
+                      style={styles.suggestRow}
+                    >
+                      <Text style={{ color: allowed.ok ? theme.text : theme.textMuted, fontSize: 13 }} numberOfLines={1}>
+                        {allowed.ok ? '' : '🔒 '}
+                        {note.name}
+                      </Text>
+                      <Text style={{ color: theme.textMuted, fontSize: 11 }} numberOfLines={1}>
+                        {note.relPath}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
             <TextInput
               value={input}
-              onChangeText={setInput}
-              placeholder={isPage ? `Écrire à ${chat.name}… (Entrée pour envoyer, Maj+Entrée pour un retour à la ligne)` : `Écrire à ${chat.name}…`}
+              onChangeText={(value) => {
+                setInput(value);
+                if (value.length < input.length) setCursor(Math.min(cursor, value.length));
+                else setCursor(value.length);
+              }}
+              onSelectionChange={(event) => setCursor(event.nativeEvent.selection.end)}
+              placeholder={isPage ? `Écrire à ${chat.name}… (Entrée pour envoyer, Maj+Entrée pour un retour à la ligne, [[ pour joindre une note)` : `Écrire à ${chat.name}… ([[ pour joindre une note)`}
               placeholderTextColor={theme.textMuted}
               multiline
               editable={!busy}
@@ -437,14 +613,46 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
               blurOnSubmit={Platform.OS === 'web'}
               style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.background, fontSize }]}
             />
-            {busy ? (
-              <EllieBtn theme={theme} label="Stop" a11y="Arrêter la réponse" onPress={stop} />
-            ) : (
-              <EllieBtn theme={theme} label="Envoyer" accent disabled={!input.trim()} onPress={() => void send(input)} />
-            )}
+            <View style={styles.composerRow}>
+              <EllieBtn
+                theme={theme}
+                label="📎"
+                a11y="Joindre une note du coffre"
+                disabled={busy}
+                onPress={() => {
+                  setPickerOpen(true);
+                  void loadVaultNotes();
+                }}
+              />
+              {busy ? (
+                <EllieBtn theme={theme} label="Stop" a11y="Arrêter la réponse" onPress={stop} />
+              ) : (
+                <EllieBtn
+                  theme={theme}
+                  label="Envoyer"
+                  accent
+                  disabled={!input.trim() && attachments.length === 0}
+                  onPress={() => void send(input)}
+                />
+              )}
+            </View>
           </View>
         </View>
       </View>
+      <EllieNotePicker
+        visible={pickerOpen}
+        theme={theme}
+        notes={vaultNotes}
+        loading={notesLoading}
+        attachedPaths={attachments.map((item) => item.relPath)}
+        gateway={gateway}
+        locked={locked}
+        onClose={() => setPickerOpen(false)}
+        onSelect={(note) => {
+          attachNote(note);
+        }}
+        onDeny={(reason) => setError(reason)}
+      />
     </View>
   );
 }
@@ -471,5 +679,11 @@ const styles = StyleSheet.create({
   error: { fontSize: 12, paddingHorizontal: 10, paddingVertical: 4 },
   include: { paddingHorizontal: 10, paddingVertical: 6 },
   composer: { borderTopWidth: 1, padding: 8, gap: 8 },
+  composerRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
   input: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, minHeight: 44, maxHeight: 120, fontSize: 14 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 999, paddingVertical: 3, paddingHorizontal: 8, maxWidth: '100%' },
+  chipRemove: { paddingLeft: 2 },
+  suggest: { borderWidth: 1, borderRadius: 8, paddingVertical: 4, maxHeight: 180 },
+  suggestRow: { paddingHorizontal: 10, paddingVertical: 6, gap: 1 },
 });

@@ -54,9 +54,23 @@ Chat : `/v1/chat/completions`. Une clé API est optionnelle.
 
 ## 4. Ce qu’Ellie peut lire
 
-- Option **Inclure la note courante** (case du panneau) : le contenu de la
-  note ouverte est joint au message, *sauf* si la note est verrouillée 🔒
-  ou hors des dossiers autorisés.
+- Option **Inclure / Joindre la note ouverte** (case du panneau ou de la
+  page) : le contenu de la note ouverte est joint au message, *sauf* si la
+  note est verrouillée 🔒 ou hors des dossiers autorisés.
+- Bouton **📎** à côté du champ de saisie : ouvre un sélecteur des notes
+  du coffre (recherche par nom ou chemin). On peut en joindre plusieurs ;
+  chacune apparaît en puce au-dessus du champ, retirable par **✕**. Taper
+  `[[` dans le champ propose aussi des notes : en choisir une l’attache et
+  insère le lien `[[Nom]]`.
+- Les notes jointes via 📎 (markdown `.md` / `.mdx` uniquement) sont lues
+  au moment de l’envoi et ajoutées au message, avec leur titre et leur
+  chemin. Une note verrouillée 🔒, hors des dossiers autorisés, ou
+  interdite par la permission de lecture de la passerelle **ne peut pas
+  être jointe** (message clair, aucun contenu envoyé). La taille totale
+  est limitée (même plafond qu’une lecture de la passerelle) : le contenu
+  est tronqué avec un avertissement.
+- L’historique (`.123ecriture/ellie-conversations.json`) conserve des
+  **références lisibles** (nom + chemin), pas le corps des notes.
 - Si le modèle gère les outils (Qwen3 via Ollama le fait en principe),
   Ellie peut appeler `list_files`, `read_file` et `search` — **exactement**
   la même décision que la passerelle (verrous hérités, permissions
@@ -108,6 +122,8 @@ C’est le **même chat** que le panneau 💬, avec la même logique :
   la note ouverte par défaut ») ; la note jointe est la **dernière note
   ouverte** dans l’écran Notes, relue depuis le coffre (jamais jointe si
   elle est verrouillée 🔒 ou hors des dossiers autorisés) ;
+- bouton **📎** et raccourci `[[` pour joindre d’autres notes du coffre
+  (même règles, plusieurs notes possibles, puces retirables) ;
 - **Nouvelle** crée une conversation ; sur grand écran, la liste des
   conversations enregistrées reste affichée à gauche (sinon : bouton
   **Historique**) ;
@@ -128,9 +144,15 @@ note dans l’écran Notes (pas de création automatique depuis la page).
 ## Limites actuelles
 
 - Le panneau s’ouvre depuis l’éditeur (une note ouverte) ; la page Ellie
-  fonctionne sans note ouverte (la case « Joindre » est alors sans effet).
-- Sur la page, la note jointe est lue sur le disque : des frappes pas encore
-  enregistrées dans l’éditeur n’en font pas partie.
+  fonctionne sans note ouverte (la case « Joindre la note ouverte » est
+  alors sans effet). Le bouton 📎 reste disponible dans les deux cas.
+- Sur la page, la note ouverte jointe est lue sur le disque : des frappes
+  pas encore enregistrées dans l’éditeur n’en font pas partie. Les notes
+  jointes via 📎 sont aussi relues sur le disque au moment de l’envoi.
+- Seules les notes markdown (`.md` / `.mdx`) sont proposées dans le
+  sélecteur (pas les toiles, graphiques, images, etc.).
+- Au plus 20 notes jointes par message ; au-delà d’un budget de taille
+  total, le contenu est tronqué avec un avertissement.
 - Pas d’écriture automatique, pas d’écran « Demander ».
 - Sur Android en version officielle, le HTTP local peut être bloqué
   (cleartext) ; à traiter dans un build de test / une version future.
