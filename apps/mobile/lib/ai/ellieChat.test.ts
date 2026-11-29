@@ -38,6 +38,9 @@ describe('contexte note courante', () => {
     const denied = buildEllieSystemPrompt(DEFAULT_AI_CHAT, null, true, '« Privé/x.md » est verrouillé pour l’IA.');
     expect(denied).toContain('verrouillé');
     expect(denied).not.toContain('secret');
+    const withAttach = buildEllieSystemPrompt(DEFAULT_AI_CHAT, null, false, undefined, 'Notes jointes (lecture seule) :\n\n« B » (B.md)\n\ncorps');
+    expect(withAttach).toContain('B.md');
+    expect(withAttach).toContain('corps');
   });
 });
 
@@ -142,5 +145,70 @@ describe('runEllieTurn', () => {
     });
     expect(result.content).toMatch(/Roman/);
     expect(journal.some((e) => e.action === 'search' && e.decision === 'allow')).toBe(true);
+  });
+});
+
+describe('notes jointes dans un tour', () => {
+  it('joint une note autorisée et refuse une note verrouillée, sans y lire le secret', async () => {
+    const { deps } = vault(['Privé'], { 'Public.md': 'dragon visible', 'Privé/x.md': 'secret' });
+    const http: EllieHttp = {
+      request: async ({ body }) => {
+        const parsed = JSON.parse(body ?? '{}') as { messages?: { content?: string }[] };
+        const system = parsed.messages?.find((m) => typeof m.content === 'string' && m.content.includes('lecture seule'));
+        expect(system?.content).toContain('dragon visible');
+        expect(system?.content).toContain('verrouillé');
+        expect(system?.content ?? '').not.toContain('secret');
+        return { ok: true, status: 200, text: '{"message":{"content":"Vu."}}\n' };
+      },
+    };
+    const result = await runEllieTurn({
+      settings: DEFAULT_AI_CHAT,
+      gateway: enabled,
+      history: [],
+      userText: 'résume',
+      includeNote: false,
+      note: null,
+      attachments: [
+        { relPath: 'Public.md', name: 'Public' },
+        { relPath: 'Privé/x.md', name: 'Secret' },
+      ],
+      http,
+      vault: deps,
+    });
+    expect(result.content).toBe('Vu.');
+    expect(result.attached).toEqual([{ relPath: 'Public.md', name: 'Public' }]);
+    expect(result.attachmentWarnings.some((w) => /verrouillé/.test(w))).toBe(true);
+  });
+
+  it('n’envoie pas deux fois la note ouverte déjà jointe par la case', async () => {
+    const { deps } = vault([], { 'Ouverte.md': 'sur disque', 'Autre.md': 'autre' });
+    const http: EllieHttp = {
+      request: async ({ body }) => {
+        const parsed = JSON.parse(body ?? '{}') as { messages?: { role?: string; content?: string }[] };
+        const system = parsed.messages?.[0]?.content ?? '';
+        expect(system).toContain('dans l’éditeur');
+        expect(system).toContain('autre');
+        expect(system).not.toContain('sur disque');
+        const joints = system.split('Notes jointes')[1] ?? '';
+        expect(joints).not.toContain('Ouverte.md');
+        expect(joints).toContain('Autre.md');
+        return { ok: true, status: 200, text: '{"message":{"content":"ok"}}\n' };
+      },
+    };
+    const result = await runEllieTurn({
+      settings: DEFAULT_AI_CHAT,
+      gateway: enabled,
+      history: [],
+      userText: 'salut',
+      includeNote: true,
+      note: { relPath: 'Ouverte.md', name: 'Ouverte', content: 'dans l’éditeur' },
+      attachments: [
+        { relPath: 'Ouverte.md', name: 'Ouverte' },
+        { relPath: 'Autre.md', name: 'Autre' },
+      ],
+      http,
+      vault: deps,
+    });
+    expect(result.attached).toEqual([{ relPath: 'Autre.md', name: 'Autre' }]);
   });
 });

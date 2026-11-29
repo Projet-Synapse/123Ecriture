@@ -11,11 +11,15 @@ export const ELLIE_CONVERSATIONS_PATH = '.123ecriture/ellie-conversations.json';
 export const ELLIE_CONVERSATIONS_MAX = 50;
 export const ELLIE_MESSAGES_MAX = 200;
 
+export type EllieStoredAttachment = { relPath: string; name: string };
+
 export type EllieStoredMessage = {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   at: string;
+  // Références lisibles des notes jointes (pas le contenu).
+  attachments?: EllieStoredAttachment[];
 };
 
 export type EllieConversation = {
@@ -25,6 +29,19 @@ export type EllieConversation = {
   updatedAt: string;
   messages: EllieStoredMessage[];
 };
+
+function parseStoredAttachments(raw: unknown): EllieStoredAttachment[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const refs = raw.filter(
+    (item): item is EllieStoredAttachment =>
+      !!item &&
+      typeof item === 'object' &&
+      typeof (item as EllieStoredAttachment).relPath === 'string' &&
+      (item as EllieStoredAttachment).relPath.trim() !== '' &&
+      typeof (item as EllieStoredAttachment).name === 'string',
+  );
+  return refs.length > 0 ? refs : undefined;
+}
 
 export function parseEllieConversations(text: string | null | undefined): EllieConversation[] {
   if (!text) return [];
@@ -39,10 +56,18 @@ export function parseEllieConversations(text: string | null | undefined): EllieC
         createdAt: typeof c.createdAt === 'string' ? c.createdAt : '',
         updatedAt: typeof c.updatedAt === 'string' ? c.updatedAt : '',
         messages: Array.isArray(c.messages)
-          ? c.messages.filter(
-              (m): m is EllieStoredMessage =>
-                !!m && typeof m === 'object' && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string',
-            )
+          ? c.messages
+              .filter(
+                (m): m is EllieStoredMessage =>
+                  !!m && typeof m === 'object' && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string',
+              )
+              .map((m) => ({
+                id: typeof m.id === 'string' ? m.id : '',
+                role: m.role,
+                content: m.content,
+                at: typeof m.at === 'string' ? m.at : '',
+                attachments: parseStoredAttachments(m.attachments),
+              }))
           : [],
       }));
   } catch {

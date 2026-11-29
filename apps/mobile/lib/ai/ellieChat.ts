@@ -9,7 +9,8 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
-import { decideAiAction, type AiGatewaySettings } from './aiPolicy';
+import type { AiGatewaySettings } from './aiPolicy';
+import { canAttachNote, resolveAttachments, type EllieAttachmentRef } from './ellieAttachments';
 import { streamEllieChat, type EllieChatMessage, type EllieHttp, type EllieToolCall, type EllieToolDef } from './ellieClient';
 import type { AiChatSettings } from './ellieSettings';
 import { MCP_MAX_READ_BYTES, MCP_TOOLS, runVaultAiTool, type McpDeps } from './mcpCore';
@@ -28,6 +29,9 @@ export type EllieNoteContext = { relPath: string; name: string; content: string 
 export type EllieTurnResult = {
   content: string;
   messages: EllieChatMessage[];
+  attachmentWarnings: string[];
+  attached: EllieAttachmentRef[];
+  deniedAttachments: EllieAttachmentRef[];
 };
 
 export function buildEllieSystemPrompt(
@@ -35,6 +39,7 @@ export function buildEllieSystemPrompt(
   note: EllieNoteContext | null,
   includeNote: boolean,
   noteDeniedReason?: string,
+  attachmentsBlock?: string,
 ): string {
   const base = settings.systemPrompt.trim() || 'Tu es Ellie, une assistante d’écriture en lecture seule.';
   const parts = [base];
@@ -44,6 +49,7 @@ export function buildEllieSystemPrompt(
     const body = note.content.length > ELLIE_NOTE_MAX_CHARS ? `${note.content.slice(0, ELLIE_NOTE_MAX_CHARS)}\n… (tronqué)` : note.content;
     parts.push(`Note courante jointe (lecture seule) : « ${note.name} » (${note.relPath}).\n\n${body}`);
   }
+  if (attachmentsBlock?.trim()) parts.push(attachmentsBlock.trim());
   return parts.join('\n\n');
 }
 
@@ -53,10 +59,10 @@ export function canIncludeCurrentNote(
   relPath: string | undefined,
 ): { ok: true } | { ok: false; reason: string } {
   if (!relPath) return { ok: false, reason: 'Aucune note ouverte.' };
-  const decision = decideAiAction(gateway, locked, { action: 'read', path: relPath });
-  if (decision.decision !== 'allow') return { ok: false, reason: decision.reason };
-  return { ok: true };
+  return canAttachNote(gateway, locked, relPath);
 }
+
+export type { EllieAttachmentRef };
 
 function toolMessages(calls: EllieToolCall[], results: { call: EllieToolCall; text: string }[]): EllieChatMessage[] {
   return [
@@ -77,6 +83,7 @@ export async function runEllieTurn(options: {
   userText: string;
   includeNote: boolean;
   note: EllieNoteContext | null;
+  attachments?: EllieAttachmentRef[];
   http: EllieHttp;
   vault: McpDeps;
   signal?: AbortSignal;
@@ -87,10 +94,18 @@ export async function runEllieTurn(options: {
   if (!options.gateway.enabled) {
     throw new Error('L’IA n’est pas activée. Va dans Paramètres → 🤖 IA / Passerelle et coche « Activer la passerelle IA ».');
   }
-  const inclusion = options.includeNote && options.note ? canIncludeCurrentNote(options.gateway, (await options.vault.load()).locked, options.note.relPath) : null;
+  const locked = (await options.vault.load()).locked;
+  const inclusion = options.includeNote && options.note ? canIncludeCurrentNote(options.gateway, locked, options.note.relPath) : null;
   const noteDenied = inclusion && !inclusion.ok ? inclusion.reason : undefined;
   const note = inclusion?.ok && options.note ? options.note : null;
-  const system = buildEllieSystemPrompt(options.settings, note, options.includeNote, noteDenied);
+  const resolved = await resolveAttachments({
+    gateway: options.gateway,
+    locked,
+    refs: options.attachments ?? [],
+    readFile: options.vault.readFile,
+    excludeRelPath: note?.relPath,
+  });
+  const system = buildEllieSystemPrompt(options.settings, note, options.includeNote, noteDenied, resolved.promptBlock);
   const messages: EllieChatMessage[] = [
     { role: 'system', content: system },
     ...options.history.filter((m) => m.role !== 'system'),
@@ -117,5 +132,11 @@ export async function runEllieTurn(options: {
     options.onDelta?.('');
   }
   messages.push({ role: 'assistant', content: last.content });
-  return { content: last.content, messages };
+  return {
+    content: last.content,
+    messages,
+    attachmentWarnings: [...resolved.denied.map((d) => `La note « ${d.ref.name} » n’a pas été jointe : ${d.reason}`), ...resolved.warnings],
+    attached: resolved.attached,
+    deniedAttachments: resolved.denied.map((d) => d.ref),
+  };
 }
