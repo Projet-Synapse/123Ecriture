@@ -100,8 +100,16 @@ export async function persistEllieConversationsList(
   list: readonly EllieConversation[],
 ): Promise<void> {
   const run = writeChain.then(async () => {
+    // Un fichier encore absent (ENOENT) ne doit PAS empêcher la création.
+    // Lire et écrire dans le même try/catch faisait échouer l'écriture
+    // dès la première conversation : l'historique restait vide au redémarrage.
+    let disk: string | null | undefined = null;
     try {
-      const disk = await persist.read();
+      disk = await persist.read();
+    } catch {
+      disk = null;
+    }
+    try {
       await persist.write(serializeEllieConversations(mergeWithStored(disk, list)));
     } catch {
       /* coffre indisponible : la session RAM reste la source */
@@ -127,7 +135,12 @@ export function createVaultElliePersistence(): EllieConversationPersistence {
     async read() {
       const vault = typeof window !== 'undefined' ? window.vault : undefined;
       if (!vault?.readNote) return null;
-      return vault.readNote(ELLIE_CONVERSATIONS_PATH);
+      try {
+        return await vault.readNote(ELLIE_CONVERSATIONS_PATH);
+      } catch {
+        // Fichier encore absent : historique vide, à créer au premier message.
+        return null;
+      }
     },
     async write(text: string) {
       const vault = typeof window !== 'undefined' ? window.vault : undefined;

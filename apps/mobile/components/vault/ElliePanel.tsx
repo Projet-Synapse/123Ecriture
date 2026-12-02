@@ -51,6 +51,7 @@ import {
 import {
   ELLIE_CONVERSATIONS_PATH,
   ELLIE_INTERRUPTED_TEXT,
+  ellieHistoryNeedsWrite,
   finalizeInterruptedConversations,
   isEllieInterruptedMessage,
   lastMessageIsPendingUser,
@@ -311,19 +312,24 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
         const snap = getEllieRuntimeSnapshot();
         const runningId = snap.busy ? snap.conversationId : null;
         const finalized = finalizeInterruptedConversations(parsed, runningId);
-        if (finalized.changed) {
-          void persistEllieConversationsList(createVaultElliePersistence(), finalized.list);
-        }
-        const list = snap.conversation ? upsertConversation(finalized.list, snap.conversation) : finalized.list;
+        const withRuntime = snap.conversation ? upsertConversation(finalized.list, snap.conversation) : finalized.list;
         let session = getEllieSessionConversation();
         if (session && lastMessageIsPendingUser(session) && session.id !== runningId) {
           session = withInterruptedReply(session);
           setEllieSessionConversation(session);
         }
-        const resolved = resolveInitialConversation(list, session);
         // Conversation de session absente du fichier (écriture échouée) :
-        // on la réintègre à la liste plutôt que de la perdre.
-        setConversations(session && session.messages.length > 0 && !list.some((c) => c.id === session.id) ? upsertConversation(list, session) : list);
+        // on la réintègre à la liste plutôt que de la perdre, et on
+        // réécrit le fichier pour qu'elle survive à un redémarrage.
+        const list =
+          session && session.messages.length > 0 && !withRuntime.some((c) => c.id === session.id)
+            ? upsertConversation(withRuntime, session)
+            : withRuntime;
+        if (ellieHistoryNeedsWrite(parsed, list)) {
+          void persistEllieConversationsList(createVaultElliePersistence(), list);
+        }
+        const resolved = resolveInitialConversation(list, session);
+        setConversations(list);
         if (resolved) {
           setActiveState(resolved);
           applyComposer(resolved.id);

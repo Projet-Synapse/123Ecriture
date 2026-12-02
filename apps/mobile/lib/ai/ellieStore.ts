@@ -228,3 +228,21 @@ export function mergeWithStored(
   const merged = parseEllieConversations(mergedText ?? mineText);
   return removedIds.length > 0 ? merged.filter((c) => !removedIds.includes(c.id)) : merged;
 }
+
+// True si la mémoire contient une conversation avec des messages que le
+// fichier n'a pas (encore), ou une version plus récente. Sert au chargement
+// du panneau : réécrire le fichier plutôt que de perdre l'historique au
+// prochain redémarrage (écriture précédente échouée, ou réponse orpheline).
+export function ellieHistoryNeedsWrite(
+  disk: readonly EllieConversation[],
+  memory: readonly EllieConversation[],
+): boolean {
+  const byId = new Map(disk.map((c) => [c.id, c]));
+  for (const c of memory) {
+    if (c.messages.length === 0) continue;
+    const known = byId.get(c.id);
+    if (!known) return true;
+    if (known.updatedAt !== c.updatedAt || known.messages.length !== c.messages.length) return true;
+  }
+  return false;
+}
