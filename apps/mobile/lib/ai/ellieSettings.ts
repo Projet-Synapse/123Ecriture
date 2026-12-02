@@ -2,7 +2,8 @@
 //////////////////////////////////////////////////////////////////////////////
 //
 // Réglages du panneau « Ellie » (chat dans l'app) : fournisseur Ollama ou
-// OpenAI-compatible / LM Studio, URL, modèle, nom et prompt système.
+// OpenAI-compatible / LM Studio, URL, modèle, nom, prompt système,
+// température et pénalité de répétition.
 // Module PUR, partagé renderer / Electron. L'activation du chat suit
 // `aiGateway.enabled` (Paramètres → 🤖 IA / Passerelle) : sans ça, le
 // panneau reste inerte et decideAiAction refuse toute lecture du coffre.
@@ -25,6 +26,9 @@ export type AiChatSettings = {
   includeCurrentNote: boolean;
   // Clé optionnelle (API compatible OpenAI). Vide pour LM Studio local.
   apiKey?: string;
+  // Échantillonnage : absent = laisser le défaut du serveur (non envoyé).
+  temperature?: number;
+  repeatPenalty?: number;
 };
 
 export const DEFAULT_ELLIE_URL = 'http://127.0.0.1:11434';
@@ -32,6 +36,32 @@ export const DEFAULT_ELLIE_MODEL = 'qwen3:8b';
 export const DEFAULT_ELLIE_NAME = 'Ellie';
 
 export const DEFAULT_ELLIE_SYSTEM_PROMPT = `Tu es Ellie, l'assistante d'écriture de cette utilisatrice dans 123Écriture. Tu l'aides à penser, structurer, relire et explorer ses notes. Tu as accès en lecture seule au coffre (outils list_files, read_file, search). Tu n'écris jamais directement dans les fichiers : tu proposes des passages, qu'elle pourra copier ou insérer d'un clic. Réponds en français, clairement et sans pathos. Si une information est dans le coffre, cherche-la plutôt que d'inventer.`;
+
+export const ELLIE_TEMPERATURE_MIN = 0;
+export const ELLIE_TEMPERATURE_MAX = 2;
+export const ELLIE_TEMPERATURE_STEP = 0.05;
+// Position du curseur tant que le défaut du serveur est conservé (valeur non envoyée).
+export const ELLIE_TEMPERATURE_SLIDER_PLACEHOLDER = 0.8;
+
+export const ELLIE_REPEAT_PENALTY_MIN = 0.5;
+export const ELLIE_REPEAT_PENALTY_MAX = 2;
+export const ELLIE_REPEAT_PENALTY_STEP = 0.05;
+export const ELLIE_REPEAT_PENALTY_SLIDER_PLACEHOLDER = 1.1;
+
+export function snapEllieSample(value: number, min: number, max: number, step: number): number {
+  const clamped = Math.min(max, Math.max(min, value));
+  return Number((Math.round(clamped / step) * step).toFixed(2));
+}
+
+export function normalizeEllieSample(value: unknown, min: number, max: number, step: number): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return snapEllieSample(value, min, max, step);
+}
+
+// OpenAI n'a pas de repeat_penalty : frequency_penalty ≈ repeatPenalty − 1 (1 = neutre des deux côtés).
+export function openaiFrequencyPenalty(repeatPenalty: number): number {
+  return Math.min(2, Math.max(-2, Number((repeatPenalty - 1).toFixed(2))));
+}
 
 export const DEFAULT_AI_CHAT: AiChatSettings = {
   provider: 'ollama',
@@ -55,6 +85,10 @@ export function normalizeAiChat(raw: unknown): AiChatSettings {
     includeCurrentNote: r.includeCurrentNote !== false,
   };
   if (typeof r.apiKey === 'string' && r.apiKey.trim()) out.apiKey = r.apiKey.trim();
+  const temperature = normalizeEllieSample(r.temperature, ELLIE_TEMPERATURE_MIN, ELLIE_TEMPERATURE_MAX, ELLIE_TEMPERATURE_STEP);
+  const repeatPenalty = normalizeEllieSample(r.repeatPenalty, ELLIE_REPEAT_PENALTY_MIN, ELLIE_REPEAT_PENALTY_MAX, ELLIE_REPEAT_PENALTY_STEP);
+  if (temperature !== undefined) out.temperature = temperature;
+  if (repeatPenalty !== undefined) out.repeatPenalty = repeatPenalty;
   return out;
 }
 

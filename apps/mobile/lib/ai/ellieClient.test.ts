@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createElectronEllieHttp,
   createFetchHttp,
+  ellieChatRequestBody,
   formatEllieError,
   listEllieModels,
   parseOllamaLine,
@@ -11,7 +12,12 @@ import {
   testEllieConnection,
   type EllieHttp,
 } from './ellieClient';
-import { DEFAULT_AI_CHAT, normalizeAiChat, normalizeEllieBaseUrl } from './ellieSettings';
+import {
+  DEFAULT_AI_CHAT,
+  normalizeAiChat,
+  normalizeEllieBaseUrl,
+  openaiFrequencyPenalty,
+} from './ellieSettings';
 
 describe('ellieSettings', () => {
   it('normalise les défauts et refuse une URL invalide', () => {
@@ -20,6 +26,26 @@ describe('ellieSettings', () => {
     expect(normalizeEllieBaseUrl('http://127.0.0.1:11434/v1/')).toBe('http://127.0.0.1:11434');
     expect(() => normalizeEllieBaseUrl('not-a-url')).toThrow(/URL invalide/);
     expect(() => normalizeEllieBaseUrl('http://user:pass@localhost:11434')).toThrow(/identifiants/);
+  });
+
+  it('conserve température et pénalité de répétition seulement si elles sont valides, sinon le défaut du serveur', () => {
+    expect(normalizeAiChat(undefined).temperature).toBeUndefined();
+    expect(normalizeAiChat(undefined).repeatPenalty).toBeUndefined();
+    expect(normalizeAiChat({ temperature: 0.9, repeatPenalty: 1.2 })).toMatchObject({ temperature: 0.9, repeatPenalty: 1.2 });
+    expect(normalizeAiChat({ temperature: 0, repeatPenalty: 0.5 })).toMatchObject({ temperature: 0, repeatPenalty: 0.5 });
+    expect(normalizeAiChat({ temperature: 2, repeatPenalty: 2 })).toMatchObject({ temperature: 2, repeatPenalty: 2 });
+    expect(normalizeAiChat({ temperature: 0.851 }).temperature).toBe(0.85);
+    expect(normalizeAiChat({ temperature: 9 }).temperature).toBe(2);
+    expect(normalizeAiChat({ repeatPenalty: 0.1 }).repeatPenalty).toBe(0.5);
+    expect(normalizeAiChat({ temperature: Number.NaN, repeatPenalty: '1.2' }).temperature).toBeUndefined();
+    expect(normalizeAiChat({ temperature: Number.NaN, repeatPenalty: '1.2' }).repeatPenalty).toBeUndefined();
+  });
+
+  it('convertit la pénalité Ollama (1 = neutre) en frequency_penalty OpenAI', () => {
+    expect(openaiFrequencyPenalty(1)).toBe(0);
+    expect(openaiFrequencyPenalty(1.2)).toBeCloseTo(0.2);
+    expect(openaiFrequencyPenalty(0.5)).toBeCloseTo(-0.5);
+    expect(openaiFrequencyPenalty(2)).toBe(1);
   });
 });
 
@@ -110,6 +136,28 @@ describe('listEllieModels / testEllieConnection / streamEllieChat', () => {
     await expect(streamEllieChat(DEFAULT_AI_CHAT, [{ role: 'user', content: 'hi' }], { http: errHttp })).rejects.toThrow(
       /ollama pull qwen3:8b/,
     );
+  });
+
+  it('n’envoie température et pénalité que si elles sont réglées, au bon champ selon le moteur', () => {
+    expect(ellieChatRequestBody(DEFAULT_AI_CHAT, [{ role: 'user', content: 'hi' }])).not.toHaveProperty('options');
+    expect(ellieChatRequestBody(DEFAULT_AI_CHAT, [{ role: 'user', content: 'hi' }])).not.toHaveProperty('temperature');
+
+    const ollama = ellieChatRequestBody(
+      { ...DEFAULT_AI_CHAT, temperature: 0.9, repeatPenalty: 1.2 },
+      [{ role: 'user', content: 'hi' }],
+    );
+    expect(ollama.options).toEqual({ temperature: 0.9, repeat_penalty: 1.2 });
+    expect(ollama).not.toHaveProperty('temperature');
+    expect(ollama).not.toHaveProperty('frequency_penalty');
+
+    const openai = ellieChatRequestBody(
+      { ...DEFAULT_AI_CHAT, provider: 'openai', baseUrl: 'http://127.0.0.1:1234', temperature: 0.9, repeatPenalty: 1.2 },
+      [{ role: 'user', content: 'hi' }],
+    );
+    expect(openai.temperature).toBe(0.9);
+    expect(openai.frequency_penalty).toBeCloseTo(0.2);
+    expect(openai).not.toHaveProperty('options');
+    expect(openai).not.toHaveProperty('repeat_penalty');
   });
 
   it('createFetchHttp relit un flux par lignes', async () => {

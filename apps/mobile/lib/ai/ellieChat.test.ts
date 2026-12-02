@@ -42,6 +42,13 @@ describe('contexte note courante', () => {
     expect(withAttach).toContain('B.md');
     expect(withAttach).toContain('corps');
   });
+
+  it('conserve un prompt système personnalisé (l’ampoule ne l’écrase pas)', () => {
+    const custom = { ...DEFAULT_AI_CHAT, systemPrompt: 'Tu es Marnus, direct et précis.' };
+    const prompt = buildEllieSystemPrompt(custom, { relPath: 'A.md', name: 'A', content: 'hello' }, true);
+    expect(prompt.startsWith('Tu es Marnus, direct et précis.')).toBe(true);
+    expect(prompt).toContain('hello');
+  });
 });
 
 describe('runEllieTurn', () => {
