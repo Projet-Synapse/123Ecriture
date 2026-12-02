@@ -439,7 +439,7 @@ async function resolveConfigConflict(
   // Priorité « local » du dialogue de fusion = le local est réputé le plus récent.
   const newer: Side = preferLocal ? 'local' : ctx.newer;
   // Plan PUR (configMerge.planConfigResolution, testé) puis exécution.
-  const plan = planConfigResolution(base, local, remote, newer);
+  const plan = planConfigResolution(base, local, remote, newer, relPath);
   if (plan.backupLocal) await vault.writeNote(configConflictBackupPath(relPath), local);
   if (plan.backupCloud) await vault.writeNote(configConflictBackupPath(relPath, new Date(), 'cloud'), remote);
   if (plan.pull) {

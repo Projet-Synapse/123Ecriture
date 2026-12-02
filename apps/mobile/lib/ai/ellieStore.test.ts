@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  mergeWithStored,
   newConversation,
   parseEllieConversations,
   serializeEllieConversations,
@@ -68,5 +69,21 @@ describe('ellieStore', () => {
       JSON.stringify([{ id: 'b', messages: [{ role: 'user', content: 'x', attachments: [] }] }]),
     );
     expect(empty.messages[0].attachments).toBeUndefined();
+  });
+
+  it('mergeWithStored : n’efface pas une conversation arrivée d’un autre appareil', () => {
+    const mine = { ...newConversation(new Date('2026-12-02T10:00:00Z')), id: 'mine', updatedAt: '2026-12-02T10:00:00.000Z' };
+    const other = { ...newConversation(new Date('2026-12-02T11:00:00Z')), id: 'other', updatedAt: '2026-12-02T11:00:00.000Z' };
+    const merged = mergeWithStored(serializeEllieConversations([other]), [mine]);
+    expect(merged.map((c) => c.id)).toEqual(['other', 'mine']);
+  });
+
+  it('mergeWithStored : ma version plus récente l’emporte, disque absent ou abîmé toléré, suppression explicite', () => {
+    const old = { ...newConversation(), id: 'a', updatedAt: '2026-12-02T10:00:00.000Z' };
+    const fresh = { ...old, updatedAt: '2026-12-02T12:00:00.000Z', title: 'récent' };
+    expect(mergeWithStored(serializeEllieConversations([old]), [fresh])[0].title).toBe('récent');
+    expect(mergeWithStored(null, [fresh]).map((c) => c.id)).toEqual(['a']);
+    expect(mergeWithStored('pas du json', [fresh]).map((c) => c.id)).toEqual(['a']);
+    expect(mergeWithStored(serializeEllieConversations([old]), [], ['a'])).toEqual([]);
   });
 });
