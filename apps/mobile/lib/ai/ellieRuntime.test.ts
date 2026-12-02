@@ -3,11 +3,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_AI_GATEWAY, type AiGatewaySettings } from './aiPolicy';
 import type { EllieHttp } from './ellieClient';
 import type { McpDeps } from './mcpCore';
+import { planConfigResolution } from '../sync/configMerge';
+import { ELLIE_CONVERSATIONS_FILE } from '../sync/ellieMerge';
 import {
   applyEllieTurnResult,
   createVaultElliePersistence,
   getEllieRuntimeSnapshot,
   persistEllieConversation,
+  persistEllieConversationsList,
   resetElliePersistQueue,
   resetEllieRuntime,
   startEllieTurn,
@@ -21,6 +24,7 @@ import {
   ELLIE_INTERRUPTED_TEXT,
   newConversation,
   parseEllieConversations,
+  serializeEllieConversations,
   type EllieConversation,
   type EllieStoredMessage,
 } from './ellieStore';
@@ -61,6 +65,30 @@ function memoryPersist(initial: EllieConversation[] = []): EllieConversationPers
       current = text;
     },
   };
+}
+
+// Comme le pont Electron / le coffre natif : lire un fichier encore absent
+// lève ENOENT, au lieu de renvoyer null.
+type DiskPersist = EllieConversationPersistence & { writes: string[]; restart: () => DiskPersist };
+
+function missingFilePersist(): DiskPersist {
+  let current: string | undefined;
+  const writes: string[] = [];
+  const api = (): DiskPersist => ({
+    writes,
+    read: async () => {
+      if (current === undefined) {
+        throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+      }
+      return current;
+    },
+    write: async (text: string) => {
+      writes.push(text);
+      current = text;
+    },
+    restart: () => api(),
+  });
+  return api();
 }
 
 function httpWithContent(content: string, hold?: { promise: Promise<void> }): EllieHttp {
@@ -333,5 +361,81 @@ describe('ellieRuntime', () => {
     await persist.write('hello');
     expect(await persist.read()).toBe('hello');
     delete (globalThis as { window?: unknown }).window;
+  });
+
+  it('createVaultElliePersistence : un fichier absent (ENOENT) se lit comme vide', async () => {
+    (globalThis as { window?: unknown }).window = {
+      vault: {
+        readNote: async () => {
+          throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+        },
+        writeNote: async () => undefined,
+      },
+    };
+    const persist = createVaultElliePersistence();
+    expect(await persist.read()).toBeNull();
+    delete (globalThis as { window?: unknown }).window;
+  });
+
+  it('persistEllieConversation crée le fichier même si la lecture lève ENOENT', async () => {
+    const persist = missingFilePersist();
+    await persistEllieConversation(persist, startedConversation());
+    expect(persist.writes).toHaveLength(1);
+    const list = parseEllieConversations(persist.writes[0]);
+    expect(list.map((c) => c.id)).toEqual(['conv-a']);
+    expect(list[0].messages[0].content).toBe('Bonjour Ellie');
+  });
+
+  it('l’historique survit à un redémarrage et à un cycle de synchro (fichier d’abord absent, cloud vide ou ancien)', async () => {
+    const persist = missingFilePersist();
+    const started = startedConversation();
+    expect(
+      startEllieTurn({
+        conversation: started,
+        settings: DEFAULT_AI_CHAT,
+        gateway: enabled,
+        history: [],
+        userText: 'Bonjour Ellie',
+        includeNote: false,
+        note: null,
+        http: httpWithContent('Enchantée.'),
+        vault: vault(),
+        persist,
+      }),
+    ).toBe(true);
+    await waitUntil(() => !getEllieRuntimeSnapshot().busy);
+
+    // Redémarrage : nouvelle file, relecture du fichier maintenant créé.
+    resetElliePersistQueue();
+    const afterRestart = persist.restart();
+    const diskText = await afterRestart.read();
+    const reloaded = parseEllieConversations(diskText);
+    expect(reloaded).toHaveLength(1);
+    expect(reloaded[0].id).toBe('conv-a');
+    expect(reloaded[0].messages.some((m) => m.role === 'assistant' && m.content === 'Enchantée.')).toBe(true);
+
+    // Une autre conversation déjà sur le disque n’est pas écrasée au tour suivant.
+    const other = { ...newConversation(new Date('2026-12-01T00:00:00Z')), id: 'other', title: 'Autre' };
+    await persistEllieConversationsList(afterRestart, [other]);
+    const both = parseEllieConversations(afterRestart.writes.at(-1));
+    expect(both.map((c) => c.id).sort()).toEqual(['conv-a', 'other'].sort());
+
+    const localText = afterRestart.writes.at(-1) as string;
+    const emptyCloud = serializeEllieConversations([]);
+    const staleCloud = serializeEllieConversations([
+      { ...started, updatedAt: '2020-01-01T00:00:00.000Z', messages: [] },
+    ]);
+
+    const vsEmpty = planConfigResolution(emptyCloud, localText, emptyCloud, 'remote', ELLIE_CONVERSATIONS_FILE);
+    expect(vsEmpty.reason).toBe('merged');
+    expect(parseEllieConversations(vsEmpty.final).map((c) => c.id).sort()).toEqual(['conv-a', 'other'].sort());
+
+    const vsStale = planConfigResolution(staleCloud, localText, staleCloud, 'remote', ELLIE_CONVERSATIONS_FILE);
+    expect(parseEllieConversations(vsStale.final).find((c) => c.id === 'conv-a')?.messages.some((m) => m.content === 'Enchantée.')).toBe(
+      true,
+    );
+
+    // Les brouillons ne sont pas touchés par cette écriture.
+    expect(afterRestart.writes.every((w) => !w.includes('ellie-drafts'))).toBe(true);
   });
 });

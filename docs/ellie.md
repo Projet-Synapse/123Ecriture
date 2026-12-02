@@ -102,10 +102,12 @@ précédente. Une suggestion 💡 arrivée seule, sans message de ta part,
 n’a pas de bouton Régénérer.
 
 Les conversations sont enregistrées dans le coffre, dans
-`.123ecriture/ellie-conversations.json`. Ce fichier **voyage avec le coffre**
-(synchronisation cloud, comme les tâches et les préférences ; Paramètres →
-Synchronisation → type « Configuration »). Le journal IA
-(`ai-journal.json`) reste, lui, local.
+`.123ecriture/ellie-conversations.json`, dès le premier message (le fichier
+est créé s’il n’existe pas encore : une lecture « fichier introuvable » est
+traitée comme un historique vide, pas comme un échec d’écriture). Ce fichier
+**voyage avec le coffre** (synchronisation cloud, comme les tâches et les
+préférences ; Paramètres → Synchronisation → type « Configuration »). Le
+journal IA (`ai-journal.json`) reste, lui, local.
 
 Fusion entre appareils (`lib/sync/ellieMerge.ts`) : jamais d’écrasement, la
 fusion se fait **par conversation** (`id`). Modifiée d’un seul côté : ce côté
