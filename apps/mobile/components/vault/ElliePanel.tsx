@@ -18,6 +18,13 @@ import { type EllieNoteContext } from '../../lib/ai/ellieChat';
 import { resolveEllieHttp, type EllieChatMessage } from '../../lib/ai/ellieClient';
 import { shouldSendOnEnter } from '../../lib/ai/ellieInsert';
 import {
+  currentVariantIndex,
+  findRegenerableTurn,
+  selectEllieVariant,
+  userTextForRegenerate,
+  variantCount,
+} from '../../lib/ai/ellieRegenerate';
+import {
   createVaultElliePersistence,
   getEllieRuntimeSnapshot,
   persistEllieConversationsList,
@@ -57,8 +64,9 @@ import { NoteRenderer } from './NoteRenderer';
 // des réponses, flux, bouton stop, nouvelle conversation, conversations
 // enregistrées dans le coffre (et synchronisées). La génération continue
 // en arrière-plan si on quitte la page ou le panneau (seul Stop
-// l'interrompt). Lecture seule : « Copier » et « Insérer dans la note »
-// exigent un clic. Inerte tant que la passerelle n'est pas activée.
+// l'interrompt). Lecture seule : « Copier », « Insérer dans la note » et
+// « Régénérer » exigent un clic. Inerte tant que la passerelle n'est pas
+// activée.
 //
 // Deux présentations, même logique (mêmes réglages, mêmes verrous, mêmes
 // boutons) :
@@ -105,6 +113,7 @@ function EllieBtn({
     <Pressable
       onPress={onPress}
       disabled={disabled}
+      hitSlop={8}
       accessibilityRole="button"
       accessibilityLabel={a11y ?? label}
       style={[
@@ -299,6 +308,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
   const busy = runtime.busy;
   const busyHere = busy && runtime.conversationId === active.id;
   const busyElsewhere = busy && runtime.conversationId !== active.id;
+  const regenerating = busyHere && runtime.regenerating;
   const draft = busyHere ? runtime.draft : '';
   const error =
     localError ??
@@ -382,6 +392,43 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     });
   };
 
+  // Renvoie le dernier message utilisateur (📎 et texte inclus) et
+  // remplace la dernière réponse, en conservant l'ancienne comme variante
+  // navigable. Ne touche pas au brouillon du champ de saisie.
+  const regenerate = () => {
+    const turn = findRegenerableTurn(activeRef.current.messages);
+    if (!turn || busy) return;
+    if (!gateway.enabled) {
+      setError('L’IA n’est pas activée. Va dans Paramètres → 🤖 IA / Passerelle et coche « Activer la passerelle IA ».');
+      return;
+    }
+    setError(null);
+    const vault = createRendererEllieVault(async () => ({ settings: gateway, locked }), chat.name);
+    startEllieTurn({
+      conversation: activeRef.current,
+      settings: chat,
+      gateway,
+      history: toHistory(activeRef.current.messages.slice(0, turn.userIndex)),
+      userText: userTextForRegenerate(turn.user),
+      includeNote,
+      note: currentNote,
+      attachments: turn.user.attachments,
+      http: resolveEllieHttp(),
+      vault,
+      persist: createVaultElliePersistence(),
+      replaceAssistantId: turn.assistant.id,
+    });
+  };
+
+  const showVariant = (messageId: string, index: number) => {
+    if (busyHere) return;
+    const current = activeRef.current;
+    const nextMessages = current.messages.map((item) => (item.id === messageId ? selectEllieVariant(item, index) : item));
+    const next: EllieConversation = { ...current, messages: nextMessages };
+    setActive(next);
+    persist(upsertConversation(conversationsRef.current, next));
+  };
+
   const copy = async (id: string, text: string) => {
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard) await navigator.clipboard.writeText(text);
@@ -407,6 +454,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
 
   const fontSize = isPage ? 15 : 14;
   const lineHeight = isPage ? 22 : 20;
+  const regenerableTurn = findRegenerableTurn(active.messages);
 
   const conversationItems = (
     <>
@@ -503,7 +551,13 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 passerelle respectés) et ne modifie rien sans ton clic sur « Insérer dans la note ».
               </Text>
             )}
-            {active.messages.map((msg) => (
+            {active.messages.map((msg, index) => {
+              const isLastAssistant = regenerableTurn?.assistantIndex === index;
+              const regeneratingThis = regenerating && isLastAssistant;
+              const displayed = regeneratingThis && draft ? draft : msg.content;
+              const variants = variantCount(msg);
+              const variantIndex = currentVariantIndex(msg);
+              return (
               <View
                 key={msg.id}
                 style={[
@@ -511,12 +565,19 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                   { borderColor: theme.border, backgroundColor: msg.role === 'user' ? `${theme.accent}14` : theme.background },
                 ]}
               >
-                <Text style={[styles.who, { color: theme.textMuted }]}>{msg.role === 'user' ? 'Toi' : chat.name}</Text>
-                {isEllieInterruptedMessage(msg) ? (
+                {regeneratingThis ? (
+                  <View style={styles.whoRow}>
+                    <ActivityIndicator size="small" color={theme.accent} />
+                    <Text style={[styles.who, { color: theme.textMuted }]}>{chat.name} écrit…</Text>
+                  </View>
+                ) : (
+                  <Text style={[styles.who, { color: theme.textMuted }]}>{msg.role === 'user' ? 'Toi' : chat.name}</Text>
+                )}
+                {isEllieInterruptedMessage(msg) && !regeneratingThis ? (
                   <Text style={{ color: theme.textMuted, fontSize: 12, fontStyle: 'italic' }}>réponse interrompue</Text>
                 ) : null}
-                {msg.role === 'assistant' && (!isEllieInterruptedMessage(msg) || (msg.content && msg.content !== ELLIE_INTERRUPTED_TEXT)) ? (
-                  <NoteRenderer content={msg.content} theme={theme} onOpenWikilink={onOpenWikilink ?? (() => undefined)} />
+                {msg.role === 'assistant' && (regeneratingThis || !isEllieInterruptedMessage(msg) || (msg.content && msg.content !== ELLIE_INTERRUPTED_TEXT)) ? (
+                  <NoteRenderer content={displayed} theme={theme} onOpenWikilink={onOpenWikilink ?? (() => undefined)} />
                 ) : msg.role === 'user' ? (
                   <Text selectable style={{ color: theme.text, fontSize, lineHeight }}>{msg.content}</Text>
                 ) : null}
@@ -525,19 +586,55 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 ) : null}
                 {msg.role === 'assistant' && (!isEllieInterruptedMessage(msg) || (msg.content && msg.content !== ELLIE_INTERRUPTED_TEXT)) ? (
                   <View style={styles.actions}>
-                    <EllieBtn theme={theme} label={copiedId === msg.id ? 'Copié' : 'Copier'} onPress={() => void copy(msg.id, msg.content)} />
+                    <EllieBtn
+                      theme={theme}
+                      label={copiedId === msg.id ? 'Copié' : 'Copier'}
+                      disabled={regeneratingThis}
+                      onPress={() => void copy(msg.id, displayed)}
+                    />
                     <EllieBtn
                       theme={theme}
                       label={isPage ? 'Insérer dans la note (à la fin)' : 'Insérer dans la note'}
                       a11y={isPage ? 'Ajouter la réponse à la fin de la note ouverte' : 'Insérer la suggestion dans la note ouverte'}
-                      disabled={!onInsertIntoNote || !currentNote}
-                      onPress={() => onInsertIntoNote?.(msg.content)}
+                      disabled={!onInsertIntoNote || !currentNote || regeneratingThis}
+                      onPress={() => onInsertIntoNote?.(displayed)}
                     />
+                    {isLastAssistant ? (
+                      <EllieBtn
+                        theme={theme}
+                        label="↻ Régénérer"
+                        a11y="Régénérer la réponse"
+                        disabled={busy}
+                        onPress={() => void regenerate()}
+                      />
+                    ) : null}
+                    {variants > 0 && !regeneratingThis ? (
+                      <View style={styles.variantNav} accessibilityLabel={`Variante ${variantIndex + 1} sur ${variants}`}>
+                        <EllieBtn
+                          theme={theme}
+                          label="◀"
+                          a11y="Variante précédente"
+                          disabled={busy || variantIndex <= 0}
+                          onPress={() => showVariant(msg.id, variantIndex - 1)}
+                        />
+                        <Text style={[styles.variantIndex, { color: theme.textMuted }]}>
+                          {variantIndex + 1}/{variants}
+                        </Text>
+                        <EllieBtn
+                          theme={theme}
+                          label="▶"
+                          a11y="Variante suivante"
+                          disabled={busy || variantIndex >= variants - 1}
+                          onPress={() => showVariant(msg.id, variantIndex + 1)}
+                        />
+                      </View>
+                    ) : null}
                   </View>
                 ) : null}
               </View>
-            ))}
-            {busyHere && (
+              );
+            })}
+            {busyHere && !regenerating && (
               <View style={[styles.bubble, { borderColor: theme.border, backgroundColor: theme.background }]}>
                 <View style={styles.whoRow}>
                   <ActivityIndicator size="small" color={theme.accent} />
@@ -676,8 +773,10 @@ const styles = StyleSheet.create({
   bubble: { borderWidth: 1, borderRadius: 8, padding: 8, gap: 6 },
   who: { fontSize: 11, fontWeight: '600' },
   whoRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  btn: { paddingVertical: 5, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
+  variantNav: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  variantIndex: { fontSize: 12, fontWeight: '600', minWidth: 28, textAlign: 'center' },
+  btn: { paddingVertical: 8, paddingHorizontal: 10, borderRadius: 6, borderWidth: 1, minHeight: 36, justifyContent: 'center' },
   error: { fontSize: 12, paddingHorizontal: 10, paddingVertical: 4 },
   include: { paddingHorizontal: 10, paddingVertical: 6 },
   composer: { borderTopWidth: 1, padding: 8, gap: 8 },

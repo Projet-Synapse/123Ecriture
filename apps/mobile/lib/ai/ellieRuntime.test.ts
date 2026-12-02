@@ -282,6 +282,43 @@ describe('ellieRuntime', () => {
     expect(list.map((c) => c.id).sort()).toEqual(['conv-a', 'other'].sort());
   });
 
+  it('une régénération remplace la dernière réponse par une variante, sans nouveau message', async () => {
+    let release!: () => void;
+    const hold = { promise: new Promise<void>((resolve) => { release = resolve; }) };
+    const persist = memoryPersist();
+    const started: EllieConversation = {
+      ...startedConversation(),
+      messages: [
+        userMsg('Bonjour Ellie'),
+        { id: 'a1', role: 'assistant', content: 'premier avis', at: '2026-01-01T00:01:00.000Z' },
+      ],
+    };
+    expect(
+      startEllieTurn({
+        conversation: started,
+        settings: DEFAULT_AI_CHAT,
+        gateway: enabled,
+        history: [],
+        userText: 'Bonjour Ellie',
+        includeNote: false,
+        note: null,
+        http: httpWithContent('second avis', hold),
+        vault: vault(),
+        persist,
+        replaceAssistantId: 'a1',
+      }),
+    ).toBe(true);
+    expect(getEllieRuntimeSnapshot().regenerating).toBe(true);
+    expect(persist.writes).toHaveLength(0); // pas d'écriture avant la fin
+    release();
+    await waitUntil(() => !getEllieRuntimeSnapshot().busy);
+    const last = parseEllieConversations(persist.writes.at(-1))[0];
+    expect(last.messages).toHaveLength(2);
+    expect(last.messages[1].content).toBe('second avis');
+    expect(last.messages[1].variants).toEqual(['premier avis', 'second avis']);
+    expect(getEllieRuntimeSnapshot().regenerating).toBe(false);
+  });
+
   it('createVaultElliePersistence lit et écrit via window.vault', async () => {
     const files: Record<string, string> = {};
     (globalThis as { window?: unknown }).window = {

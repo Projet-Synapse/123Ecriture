@@ -16,6 +16,7 @@
 
 import type { AiGatewaySettings } from './aiPolicy';
 import { runEllieTurn, type EllieNoteContext, type EllieTurnResult } from './ellieChat';
+import { applyRegeneratedReply } from './ellieRegenerate';
 import { formatEllieError, type EllieChatMessage, type EllieHttp } from './ellieClient';
 import type { AiChatSettings } from './ellieSettings';
 import { getEllieSessionConversation, setEllieSessionConversation } from './ellieSession';
@@ -38,6 +39,7 @@ export type EllieConversationPersistence = {
 
 export type EllieRuntimeSnapshot = {
   busy: boolean;
+  regenerating: boolean;
   conversationId: string | null;
   draft: string;
   error: string | null;
@@ -56,10 +58,13 @@ export type StartEllieTurnOptions = {
   http: EllieHttp;
   vault: McpDeps;
   persist: EllieConversationPersistence;
+  // Si défini : régénération de cette réponse (variantes), pas un nouveau message.
+  replaceAssistantId?: string;
 };
 
 const idle = (): EllieRuntimeSnapshot => ({
   busy: false,
+  regenerating: false,
   conversationId: null,
   draft: '',
   error: null,
@@ -192,6 +197,7 @@ export function startEllieTurn(options: StartEllieTurnOptions): boolean {
   abortCtrl = ctrl;
   emit({
     busy: true,
+    regenerating: Boolean(options.replaceAssistantId),
     conversationId: options.conversation.id,
     draft: '',
     error: null,
@@ -211,7 +217,7 @@ async function runEllieTurnInBackground(
   ctrl: AbortController,
   options: StartEllieTurnOptions,
 ): Promise<void> {
-  await persistEllieConversation(options.persist, options.conversation);
+  if (!options.replaceAssistantId) await persistEllieConversation(options.persist, options.conversation);
   if (seq !== generation) return;
   let draft = '';
   try {
@@ -233,12 +239,23 @@ async function runEllieTurnInBackground(
       },
     });
     if (seq !== generation) return;
-    const completed = applyEllieTurnResult(options.conversation, result, options.includeNote, options.note);
+    let completed: EllieConversation;
+    if (options.replaceAssistantId) {
+      const at = new Date().toISOString();
+      completed = {
+        ...options.conversation,
+        updatedAt: at,
+        messages: applyRegeneratedReply(options.conversation.messages, result.content || '(réponse vide)', at, options.replaceAssistantId),
+      };
+    } else {
+      completed = applyEllieTurnResult(options.conversation, result, options.includeNote, options.note);
+    }
     await persistEllieConversation(options.persist, completed);
     maybeSyncSession(completed);
     const warnings = result.attachmentWarnings.join('\n');
     emit({
       busy: false,
+      regenerating: false,
       conversationId: null,
       draft: '',
       error: warnings || null,
@@ -247,16 +264,29 @@ async function runEllieTurnInBackground(
   } catch (err) {
     if (seq !== generation) return;
     const message = formatEllieError(err, options.settings);
-    const ended = withInterruptedReply(options.conversation, draft);
-    await persistEllieConversation(options.persist, ended);
-    maybeSyncSession(ended);
-    emit({
-      busy: false,
-      conversationId: null,
-      draft: '',
-      error: isStopError(message) ? null : message,
-      conversation: ended,
-    });
+    if (options.replaceAssistantId) {
+      // Régénération annulée ou en échec : on garde la réponse précédente.
+      emit({
+        busy: false,
+        regenerating: false,
+        conversationId: null,
+        draft: '',
+        error: isStopError(message) ? null : message,
+        conversation: options.conversation,
+      });
+    } else {
+      const ended = withInterruptedReply(options.conversation, draft);
+      await persistEllieConversation(options.persist, ended);
+      maybeSyncSession(ended);
+      emit({
+        busy: false,
+        regenerating: false,
+        conversationId: null,
+        draft: '',
+        error: isStopError(message) ? null : message,
+        conversation: ended,
+      });
+    }
   } finally {
     if (seq === generation) abortCtrl = null;
   }
