@@ -16,6 +16,7 @@
 
 import type { AiGatewaySettings } from './aiPolicy';
 import { runEllieTurn, type EllieNoteContext, type EllieTurnResult } from './ellieChat';
+import { emptyLiveProcess, type EllieLiveProcess } from './ellieProcess';
 import { applyRegeneratedReply } from './ellieRegenerate';
 import { formatEllieError, type EllieChatMessage, type EllieHttp } from './ellieClient';
 import type { AiChatSettings } from './ellieSettings';
@@ -42,6 +43,8 @@ export type EllieRuntimeSnapshot = {
   regenerating: boolean;
   conversationId: string | null;
   draft: string;
+  // Démarche en direct : étapes (recherche, lecture, web) et raisonnement.
+  process: EllieLiveProcess;
   error: string | null;
   conversation: EllieConversation | null;
 };
@@ -67,6 +70,7 @@ const idle = (): EllieRuntimeSnapshot => ({
   regenerating: false,
   conversationId: null,
   draft: '',
+  process: emptyLiveProcess(),
   error: null,
   conversation: null,
 });
@@ -173,6 +177,7 @@ export function applyEllieTurnResult(
     role: 'assistant',
     content: result.content || '(réponse vide)',
     at,
+    process: result.process,
   };
   return { ...withKept, updatedAt: at, messages: [...withKept.messages, assistant] };
 }
@@ -213,6 +218,7 @@ export function startEllieTurn(options: StartEllieTurnOptions): boolean {
     regenerating: Boolean(options.replaceAssistantId),
     conversationId: options.conversation.id,
     draft: '',
+    process: emptyLiveProcess(),
     error: null,
     conversation: options.conversation,
   });
@@ -233,6 +239,7 @@ async function runEllieTurnInBackground(
   if (!options.replaceAssistantId) await persistEllieConversation(options.persist, options.conversation);
   if (seq !== generation) return;
   let draft = '';
+  let progress: EllieLiveProcess = emptyLiveProcess();
   try {
     const result = await runEllieTurn({
       settings: options.settings,
@@ -250,6 +257,11 @@ async function runEllieTurnInBackground(
         draft = full;
         emit({ draft: full });
       },
+      onProcess: (next) => {
+        if (seq !== generation) return;
+        progress = next;
+        emit({ process: next });
+      },
     });
     if (seq !== generation) return;
     let completed: EllieConversation;
@@ -258,19 +270,20 @@ async function runEllieTurnInBackground(
       completed = {
         ...options.conversation,
         updatedAt: at,
-        messages: applyRegeneratedReply(options.conversation.messages, result.content || '(réponse vide)', at, options.replaceAssistantId),
+        messages: applyRegeneratedReply(options.conversation.messages, result.content || '(réponse vide)', at, options.replaceAssistantId, result.process),
       };
     } else {
       completed = applyEllieTurnResult(options.conversation, result, options.includeNote, options.note);
     }
     await persistEllieConversation(options.persist, completed);
     maybeSyncSession(completed);
-    const warnings = result.attachmentWarnings.join('\n');
+    const warnings = [...result.attachmentWarnings, ...result.notices].join('\n');
     emit({
       busy: false,
       regenerating: false,
       conversationId: null,
       draft: '',
+      process: emptyLiveProcess(),
       error: warnings || null,
       conversation: completed,
     });
@@ -284,11 +297,12 @@ async function runEllieTurnInBackground(
         regenerating: false,
         conversationId: null,
         draft: '',
+        process: emptyLiveProcess(),
         error: isStopError(message) ? null : message,
         conversation: options.conversation,
       });
     } else {
-      const ended = withInterruptedReply(options.conversation, draft);
+      const ended = withInterruptedReply(options.conversation, draft, new Date(), progress);
       await persistEllieConversation(options.persist, ended);
       maybeSyncSession(ended);
       emit({
@@ -296,6 +310,7 @@ async function runEllieTurnInBackground(
         regenerating: false,
         conversationId: null,
         draft: '',
+        process: emptyLiveProcess(),
         error: isStopError(message) ? null : message,
         conversation: ended,
       });

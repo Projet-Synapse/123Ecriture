@@ -29,13 +29,24 @@ export type AiChatSettings = {
   // Échantillonnage : absent = laisser le défaut du serveur (non envoyé).
   temperature?: number;
   repeatPenalty?: number;
+  // Raisonnement (Ollama `think`, Qwen3 / GLM…) : désactivé par défaut,
+  // les modèles qui ne le gèrent pas sont détectés et ignorés.
+  reasoning?: boolean;
+  // Recherche web d'Ellie : « off » par défaut (les mots cherchés partent
+  // chez un tiers). « duckduckgo » = HTML sans clé ; « searxng » = ton
+  // instance auto-hébergée (`searxngUrl`). Aucune clé d'API n'est stockée.
+  webSearch?: EllieWebSearchProvider;
+  searxngUrl?: string;
 };
+
+export type EllieWebSearchProvider = 'off' | 'duckduckgo' | 'searxng';
+export const WEB_SEARCH_PROVIDERS: EllieWebSearchProvider[] = ['off', 'duckduckgo', 'searxng'];
 
 export const DEFAULT_ELLIE_URL = 'http://127.0.0.1:11434';
 export const DEFAULT_ELLIE_MODEL = 'qwen3:8b';
 export const DEFAULT_ELLIE_NAME = 'Ellie';
 
-export const DEFAULT_ELLIE_SYSTEM_PROMPT = `Tu es Ellie, l'assistante d'écriture de cette utilisatrice dans 123Écriture. Tu l'aides à penser, structurer, relire et explorer ses notes. Tu as accès en lecture seule au coffre (outils list_files, read_file, search). Tu n'écris jamais directement dans les fichiers : tu proposes des passages, qu'elle pourra copier ou insérer d'un clic. Réponds en français, clairement et sans pathos. Si une information est dans le coffre, cherche-la plutôt que d'inventer.`;
+export const DEFAULT_ELLIE_SYSTEM_PROMPT = `Tu es Ellie, l'assistante d'écriture de cette utilisatrice dans 123Écriture. Tu l'aides à penser, structurer, relire et explorer ses notes. Tu as accès en lecture seule au coffre (outils list_files, read_file, search) et, si elle l'a activée, à la recherche web (web_search). Tu n'écris jamais directement dans les fichiers : tu proposes des passages, qu'elle pourra copier ou insérer d'un clic. Réponds en français, clairement et sans pathos. Si une information est dans le coffre, cherche-la plutôt que d'inventer.`;
 
 export const ELLIE_TEMPERATURE_MIN = 0;
 export const ELLIE_TEMPERATURE_MAX = 2;
@@ -89,6 +100,11 @@ export function normalizeAiChat(raw: unknown): AiChatSettings {
   const repeatPenalty = normalizeEllieSample(r.repeatPenalty, ELLIE_REPEAT_PENALTY_MIN, ELLIE_REPEAT_PENALTY_MAX, ELLIE_REPEAT_PENALTY_STEP);
   if (temperature !== undefined) out.temperature = temperature;
   if (repeatPenalty !== undefined) out.repeatPenalty = repeatPenalty;
+  if (r.reasoning === true) out.reasoning = true;
+  if (WEB_SEARCH_PROVIDERS.includes(r.webSearch as EllieWebSearchProvider) && r.webSearch !== 'off') {
+    out.webSearch = r.webSearch as EllieWebSearchProvider;
+  }
+  if (typeof r.searxngUrl === 'string' && r.searxngUrl.trim()) out.searxngUrl = r.searxngUrl.trim();
   return out;
 }
 

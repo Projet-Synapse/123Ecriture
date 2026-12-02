@@ -3,7 +3,12 @@ import { describe, expect, it } from 'vitest';
 import {
   createElectronEllieHttp,
   createFetchHttp,
+  describeEllieCapabilities,
   ellieChatRequestBody,
+  getEllieModelCapabilities,
+  isThinkingUnsupportedError,
+  isToolsUnsupportedError,
+  splitThinkTags,
   formatEllieError,
   listEllieModels,
   parseOllamaLine,
@@ -52,7 +57,7 @@ describe('ellieSettings', () => {
 describe('parseurs de flux', () => {
   it('parse le NDJSON Ollama (texte et appels d’outils)', () => {
     expect(parseOllamaLine('')).toBeNull();
-    expect(parseOllamaLine('{"message":{"content":"Bon"}}')).toEqual({ content: 'Bon', toolCalls: [] });
+    expect(parseOllamaLine('{"message":{"content":"Bon"}}')).toEqual({ content: 'Bon', thinking: '', toolCalls: [] });
     const tools = parseOllamaLine(
       '{"message":{"content":"","tool_calls":[{"function":{"name":"search","arguments":{"query":"dragon"}}}]}}',
     );
@@ -62,7 +67,7 @@ describe('parseurs de flux', () => {
 
   it('parse le SSE OpenAI (delta, outils incrémentaux, fin)', () => {
     expect(parseOpenAiSseLine('data: [DONE]')).toBe('done');
-    expect(parseOpenAiSseLine('data: {"choices":[{"delta":{"content":"He"}}]}')).toEqual({ content: 'He', toolCalls: [] });
+    expect(parseOpenAiSseLine('data: {"choices":[{"delta":{"content":"He"}}]}')).toEqual({ content: 'He', thinking: '', toolCalls: [] });
     const first = parseOpenAiSseLine(
       'data: {"choices":[{"delta":{"tool_calls":[{"id":"c1","index":0,"function":{"name":"read_file","arguments":"{\\"path\\":"}}]}}]}',
     );
@@ -307,5 +312,110 @@ describe('createFetchHttp (signal invalide)', () => {
       signal: { aborted: false } as unknown as AbortSignal,
     });
     expect(seen).toEqual([undefined]);
+  });
+});
+
+describe('raisonnement (think)', () => {
+  const messages = [{ role: 'user' as const, content: 'salut' }];
+
+  it('n’envoie think:true à Ollama que sur demande', () => {
+    expect(ellieChatRequestBody(DEFAULT_AI_CHAT, messages).think).toBe(false);
+    expect(ellieChatRequestBody(DEFAULT_AI_CHAT, messages, undefined, true).think).toBe(true);
+    expect('think' in ellieChatRequestBody({ ...DEFAULT_AI_CHAT, provider: 'openai' }, messages, undefined, true)).toBe(false);
+  });
+
+  it('lit le raisonnement streamé par Ollama (message.thinking) sans le mélanger à la réponse', async () => {
+    const http: EllieHttp = {
+      request: async () => ({
+        ok: true,
+        status: 200,
+        text: [
+          '{"message":{"thinking":"Je cherche"}}',
+          '{"message":{"thinking":" les notes."}}',
+          '{"message":{"content":"Voilà"}}',
+        ].join('\n'),
+      }),
+    };
+    const seen: string[] = [];
+    const result = await streamEllieChat(DEFAULT_AI_CHAT, messages, { http, think: true, onThinking: (t) => seen.push(t) });
+    expect(result.thinking).toBe('Je cherche les notes.');
+    expect(result.content).toBe('Voilà');
+    expect(seen.at(-1)).toBe('Je cherche les notes.');
+  });
+
+  it('lit reasoning_content (OpenAI / LM Studio)', () => {
+    expect(parseOpenAiSseLine('data: {"choices":[{"delta":{"reasoning_content":"hmm"}}]}')).toMatchObject({ thinking: 'hmm', content: '' });
+  });
+
+  it('sépare les balises <think> du texte visible, même non refermées', () => {
+    expect(splitThinkTags('Bonjour')).toEqual({ content: 'Bonjour', thinking: '' });
+    expect(splitThinkTags('<think>je réfléchis</think>\n\nRéponse')).toEqual({ content: 'Réponse', thinking: 'je réfléchis' });
+    expect(splitThinkTags('<think>en cours')).toEqual({ content: '', thinking: 'en cours' });
+  });
+
+  it('reconnaît les refus de capacité des serveurs', () => {
+    expect(isToolsUnsupportedError('Serveur IA HTTP 400 : registry.ollama.ai/library/gemma does not support tools')).toBe(true);
+    expect(isThinkingUnsupportedError('Serveur IA HTTP 400 : "x" does not support thinking')).toBe(true);
+    expect(isToolsUnsupportedError('Délai dépassé')).toBe(false);
+  });
+});
+
+describe('appels d’outils Ollama', () => {
+  it('ne fusionne pas deux appels successifs sans id (ex. deux recherches)', async () => {
+    const http: EllieHttp = {
+      request: async () => ({
+        ok: true,
+        status: 200,
+        text: [
+          '{"message":{"tool_calls":[{"function":{"name":"search","arguments":{"query":"dragon"}}}]}}',
+          '{"message":{"tool_calls":[{"function":{"name":"search","arguments":{"query":"elfe"}}}]}}',
+        ].join('\n'),
+      }),
+    };
+    const result = await streamEllieChat(DEFAULT_AI_CHAT, [{ role: 'user', content: 'x' }], { http });
+    expect(result.toolCalls.map((c) => c.arguments.query)).toEqual(['dragon', 'elfe']);
+    expect(new Set(result.toolCalls.map((c) => c.id)).size).toBe(2);
+  });
+});
+
+describe('capacités du modèle', () => {
+  it('lit /api/show (Ollama) et décrit ce que le modèle sait faire', async () => {
+    const http: EllieHttp = {
+      request: async (input) => {
+        expect(input.url).toMatch(/\/api\/show$/);
+        return { ok: true, status: 200, text: '{"capabilities":["completion","tools","thinking"]}' };
+      },
+    };
+    const caps = await getEllieModelCapabilities(DEFAULT_AI_CHAT, http);
+    expect(caps).toEqual(['completion', 'tools', 'thinking']);
+    expect(describeEllieCapabilities(caps)).toBe('Outils : oui · Raisonnement : oui.');
+    expect(describeEllieCapabilities(['completion', 'tools'])).toBe('Outils : oui · Raisonnement : non.');
+    expect(describeEllieCapabilities(['completion'])).toMatch(/Outils : non \(repli en texte\)/);
+  });
+
+  it('renvoie null sans erreur si le serveur ne sait pas (ancien Ollama, LM Studio)', async () => {
+    const old: EllieHttp = { request: async () => ({ ok: true, status: 200, text: '{"details":{}}' }) };
+    expect(await getEllieModelCapabilities(DEFAULT_AI_CHAT, old)).toBeNull();
+    const down: EllieHttp = { request: async () => { throw new Error('boom'); } };
+    expect(await getEllieModelCapabilities(DEFAULT_AI_CHAT, down)).toBeNull();
+    expect(await getEllieModelCapabilities({ ...DEFAULT_AI_CHAT, provider: 'openai' }, old)).toBeNull();
+    expect(describeEllieCapabilities(null)).toMatch(/non annoncées/);
+  });
+});
+
+describe('réglages raisonnement et recherche web', () => {
+  it('désactivés par défaut, conservés seulement s’ils sont valides', () => {
+    const d = normalizeAiChat(undefined);
+    expect(d.reasoning).toBeUndefined();
+    expect(d.webSearch).toBeUndefined();
+    expect(d.searxngUrl).toBeUndefined();
+    expect(normalizeAiChat({ reasoning: true, webSearch: 'duckduckgo' })).toMatchObject({ reasoning: true, webSearch: 'duckduckgo' });
+    expect(normalizeAiChat({ reasoning: 'oui', webSearch: 'google' }).reasoning).toBeUndefined();
+    expect(normalizeAiChat({ webSearch: 'google' }).webSearch).toBeUndefined();
+    expect(normalizeAiChat({ webSearch: 'off' }).webSearch).toBeUndefined();
+    expect(normalizeAiChat({ webSearch: 'searxng', searxngUrl: ' http://192.168.1.2:8080 ' })).toMatchObject({
+      webSearch: 'searxng',
+      searxngUrl: 'http://192.168.1.2:8080',
+    });
   });
 });

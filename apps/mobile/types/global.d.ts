@@ -627,6 +627,9 @@ declare global {
       apiKey?: string;
       temperature?: number;
       repeatPenalty?: number;
+      reasoning?: boolean;
+      webSearch?: 'off' | 'duckduckgo' | 'searxng';
+      searxngUrl?: string;
     };
     fileSortMode: FileSortMode;
     // Ouverture des dossiers de l'explorateur au chargement du coffre —

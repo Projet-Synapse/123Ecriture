@@ -94,3 +94,54 @@ describe('serveur MCP (lecture seule)', () => {
     expect(bearerToken('Basic x')).toBeNull();
   });
 });
+
+describe('options d’Ellie (recherche riche, plafonds)', () => {
+  it('passe par la recherche riche mais refiltre chaque résultat (verrous, dossiers autorisés)', async () => {
+    const { d, journal } = deps();
+    d.search = async () => [
+      { relPath: 'Privé/Banque.md', snippet: 'dragon secret' },
+      { relPath: 'Projets/Roman.md', snippet: 'Le dragon dort' },
+      { relPath: 'Notes/Idées.md' },
+    ];
+    const res = await call(d, 'search', { query: 'dragon' });
+    expect(res.text).toContain('Projets/Roman.md\n  Le dragon dort');
+    expect(res.text).toContain('Notes/Idées.md\n  (nom du fichier)');
+    expect(res.text).not.toContain('Privé');
+    expect(journal.at(-1)).toMatchObject({ action: 'search', decision: 'allow', reason: '2 résultat(s).' });
+
+    const restricted = deps({ allowedFolders: ['Projets'] });
+    restricted.d.search = d.search;
+    const only = await call(restricted.d, 'search', { query: 'dragon' });
+    expect(only.text).toBe('Projets/Roman.md\n  Le dragon dort');
+  });
+
+  it('une permission « Interdit » bloque aussi la recherche riche, sans l’appeler', async () => {
+    const { d } = deps({ permissions: { ...DEFAULT_AI_GATEWAY.permissions, search: 'deny' } });
+    let called = false;
+    d.search = async () => {
+      called = true;
+      return [];
+    };
+    const res = await call(d, 'search', { query: 'dragon' });
+    expect(res.isError).toBe(true);
+    expect(called).toBe(false);
+  });
+
+  it('plafonne la lecture et la liste pour un petit modèle', async () => {
+    const { d } = deps();
+    d.maxReadChars = 10;
+    d.maxListed = 1;
+    const read = await call(d, 'read_file', { path: 'Projets/Roman.md' });
+    expect(read.text).toBe('# Roman\nLe\n… (tronqué)');
+    const list = await call(d, 'list_files', {});
+    expect(list.text.split('\n')[0]).toBe('Notes/Idées.md');
+    expect(list.text).toMatch(/\+\d+, précise un dossier/);
+  });
+
+  it('sans recherche riche (passerelle MCP), la recherche simple reste inchangée', async () => {
+    const { d } = deps();
+    const res = await call(d, 'search', { query: 'dragon' });
+    expect(res.text).toContain('Projets/Roman.md');
+    expect(res.text).not.toContain('Privé');
+  });
+});

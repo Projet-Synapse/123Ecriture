@@ -8,8 +8,14 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
-import { AI_JOURNAL_PATH, appendAiJournal, parseAiJournal, type AiGatewaySettings, type AiJournalEntry } from './aiPolicy';
-import type { McpDeps } from './mcpCore';
+import { searchVault, type VaultSearchSource } from '../search/vaultSearch';
+import { AI_JOURNAL_PATH, appendAiJournal, isVisibleToAi, parseAiJournal, type AiGatewaySettings, type AiJournalEntry } from './aiPolicy';
+import type { McpDeps, McpSearchHit } from './mcpCore';
+
+// Petit modèle local : un contexte de quelques milliers de mots. Une note
+// lue par Ellie est tronquée bien avant le plafond de la passerelle.
+export const ELLIE_TOOL_READ_MAX_CHARS = 20_000;
+export const ELLIE_TOOL_LIST_MAX = 200;
 
 export function flattenVaultFiles(tree: VaultTreeNode[]): string[] {
   const out: string[] = [];
@@ -21,6 +27,44 @@ export function flattenVaultFiles(tree: VaultTreeNode[]): string[] {
   };
   walk(tree);
   return out;
+}
+
+// Arbre ne contenant QUE ce qu'Ellie a le droit de voir (verrous 🔒, dossiers
+// autorisés, dossiers internes) : la recherche ne lit même pas le reste.
+export function filterVisibleTree(
+  tree: readonly VaultTreeNode[],
+  visible: (relPath: string) => boolean,
+): VaultTreeNode[] {
+  const out: VaultTreeNode[] = [];
+  for (const node of tree) {
+    if (node.type === 'folder') {
+      const children = filterVisibleTree(node.children ?? [], visible);
+      if (children.length > 0) out.push({ ...node, children });
+    } else if (visible(node.relPath)) {
+      out.push(node);
+    }
+  }
+  return out;
+}
+
+// Recherche du coffre (la même que la boîte de recherche, syntaxe façon
+// Obsidian — lib/search/vaultSearch.ts) limitée aux notes visibles pour l'IA.
+export function createEllieVaultSearch(
+  load: () => Promise<{ settings: AiGatewaySettings; locked: string[] }>,
+  source: Pick<VaultSearchSource, 'listTree' | 'readNote'>,
+): (query: string, limit: number) => Promise<McpSearchHit[]> {
+  return async (query, limit) => {
+    const { settings, locked } = await load();
+    const tree = filterVisibleTree(await source.listTree(), (relPath) => isVisibleToAi(settings, locked, relPath));
+    const results = await searchVault({ listTree: async () => tree, readNote: source.readNote }, query);
+    const hits: McpSearchHit[] = [];
+    for (const r of results) {
+      if (r.kind === 'folder' || r.kind === 'task' || r.kind === 'calendar-event' || r.kind === 'attachment') continue;
+      hits.push({ relPath: r.relPath, snippet: r.matchType === 'title' ? '(nom du fichier)' : r.snippet });
+      if (hits.length >= limit) break;
+    }
+    return hits;
+  };
 }
 
 let journalChain: Promise<void> = Promise.resolve();
@@ -48,6 +92,13 @@ export function createRendererEllieVault(
   return {
     load,
     client,
+    maxReadChars: ELLIE_TOOL_READ_MAX_CHARS,
+    maxListed: ELLIE_TOOL_LIST_MAX,
+    search: async (query, limit) => {
+      const vault = typeof window !== 'undefined' ? window.vault : undefined;
+      if (!vault?.listTree || !vault.readNote) return [];
+      return createEllieVaultSearch(load, { listTree: () => vault.listTree(), readNote: (p) => vault.readNote(p) })(query, limit);
+    },
     log: (entry) => appendEllieJournal({ ...entry, client: entry.client ?? client }),
     listFiles: async () => {
       const vault = typeof window !== 'undefined' ? window.vault : undefined;

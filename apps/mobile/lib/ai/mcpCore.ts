@@ -36,7 +36,17 @@ export type McpDeps = {
   log: (entry: AiJournalEntry) => void;
   now?: () => Date;
   client?: string;
+  // Recherche riche (noms + contenu, syntaxe de la recherche du coffre,
+  // accents ignorés), fournie par Ellie. Absente (passerelle MCP) : repli
+  // sur la recherche simple ci-dessous. Chaque résultat est QUAND MÊME
+  // refiltré par isVisibleToAi (verrous, dossiers autorisés).
+  search?: (query: string, limit: number) => Promise<McpSearchHit[]>;
+  // Plafonds plus bas pour un petit modèle local (contexte limité).
+  maxReadChars?: number;
+  maxListed?: number;
 };
+
+export type McpSearchHit = { relPath: string; snippet?: string };
 
 type JsonRpcRequest = { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
@@ -110,11 +120,18 @@ export async function runVaultAiTool(name: string, args: Record<string, unknown>
       return text(`Refusé : ${d.reason}`, true);
     }
     if (name === 'search' && !query) return text('Paramètre « query » manquant.', true);
+    if (name === 'search' && deps.search) {
+      const wanted = Math.min(100, Math.max(1, Number(args.limit) || 20));
+      const found = (await deps.search(query, wanted * 3)).filter((h) => isVisibleToAi(settings, locked, h.relPath)).slice(0, wanted);
+      log('search', label, 'allow', `${found.length} résultat(s).`);
+      return text(found.length ? found.map((h) => `${h.relPath}\n  ${h.snippet || '(nom du fichier)'}`).join('\n') : 'Aucun résultat.');
+    }
     const visible = (await deps.listFiles()).filter((p) => under(folder, p) && isVisibleToAi(settings, locked, p)).sort();
     if (name === 'list_files') {
       log('read', label, 'allow', `${visible.length} fichier(s) listé(s).`);
-      const shown = visible.slice(0, MAX_LIST);
-      return text(shown.join('\n') + (visible.length > MAX_LIST ? `\n… (+${visible.length - MAX_LIST})` : '') || '(aucun fichier)');
+      const cap = deps.maxListed ?? MAX_LIST;
+      const shown = visible.slice(0, cap);
+      return text(shown.join('\n') + (visible.length > cap ? `\n… (+${visible.length - cap}, précise un dossier)` : '') || '(aucun fichier)');
     }
     const limit = Math.min(100, Math.max(1, Number(args.limit) || 20));
     const needle = query.toLowerCase();
@@ -157,9 +174,10 @@ export async function runVaultAiTool(name: string, args: Record<string, unknown>
       log('read', path, 'deny', 'Fichier binaire.');
       return text('Fichier binaire : lecture refusée.', true);
     }
-    const truncated = content.length > MCP_MAX_READ_BYTES;
+    const maxChars = deps.maxReadChars ?? MCP_MAX_READ_BYTES;
+    const truncated = content.length > maxChars;
     log('read', path, 'allow', truncated ? 'Lu (tronqué).' : 'Lu.');
-    return text(truncated ? `${content.slice(0, MCP_MAX_READ_BYTES)}\n… (tronqué)` : content);
+    return text(truncated ? `${content.slice(0, maxChars)}\n… (tronqué)` : content);
   }
 
   return text(`Outil inconnu : ${name}`, true);

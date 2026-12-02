@@ -293,6 +293,7 @@ describe('ellieRuntime', () => {
         attachmentWarnings: [],
         attached: [{ relPath: 'A.md', name: 'A' }],
         deniedAttachments: [],
+        notices: [],
       },
       false,
       null,
@@ -437,5 +438,53 @@ describe('ellieRuntime', () => {
 
     // Les brouillons ne sont pas touchés par cette écriture.
     expect(afterRestart.writes.every((w) => !w.includes('ellie-drafts'))).toBe(true);
+  });
+
+  it('publie les étapes en direct, puis les enregistre avec la réponse', async () => {
+    const persist = memoryPersist();
+    const calls: string[] = [];
+    let n = 0;
+    const http: EllieHttp = {
+      request: async () => {
+        n += 1;
+        calls.push(String(n));
+        return {
+          ok: true,
+          status: 200,
+          text:
+            n === 1
+              ? `${JSON.stringify({ message: { content: '', tool_calls: [{ function: { name: 'list_files', arguments: {} } }] } })}\n`
+              : `${JSON.stringify({ message: { content: 'Voilà.' } })}\n`,
+        };
+      },
+    };
+    const live: string[][] = [];
+    const unsubscribe = subscribeEllieRuntime((snap) => {
+      if (snap.busy && snap.process.steps.length > 0) live.push(snap.process.steps.map((st) => st.status));
+    });
+    expect(
+      startEllieTurn({
+        conversation: startedConversation(),
+        settings: DEFAULT_AI_CHAT,
+        gateway: enabled,
+        history: [],
+        userText: 'liste',
+        includeNote: false,
+        note: null,
+        http,
+        vault: vault(),
+        persist,
+      }),
+    ).toBe(true);
+    await waitUntil(() => !getEllieRuntimeSnapshot().busy);
+    unsubscribe();
+    expect(live.some((st) => st[0] === 'running')).toBe(true);
+    const snap = getEllieRuntimeSnapshot();
+    expect(snap.process.steps).toEqual([]);
+    const assistant = snap.conversation?.messages.at(-1);
+    expect(assistant?.content).toBe('Voilà.');
+    expect(assistant?.process?.steps[0]).toMatchObject({ kind: 'vault_list', status: 'done', detail: '0 fichier' });
+    const [saved] = parseEllieConversations(persist.writes.at(-1));
+    expect(saved.messages.at(-1)?.process?.steps).toHaveLength(1);
   });
 });

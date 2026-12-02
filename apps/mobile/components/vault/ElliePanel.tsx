@@ -68,6 +68,7 @@ import { createRendererEllieVault } from '../../lib/ai/ellieVault';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import type { Theme } from '../../theme';
 import { EllieNotePicker } from './EllieNotePicker';
+import { EllieProcessView } from './EllieProcessView';
 import { NoteRenderer } from './NoteRenderer';
 
 // ✒️ 123ECRITURE — components/vault/ElliePanel.tsx — panneau de chat Ellie
@@ -693,6 +694,18 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 ) : (
                   <Text style={[styles.who, { color: theme.textMuted }]}>{msg.role === 'user' ? 'Toi' : chat.name}</Text>
                 )}
+                {regeneratingThis ? (
+                  <EllieProcessView
+                    theme={theme}
+                    name={chat.name}
+                    live
+                    steps={runtime.process.steps}
+                    reasoning={runtime.process.reasoning}
+                    reasoningLive={runtime.process.reasoningLive}
+                  />
+                ) : msg.role === 'assistant' && msg.process ? (
+                  <EllieProcessView theme={theme} name={chat.name} steps={msg.process.steps} reasoning={msg.process.reasoning} />
+                ) : null}
                 {isEllieInterruptedMessage(msg) && !regeneratingThis ? (
                   <Text style={{ color: theme.textMuted, fontSize: 12, fontStyle: 'italic' }}>réponse interrompue</Text>
                 ) : null}
@@ -760,6 +773,14 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                   <ActivityIndicator size="small" color={theme.accent} />
                   <Text style={[styles.who, { color: theme.textMuted }]}>{chat.name} écrit…</Text>
                 </View>
+                <EllieProcessView
+                  theme={theme}
+                  name={chat.name}
+                  live
+                  steps={runtime.process.steps}
+                  reasoning={runtime.process.reasoning}
+                  reasoningLive={runtime.process.reasoningLive}
+                />
                 {draft ? <Text style={{ color: theme.text, fontSize, lineHeight }}>{draft}</Text> : null}
               </View>
             )}

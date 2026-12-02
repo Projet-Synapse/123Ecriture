@@ -2654,6 +2654,10 @@ export function NotesScreen({
         http: resolveEllieHttp(),
         vault: vaultAi,
         signal: ctrl.signal,
+        // L'ampoule analyse la note ouverte : pas d'outils, de web ni de
+        // réflexion (rapide, locale, format de réponse prévisible).
+        useTools: false,
+        allowExtras: false,
       });
       if (ctrl.signal.aborted) return;
       const toasts = ellieAnalysisToasts(parseEllieAnalysis(result.content));
