@@ -21,6 +21,17 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { decideAiAction, isVisibleToAi, type AiGatewaySettings, type AiJournalEntry } from './aiPolicy';
+import {
+  foldLoose,
+  formatOverview,
+  isUnderFolder,
+  NO_RESULT_HINT,
+  overviewOf,
+  RELAXED_NOTICE,
+  relaxedWords,
+  shouldRelax,
+  similarFolders,
+} from './vaultQuery';
 
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
 export const MCP_MAX_READ_BYTES = 512 * 1024;
@@ -46,7 +57,9 @@ export type McpDeps = {
   maxListed?: number;
 };
 
-export type McpSearchHit = { relPath: string; snippet?: string };
+// `relaxed` : la requête complète n'a rien donné, ce résultat vient du repli
+// « au moins un mot » (voir vaultQuery.ts).
+export type McpSearchHit = { relPath: string; snippet?: string; relaxed?: boolean };
 
 type JsonRpcRequest = { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
@@ -55,7 +68,8 @@ export const MCP_TOOLS = [
   {
     name: 'list_files',
     description:
-      'Liste les fichiers du coffre 123Ecriture accessibles à l’IA (chemins relatifs). Optionnel : un dossier de départ.',
+      'Liste les fichiers du coffre 123Ecriture accessibles à l’IA (chemins relatifs). Optionnel : un dossier de départ. ' +
+      'Si le coffre est grand, renvoie la vue par dossiers (avec le nombre de fichiers) : relance avec un dossier pour entrer dedans.',
     inputSchema: {
       type: 'object',
       properties: { folder: { type: 'string', description: 'Dossier relatif, ex. « Projets/Roman ». Vide = tout.' } },
@@ -72,7 +86,8 @@ export const MCP_TOOLS = [
   },
   {
     name: 'search',
-    description: 'Cherche un texte (sans tenir compte de la casse) dans les noms et contenus des notes accessibles.',
+    description:
+      'Cherche un texte (casse, accents et apostrophes ignorés) dans les noms, chemins et contenus des notes accessibles. Si aucune note ne contient tous les mots, renvoie celles qui en contiennent au moins un.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -90,11 +105,6 @@ function text(t: string, isError = false): ToolResult {
 
 function str(v: unknown): string {
   return typeof v === 'string' ? v : '';
-}
-
-function under(folder: string, relPath: string): boolean {
-  const f = folder.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
-  return !f || relPath.toLowerCase() === f || relPath.toLowerCase().startsWith(`${f}/`);
 }
 
 function snippetAround(content: string, index: number, length: number): string {
@@ -119,40 +129,90 @@ export async function runVaultAiTool(name: string, args: Record<string, unknown>
       log(action, label, d.decision, d.reason);
       return text(`Refusé : ${d.reason}`, true);
     }
+    // Les résultats sont filtrés par la permission « Lire » : si elle n'est
+    // pas accordée, tout serait masqué en silence (« Aucun résultat » trompeur).
+    const readable = decideAiAction(settings, locked, { action: 'read', path: '' });
+    if (readable.decision !== 'allow') {
+      log(action, label, readable.decision, readable.reason);
+      return text(`Refusé : ${readable.reason}`, true);
+    }
     if (name === 'search' && !query) return text('Paramètre « query » manquant.', true);
     if (name === 'search' && deps.search) {
       const wanted = Math.min(100, Math.max(1, Number(args.limit) || 20));
       const found = (await deps.search(query, wanted * 3)).filter((h) => isVisibleToAi(settings, locked, h.relPath)).slice(0, wanted);
       log('search', label, 'allow', `${found.length} résultat(s).`);
-      return text(found.length ? found.map((h) => `${h.relPath}\n  ${h.snippet || '(nom du fichier)'}`).join('\n') : 'Aucun résultat.');
+      if (found.length === 0) return text(shouldRelax(query) ? `Aucun résultat.\n${NO_RESULT_HINT}` : 'Aucun résultat.');
+      const body = found.map((h) => `${h.relPath}\n  ${h.snippet || '(nom du fichier)'}`).join('\n');
+      return text(found.some((h) => h.relaxed) ? `${RELAXED_NOTICE}\n${body}` : body);
     }
-    const visible = (await deps.listFiles()).filter((p) => under(folder, p) && isVisibleToAi(settings, locked, p)).sort();
+    const visible = (await deps.listFiles()).filter((p) => isUnderFolder(folder, p) && isVisibleToAi(settings, locked, p)).sort();
     if (name === 'list_files') {
-      log('read', label, 'allow', `${visible.length} fichier(s) listé(s).`);
       const cap = deps.maxListed ?? MAX_LIST;
-      const shown = visible.slice(0, cap);
-      return text(shown.join('\n') + (visible.length > cap ? `\n… (+${visible.length - cap}, précise un dossier)` : '') || '(aucun fichier)');
+      if (visible.length === 0 && folder.trim()) {
+        const all = (await deps.listFiles()).filter((p) => isVisibleToAi(settings, locked, p));
+        const near = similarFolders(folder, all);
+        log('read', label, 'allow', 'Dossier introuvable ou vide.');
+        return text(
+          near.length
+            ? `Dossier introuvable : « ${folder} ». Dossiers proches :\n${near.map((n) => `📁 ${n}/`).join('\n')}`
+            : `(aucun fichier dans « ${folder} » : dossier introuvable, vide ou non accessible ; list_files sans dossier montre l’ensemble)`,
+        );
+      }
+      log('read', label, 'allow', `${visible.length} fichier(s) listé(s).`);
+      // Trop de fichiers : une liste à plat tronquée cacherait des dossiers
+      // entiers (tri alphabétique). On montre l'arborescence de ce niveau.
+      if (visible.length > cap) return text(formatOverview(folder, overviewOf(folder, visible), visible.length, cap));
+      return text(visible.join('\n') || '(aucun fichier)');
     }
     const limit = Math.min(100, Math.max(1, Number(args.limit) || 20));
-    const needle = query.toLowerCase();
-    const hits: string[] = [];
-    for (const p of visible.filter((x) => SEARCHABLE.test(x)).slice(0, MAX_SEARCH_FILES)) {
-      if (hits.length >= limit) break;
-      if (p.toLowerCase().includes(needle)) {
-        hits.push(`${p}\n  (nom du fichier)`);
-        continue;
-      }
+    const searchable = visible.filter((x) => SEARCHABLE.test(x)).slice(0, MAX_SEARCH_FILES);
+    const contents = new Map<string, string>();
+    const contentOf = async (p: string): Promise<string> => {
+      const cached = contents.get(p);
+      if (cached !== undefined) return cached;
       let content = '';
       try {
         content = await deps.readFile(p);
       } catch {
-        continue;
+        content = '';
       }
-      const i = content.toLowerCase().indexOf(needle);
-      if (i >= 0) hits.push(`${p}\n  ${snippetAround(content, i, needle.length)}`);
+      contents.set(p, content);
+      return content;
+    };
+    // Recherche d'UN texte dans les noms (chemin) puis les contenus.
+    const scan = async (needleRaw: string, max: number): Promise<{ path: string; line: string }[]> => {
+      const needle = foldLoose(needleRaw);
+      const out: { path: string; line: string }[] = [];
+      for (const p of searchable) {
+        if (out.length >= max) break;
+        if (foldLoose(p).includes(needle)) {
+          out.push({ path: p, line: '(nom du fichier)' });
+          continue;
+        }
+        const content = await contentOf(p);
+        const i = foldLoose(content).indexOf(needle);
+        // Le repli peut changer les longueurs (NFD) : extrait approché.
+        if (i >= 0) out.push({ path: p, line: snippetAround(content, Math.min(i, content.length), needle.length) });
+      }
+      return out;
+    };
+    let hits = await scan(query, limit);
+    let relaxed = false;
+    if (hits.length === 0 && shouldRelax(query)) {
+      const score = new Map<string, { n: number; line: string }>();
+      for (const word of relaxedWords(query)) {
+        for (const h of await scan(word, MAX_SEARCH_FILES)) {
+          const cur = score.get(h.path);
+          score.set(h.path, { n: (cur?.n ?? 0) + 1, line: cur?.line ?? h.line });
+        }
+      }
+      hits = [...score.entries()].sort((a, b) => b[1].n - a[1].n || a[0].localeCompare(b[0])).slice(0, limit).map(([path, v]) => ({ path, line: v.line }));
+      relaxed = hits.length > 0;
     }
     log('search', label, 'allow', `${hits.length} résultat(s).`);
-    return text(hits.length ? hits.join('\n') : 'Aucun résultat.');
+    if (hits.length === 0) return text(shouldRelax(query) ? `Aucun résultat.\n${NO_RESULT_HINT}` : 'Aucun résultat.');
+    const body = hits.map((h) => `${h.path}\n  ${h.line}`).join('\n');
+    return text(relaxed ? `${RELAXED_NOTICE}\n${body}` : body);
   }
 
   if (name === 'read_file') {

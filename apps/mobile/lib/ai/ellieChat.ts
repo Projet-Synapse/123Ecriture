@@ -43,8 +43,9 @@ export const ELLIE_MAX_TOOL_CALLS = 5;
 export const ELLIE_NOTE_MAX_CHARS = MCP_MAX_READ_BYTES;
 
 const SEARCH_DESCRIPTION =
-  'Cherche dans les NOMS et le CONTENU de toutes les notes du coffre (casse et accents ignorés). ' +
-  'Plusieurs mots = tous présents dans la même note ; "phrase exacte" entre guillemets ; OR pour l’un ou l’autre ; ' +
+  'Cherche dans les NOMS (dossiers et fichiers) et le CONTENU de toutes les notes du coffre (casse, accents et apostrophes ignorés). ' +
+  'Utilise 1 à 3 mots-clés COURTS (ex. « homme volant »), pas une phrase. Plusieurs mots = tous présents dans la même note ; si aucune note ne les a tous, les résultats partiels (au moins un mot) sont renvoyés ; ' +
+  '"phrase exacte" entre guillemets ; OR pour l’un ou l’autre ; ' +
   '-mot pour exclure ; tag:#mot, file:nom, path:dossier. Renvoie des chemins et des extraits : lis ensuite la note avec read_file.';
 
 // Outils du coffre (mêmes noms que la passerelle MCP).
@@ -119,6 +120,8 @@ export function buildEllieToolsPrompt(options: { web: boolean; mode: EllieToolMo
   lines.push(
     'Règles : si la question porte sur les notes, les personnages, les lieux, le projet de l’utilisatrice, ou si tu ne trouves pas l’information dans le message, CHERCHE dans le coffre avant de répondre (puis lis la note la plus pertinente). ' +
       'Ne dis jamais que tu n’as pas accès au coffre. Ne cherche pas pour une simple salutation. ' +
+      'Cherche avec 1 à 3 mots-clés courts, pas avec la phrase de l’utilisatrice. Si search ne trouve rien, NE CONCLUS PAS que la note ou le projet n’existe pas : appelle list_files sans dossier pour voir les dossiers du coffre, puis list_files sur le dossier qui correspond, et lis les notes utiles. ' +
+      'Quand l’utilisatrice parle d’un projet ou d’un dossier, commence par list_files pour voir son organisation. ' +
       `Tu disposes de ${max} appels d’outils au plus par réponse ; ensuite, réponds. ` +
       'Quand tu t’appuies sur une note, cite-la avec un lien [[Nom de la note]]. N’invente jamais le contenu d’une note.',
   );

@@ -134,8 +134,12 @@ describe('options d’Ellie (recherche riche, plafonds)', () => {
     const read = await call(d, 'read_file', { path: 'Projets/Roman.md' });
     expect(read.text).toBe('# Roman\nLe\n… (tronqué)');
     const list = await call(d, 'list_files', {});
-    expect(list.text.split('\n')[0]).toBe('Notes/Idées.md');
-    expect(list.text).toMatch(/\+\d+, précise un dossier/);
+    // Au-delà du plafond : vue par dossiers (plus de liste à plat tronquée
+    // qui cacherait des dossiers entiers), elle-même plafonnée.
+    const lines = list.text.split('\n');
+    expect(lines[0]).toMatch(/^ℹ️ 3 fichiers/);
+    expect(lines[1]).toBe('📁 Notes/ (2 fichiers)');
+    expect(list.text).toMatch(/… \(\+\d+\)/);
   });
 
   it('sans recherche riche (passerelle MCP), la recherche simple reste inchangée', async () => {
