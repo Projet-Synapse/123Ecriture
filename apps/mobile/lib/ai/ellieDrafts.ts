@@ -9,7 +9,8 @@
 //   • une mémoire de session (en RAM, partagée par le panneau et la page)
 //     pour retrouver le brouillon dès qu'on revient dans la même session ;
 //   • un fichier LOCAL du coffre (`.123ecriture/ellie-drafts.json`, jamais
-//     synchronisé — comme les conversations) pour survivre à un redémarrage.
+//     synchronisé — comme le journal IA, pas comme les conversations) pour
+//     survivre à un redémarrage.
 //
 // Module PUR pour parse / serialize / upsert ; la session est un petit
 // cache mutable, réinitialisable dans les tests.
