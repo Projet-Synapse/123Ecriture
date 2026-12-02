@@ -37,6 +37,18 @@ import { getEllieSessionConversation, resolveInitialConversation, setEllieSessio
 import { normalizeAiChat } from '../../lib/ai/ellieSettings';
 import { subscribeEllieSuggestion } from '../../lib/ai/ellieSuggestions';
 import {
+  ELLIE_DRAFTS_PATH,
+  clearEllieSessionDraft,
+  composerFromDraft,
+  getEllieSessionDraft,
+  isEllieDraftEmpty,
+  listEllieSessionDrafts,
+  mergeEllieDraftsFromFile,
+  parseEllieDrafts,
+  serializeEllieDrafts,
+  setEllieSessionDraft,
+} from '../../lib/ai/ellieDrafts';
+import {
   ELLIE_CONVERSATIONS_PATH,
   ELLIE_INTERRUPTED_TEXT,
   finalizeInterruptedConversations,
@@ -64,7 +76,11 @@ import { NoteRenderer } from './NoteRenderer';
 // des réponses, flux, bouton stop, nouvelle conversation, conversations
 // enregistrées dans le coffre (et synchronisées). La génération continue
 // en arrière-plan si on quitte la page ou le panneau (seul Stop
-// l'interrompt). Lecture seule : « Copier », « Insérer dans la note » et
+// l'interrompt). Le texte non envoyé (et les notes 📎 choisies) est
+// conservé par conversation : mémoire de session partagée par le panneau
+// et la page, plus `.123ecriture/ellie-drafts.json` (local, non
+// synchronisé) pour survivre à un redémarrage. Vidé une fois le message
+// envoyé. Lecture seule : « Copier », « Insérer dans la note » et
 // « Régénérer » exigent un clic. Inerte tant que la passerelle n'est pas
 // activée.
 //
@@ -92,6 +108,10 @@ type Props = {
 
 function toHistory(messages: EllieStoredMessage[]): EllieChatMessage[] {
   return messages.map((m) => ({ role: m.role, content: historyContentWithAttachments(m.content, m.attachments) }));
+}
+
+function sessionComposer() {
+  return composerFromDraft(getEllieSessionDraft(getEllieSessionConversation()?.id ?? ''));
 }
 
 function EllieBtn({
@@ -181,9 +201,9 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     setActiveState(next);
     setEllieSessionConversation(next);
   }, []);
-  const [input, setInput] = useState('');
-  const [cursor, setCursor] = useState(0);
-  const [attachments, setAttachments] = useState<EllieAttachmentRef[]>([]);
+  const [input, setInput] = useState(() => sessionComposer().text);
+  const [cursor, setCursor] = useState(() => sessionComposer().text.length);
+  const [attachments, setAttachments] = useState<EllieAttachmentRef[]>(() => sessionComposer().attachments);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [vaultNotes, setVaultNotes] = useState<EllieAttachmentRef[]>([]);
   const [notesLoading, setNotesLoading] = useState(false);
@@ -194,8 +214,53 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
   const [listOpen, setListOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const loadedRef = useRef(false);
+  const draftsReadyRef = useRef(false);
+  const persistDraftsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inputRef = useRef(input);
+  const attachmentsRef = useRef(attachments);
   const scrollRef = useRef<ScrollView>(null);
   const notesLoadedRef = useRef(false);
+
+  const flushDraftsToVault = useCallback(() => {
+    const vault = typeof window !== 'undefined' ? window.vault : undefined;
+    if (!vault?.writeNote) return;
+    void vault.writeNote(ELLIE_DRAFTS_PATH, serializeEllieDrafts(listEllieSessionDrafts())).catch(() => undefined);
+  }, []);
+
+  const scheduleDraftsPersist = useCallback(
+    (immediate: boolean) => {
+      if (persistDraftsTimerRef.current) {
+        clearTimeout(persistDraftsTimerRef.current);
+        persistDraftsTimerRef.current = null;
+      }
+      if (immediate) {
+        flushDraftsToVault();
+        return;
+      }
+      persistDraftsTimerRef.current = setTimeout(() => {
+        persistDraftsTimerRef.current = null;
+        flushDraftsToVault();
+      }, 400);
+    },
+    [flushDraftsToVault],
+  );
+
+  const applyComposer = useCallback((conversationId: string) => {
+    const composer = composerFromDraft(getEllieSessionDraft(conversationId));
+    setInput(composer.text);
+    setCursor(composer.text.length);
+    setAttachments(composer.attachments);
+  }, []);
+
+  const selectConversation = useCallback(
+    (next: EllieConversation) => {
+      setEllieSessionDraft(active.id, input, attachments);
+      scheduleDraftsPersist(true);
+      setActive(next);
+      applyComposer(next.id);
+    },
+    [active.id, applyComposer, attachments, input, scheduleDraftsPersist, setActive],
+  );
 
   const loadVaultNotes = useCallback(async () => {
     const vault = typeof window !== 'undefined' ? window.vault : undefined;
@@ -223,10 +288,25 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     let cancelled = false;
     const load = async () => {
       const vault = typeof window !== 'undefined' ? window.vault : undefined;
-      if (!vault?.readNote) return;
+      if (!vault?.readNote) {
+        draftsReadyRef.current = true;
+        return;
+      }
       try {
-        const parsed = parseEllieConversations(await vault.readNote(ELLIE_CONVERSATIONS_PATH));
+        const readOrEmpty = async (path: string) => {
+          try {
+            return await vault.readNote(path);
+          } catch {
+            return null;
+          }
+        };
+        const [conversationsText, draftsText] = await Promise.all([
+          readOrEmpty(ELLIE_CONVERSATIONS_PATH),
+          readOrEmpty(ELLIE_DRAFTS_PATH),
+        ]);
         if (cancelled) return;
+        mergeEllieDraftsFromFile(parseEllieDrafts(typeof draftsText === 'string' ? draftsText : null));
+        const parsed = parseEllieConversations(typeof conversationsText === 'string' ? conversationsText : null);
         const snap = getEllieRuntimeSnapshot();
         const runningId = snap.busy ? snap.conversationId : null;
         const finalized = finalizeInterruptedConversations(parsed, runningId);
@@ -243,18 +323,22 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
         // Conversation de session absente du fichier (écriture échouée) :
         // on la réintègre à la liste plutôt que de la perdre.
         setConversations(session && session.messages.length > 0 && !list.some((c) => c.id === session.id) ? upsertConversation(list, session) : list);
-        if (resolved) setActiveState(resolved);
+        if (resolved) {
+          setActiveState(resolved);
+          applyComposer(resolved.id);
+        }
       } catch {
-        /* fichier encore absent */
+        /* coffre indisponible */
       } finally {
         loadedRef.current = true;
+        draftsReadyRef.current = true;
       }
     };
     void load();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [applyComposer]);
 
   const persist = useCallback((list: EllieConversation[]) => {
     setConversations(list);
@@ -270,7 +354,34 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     conversationsRef.current = conversations;
     activeRef.current = active;
     persistRef.current = persist;
-  }, [conversations, active, persist]);
+    inputRef.current = input;
+    attachmentsRef.current = attachments;
+  }, [conversations, active, persist, input, attachments]);
+
+  // Mémorise le brouillon courant. On n'écrit pas un champ encore vide
+  // avant d'avoir relu le fichier (sinon on écraserait le brouillon disque).
+  useEffect(() => {
+    inputRef.current = input;
+    attachmentsRef.current = attachments;
+    if (!draftsReadyRef.current && isEllieDraftEmpty(input, attachments)) return;
+    setEllieSessionDraft(active.id, input, attachments);
+    if (draftsReadyRef.current) scheduleDraftsPersist(false);
+  }, [active.id, attachments, input, scheduleDraftsPersist]);
+
+  // Fermeture du panneau / de la page : figer le brouillon en session et
+  // l'écrire tout de suite (effet séparé, pour ne pas mélanger avec l'annulation).
+  useEffect(() => {
+    return () => {
+      if (persistDraftsTimerRef.current) {
+        clearTimeout(persistDraftsTimerRef.current);
+        persistDraftsTimerRef.current = null;
+      }
+      setEllieSessionDraft(activeRef.current.id, inputRef.current, attachmentsRef.current);
+      const vault = typeof window !== 'undefined' ? window.vault : undefined;
+      if (!vault?.writeNote) return;
+      void vault.writeNote(ELLIE_DRAFTS_PATH, serializeEllieDrafts(listEllieSessionDrafts())).catch(() => undefined);
+    };
+  }, []);
 
   // Génération partagée (page et panneau) : continue après démontage.
   useEffect(() => {
@@ -358,6 +469,8 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     }
     setError(null);
     const pendingAttachments = attachments;
+    clearEllieSessionDraft(active.id);
+    scheduleDraftsPersist(true);
     setInput('');
     setCursor(0);
     setAttachments([]);
@@ -463,7 +576,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
         <Pressable
           key={c.id}
           onPress={() => {
-            setActive(c);
+            selectConversation(c);
             setError(null);
             setListOpen(false);
           }}
@@ -529,11 +642,12 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 label="Nouvelle"
                 a11y="Nouvelle conversation"
                 onPress={() => {
+                  setEllieSessionDraft(active.id, input, attachments);
+                  scheduleDraftsPersist(true);
                   const fresh = newConversation();
                   setActive(fresh);
                   setError(null);
-                  setAttachments([]);
-                  setInput('');
+                  applyComposer(fresh.id);
                 }}
               />
               {!wide && <EllieBtn theme={theme} label={listOpen ? 'Fermer' : 'Historique'} onPress={() => setListOpen((v) => !v)} />}
