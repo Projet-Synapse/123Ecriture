@@ -21,10 +21,9 @@ import type { AiChatSettings } from './ellieSettings';
 import { getEllieSessionConversation, setEllieSessionConversation } from './ellieSession';
 import {
   ELLIE_CONVERSATIONS_PATH,
+  mergeWithStored,
   newEllieMessageId,
-  parseEllieConversations,
   serializeEllieConversations,
-  upsertConversation,
   withInterruptedReply,
   type EllieConversation,
   type EllieStoredMessage,
@@ -82,16 +81,36 @@ function maybeSyncSession(conversation: EllieConversation): void {
   if (!session || session.id === conversation.id) setEllieSessionConversation(conversation);
 }
 
+// File unique d'écritures (runtime + panneau) : une à la fois, relecture
+// du disque et fusion, pour ne pas effacer les conversations d'un autre
+// appareil déposées par la synchro.
+let writeChain: Promise<void> = Promise.resolve();
+
+export async function persistEllieConversationsList(
+  persist: EllieConversationPersistence,
+  list: readonly EllieConversation[],
+): Promise<void> {
+  const run = writeChain.then(async () => {
+    try {
+      const disk = await persist.read();
+      await persist.write(serializeEllieConversations(mergeWithStored(disk, list)));
+    } catch {
+      /* coffre indisponible : la session RAM reste la source */
+    }
+  });
+  writeChain = run.then(() => undefined, () => undefined);
+  await run;
+}
+
 export async function persistEllieConversation(
   persist: EllieConversationPersistence,
   conversation: EllieConversation,
 ): Promise<void> {
-  try {
-    const current = parseEllieConversations(await persist.read());
-    await persist.write(serializeEllieConversations(upsertConversation(current, conversation)));
-  } catch {
-    /* coffre indisponible : la session RAM reste la source */
-  }
+  await persistEllieConversationsList(persist, [conversation]);
+}
+
+export function resetElliePersistQueue(): void {
+  writeChain = Promise.resolve();
 }
 
 export function createVaultElliePersistence(): EllieConversationPersistence {

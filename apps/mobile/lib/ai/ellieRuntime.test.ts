@@ -8,6 +8,7 @@ import {
   createVaultElliePersistence,
   getEllieRuntimeSnapshot,
   persistEllieConversation,
+  resetElliePersistQueue,
   resetEllieRuntime,
   startEllieTurn,
   stopEllieTurn,
@@ -95,11 +96,13 @@ async function waitUntil(predicate: () => boolean, ms = 1000): Promise<void> {
 describe('ellieRuntime', () => {
   beforeEach(() => {
     resetEllieRuntime();
+    resetElliePersistQueue();
     setEllieSessionConversation(null);
   });
 
   afterEach(() => {
     resetEllieRuntime();
+    resetElliePersistQueue();
     setEllieSessionConversation(null);
   });
 
@@ -276,7 +279,7 @@ describe('ellieRuntime', () => {
     const persist = memoryPersist([other]);
     await persistEllieConversation(persist, startedConversation());
     const list = parseEllieConversations(persist.writes[0]);
-    expect(list.map((c) => c.id)).toEqual(['conv-a', 'other']);
+    expect(list.map((c) => c.id).sort()).toEqual(['conv-a', 'other'].sort());
   });
 
   it('createVaultElliePersistence lit et écrit via window.vault', async () => {

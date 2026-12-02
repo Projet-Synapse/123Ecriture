@@ -42,6 +42,7 @@ export const SYNCED_META_FILES = [
   '.123ecriture/events.json',
   '.123ecriture/properties.json',
   '.123ecriture/preferences.json',
+  '.123ecriture/ellie-conversations.json',
 ];
 
 export const SYNC_ATTACHMENT_EXTENSIONS = [

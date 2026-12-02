@@ -20,6 +20,7 @@ import { shouldSendOnEnter } from '../../lib/ai/ellieInsert';
 import {
   createVaultElliePersistence,
   getEllieRuntimeSnapshot,
+  persistEllieConversationsList,
   startEllieTurn,
   stopEllieTurn,
   subscribeEllieRuntime,
@@ -37,7 +38,6 @@ import {
   newConversation,
   newEllieMessageId,
   parseEllieConversations,
-  serializeEllieConversations,
   titleFromUserText,
   upsertConversation,
   withInterruptedReply,
@@ -55,10 +55,10 @@ import { NoteRenderer } from './NoteRenderer';
 //
 // Chat avec l'IA locale (Ollama / LM Studio) : historique, rendu markdown
 // des réponses, flux, bouton stop, nouvelle conversation, conversations
-// enregistrées localement. La génération continue en arrière-plan si on
-// quitte la page ou le panneau (seul Stop l'interrompt). Lecture seule :
-// « Copier » et « Insérer dans la note » exigent un clic. Inerte tant que
-// la passerelle n'est pas activée.
+// enregistrées dans le coffre (et synchronisées). La génération continue
+// en arrière-plan si on quitte la page ou le panneau (seul Stop
+// l'interrompt). Lecture seule : « Copier » et « Insérer dans la note »
+// exigent un clic. Inerte tant que la passerelle n'est pas activée.
 //
 // Deux présentations, même logique (mêmes réglages, mêmes verrous, mêmes
 // boutons) :
@@ -221,8 +221,8 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
         const snap = getEllieRuntimeSnapshot();
         const runningId = snap.busy ? snap.conversationId : null;
         const finalized = finalizeInterruptedConversations(parsed, runningId);
-        if (finalized.changed && vault.writeNote) {
-          void vault.writeNote(ELLIE_CONVERSATIONS_PATH, serializeEllieConversations(finalized.list)).catch(() => undefined);
+        if (finalized.changed) {
+          void persistEllieConversationsList(createVaultElliePersistence(), finalized.list);
         }
         const list = snap.conversation ? upsertConversation(finalized.list, snap.conversation) : finalized.list;
         let session = getEllieSessionConversation();
@@ -249,9 +249,9 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
 
   const persist = useCallback((list: EllieConversation[]) => {
     setConversations(list);
-    const vault = typeof window !== 'undefined' ? window.vault : undefined;
-    if (!vault?.writeNote) return;
-    void vault.writeNote(ELLIE_CONVERSATIONS_PATH, serializeEllieConversations(list)).catch(() => undefined);
+    // Relire le disque avant d'écrire (la synchro a pu y déposer les
+    // conversations d'un autre appareil), en file partagée avec le runtime.
+    void persistEllieConversationsList(createVaultElliePersistence(), list);
   }, []);
 
   const conversationsRef = useRef(conversations);

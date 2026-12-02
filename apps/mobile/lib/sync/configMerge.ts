@@ -1,4 +1,5 @@
 import { sha256HexOfText } from './nativeSha256';
+import { ELLIE_CONVERSATIONS_FILE, mergeEllieConversationsText } from './ellieMerge';
 // ✒️ 123ECRITURE — lib/sync/configMerge.ts — fusion STRUCTURÉE des fichiers de configuration
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -27,6 +28,7 @@ export const STRUCTURED_CONFIG_FILES = [
   '.123ecriture/events.json',
   '.123ecriture/properties.json',
   '.123ecriture/preferences.json',
+  ELLIE_CONVERSATIONS_FILE,
 ];
 
 export function isStructuredConfigFile(relPath: string): boolean {
@@ -191,7 +193,17 @@ export function mergeValue(base: Json | undefined, local: Json | undefined, remo
 // `baseText` : la base VÉRIFIÉE (hash = sync-state) ou null. `newer` : le
 // côté le plus récent (newerSide) — défaut 'remote' pour les appelants
 // qui n'ont pas de dates.
-export function mergeConfigJson(baseText: string | null, localText: string, remoteText: string, newer: Side = 'remote'): ConfigMergeResult {
+export function mergeConfigJson(baseText: string | null, localText: string, remoteText: string, newer: Side = 'remote', relPath?: string): ConfigMergeResult {
+  if (relPath === ELLIE_CONVERSATIONS_FILE) {
+    // Historique Ellie : fusion par conversation (ellieMerge.ts), même sans
+    // base (union) — jamais « le plus récent écrase tout ».
+    const text = mergeEllieConversationsText(baseText, localText, remoteText);
+    if (text === null) return { kind: 'remote-wins', reason: 'unparseable' };
+    const value = JSON.parse(text) as unknown;
+    if (text === remoteText) return { kind: 'merged', text: remoteText, value };
+    if (text === localText) return { kind: 'merged', text: localText, value };
+    return { kind: 'merged', text, value };
+  }
   const l = parse(localText);
   const r = parse(remoteText);
   if (!l.ok || !r.ok) return { kind: 'remote-wins', reason: 'unparseable' };
@@ -236,8 +248,8 @@ export type ConfigResolution = {
   newer: Side;
 };
 
-export function planConfigResolution(baseText: string | null, localText: string, remoteText: string, newer: Side): ConfigResolution {
-  const result = mergeConfigJson(baseText, localText, remoteText, newer);
+export function planConfigResolution(baseText: string | null, localText: string, remoteText: string, newer: Side, relPath?: string): ConfigResolution {
+  const result = mergeConfigJson(baseText, localText, remoteText, newer, relPath);
   if (result.kind !== 'merged') {
     const winner: Side = result.kind === 'side-wins' ? result.side : 'remote';
     const reason = result.kind === 'side-wins' ? 'no-base' : 'unparseable';

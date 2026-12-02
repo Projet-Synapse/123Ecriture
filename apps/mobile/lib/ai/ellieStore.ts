@@ -1,13 +1,17 @@
 // ✒️ 123ECRITURE — lib/ai/ellieStore.ts — conversations Ellie sauvegardées localement
 //////////////////////////////////////////////////////////////////////////////
 //
-// Historique des conversations Ellie, fichier LOCAL du coffre
-// (`.123ecriture/ellie-conversations.json`, jamais synchronisé — comme le
-// journal IA). Module PUR : lecture / écriture injectées par l'appelant.
+// Historique des conversations Ellie, fichier du coffre
+// (`.123ecriture/ellie-conversations.json`). Il VOYAGE avec le coffre (liste
+// blanche SYNCED_META_FILES) et le moteur de synchro le fusionne par
+// conversation (lib/sync/ellieMerge.ts) ; le journal IA, lui, reste local.
+// Module PUR : lecture / écriture injectées par l'appelant.
 //
 //////////////////////////////////////////////////////////////////////////////
 
-export const ELLIE_CONVERSATIONS_PATH = '.123ecriture/ellie-conversations.json';
+import { ELLIE_CONVERSATIONS_FILE, mergeEllieConversationsText } from '../sync/ellieMerge';
+
+export const ELLIE_CONVERSATIONS_PATH = ELLIE_CONVERSATIONS_FILE;
 export const ELLIE_CONVERSATIONS_MAX = 50;
 export const ELLIE_MESSAGES_MAX = 200;
 
@@ -161,4 +165,21 @@ export function finalizeInterruptedConversations(
     return withInterruptedReply(conversation, undefined, now);
   });
   return { list, changed };
+}
+
+// Liste à ÉCRIRE : la liste en mémoire fusionnée avec ce qui est réellement
+// sur le disque. Une synchro a pu y déposer des conversations d'un autre
+// appareil depuis le chargement du panneau : écrire la liste en mémoire telle
+// quelle les effacerait (et la synchro propagerait cette « suppression »).
+// Par conversation, la plus récente gagne ; `removedIds` = suppressions
+// explicites de l'utilisatrice (aucune interface pour l'instant).
+export function mergeWithStored(
+  diskText: string | null | undefined,
+  mine: readonly EllieConversation[],
+  removedIds: readonly string[] = [],
+): EllieConversation[] {
+  const mineText = serializeEllieConversations(mine);
+  const mergedText = diskText ? mergeEllieConversationsText(null, diskText, mineText) : null;
+  const merged = parseEllieConversations(mergedText ?? mineText);
+  return removedIds.length > 0 ? merged.filter((c) => !removedIds.includes(c.id)) : merged;
 }
