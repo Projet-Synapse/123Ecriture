@@ -561,7 +561,8 @@ declare global {
 
   // État d'ouverture des dossiers de l'explorateur au chargement d'un coffre
   // (Paramètres → Gestion des fichiers et des liens) : 'last' restaure les
-  // replis persistés (.123ecriture/state.json — comportement historique),
+  // replis persistés (preferences.json, avec migration depuis
+  // .123ecriture/state.json — voir lib/notes/explorerCollapsed.ts),
   // 'all' déplie toute l'arborescence, 'none' la démarre entièrement repliée.
   type ExplorerExpandMode = 'last' | 'all' | 'none';
 
@@ -632,6 +633,13 @@ declare global {
     // voir ExplorerExpandMode ci-dessus et NotesScreen.tsx pour l'application
     // (au chargement ET à chaud quand le réglage change).
     explorerExpandMode: ExplorerExpandMode;
+    // Dossiers repliés de l'explorateur (relPaths), persistés DANS le coffre
+    // (.123ecriture/preferences.json, synchronisé) pour survivre aux mises
+    // à jour. Optionnel : absent des configurations antérieures — dans ce
+    // cas on migre depuis .123ecriture/state.json (voir
+    // lib/notes/explorerCollapsed.ts). `[]` = tout déplié volontairement ;
+    // ne pas confondre avec l'absence du champ.
+    explorerCollapsedRelPaths?: string[];
     // Tri de la liste des propriétés (Paramètres › Gestion des propriétés),
     // mémorisé — optionnel : absent des configurations plus anciennes et du
     // côté Electron (qui conserve les champs qu'il ne connaît pas).
