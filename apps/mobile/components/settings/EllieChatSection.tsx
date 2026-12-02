@@ -1,10 +1,26 @@
 import { useMemo, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
+import Slider from '@react-native-community/slider';
 
 import { listEllieModels, resolveEllieHttp, testEllieConnection } from '../../lib/ai/ellieClient';
-import { DEFAULT_AI_CHAT, normalizeAiChat, type AiChatProvider, type AiChatSettings } from '../../lib/ai/ellieSettings';
+import {
+  DEFAULT_AI_CHAT,
+  ELLIE_REPEAT_PENALTY_MAX,
+  ELLIE_REPEAT_PENALTY_MIN,
+  ELLIE_REPEAT_PENALTY_SLIDER_PLACEHOLDER,
+  ELLIE_REPEAT_PENALTY_STEP,
+  ELLIE_TEMPERATURE_MAX,
+  ELLIE_TEMPERATURE_MIN,
+  ELLIE_TEMPERATURE_SLIDER_PLACEHOLDER,
+  ELLIE_TEMPERATURE_STEP,
+  normalizeAiChat,
+  snapEllieSample,
+  type AiChatProvider,
+  type AiChatSettings,
+} from '../../lib/ai/ellieSettings';
 import { normalizeAiGateway } from '../../lib/ai/aiPolicy';
 import { usePreferences } from '../../preferences/PreferencesContext';
+import type { Theme } from '../../theme';
 import { SettingsToggle } from './SettingsToggle';
 import { settingsStyles as s } from './settingsStyles';
 
@@ -12,8 +28,9 @@ import { settingsStyles as s } from './settingsStyles';
 //////////////////////////////////////////////////////////////////////////////
 //
 // Carte « Connexion d'Ellie » dans Paramètres → 🤖 IA / Passerelle :
-// fournisseur, URL, modèle, nom, prompt, test de connexion. Le panneau de
-// chat lui-même reste inerte tant que la passerelle n'est pas activée.
+// fournisseur, URL, modèle, nom, prompt, température, pénalité de
+// répétition, test de connexion. Le panneau de chat reste inerte tant
+// que la passerelle n'est pas activée.
 //
 //////////////////////////////////////////////////////////////////////////////
 
@@ -140,6 +157,33 @@ export function EllieChatSection() {
         theme={theme}
       />
 
+      <SampleSlider
+        label="Température"
+        value={chat.temperature}
+        min={ELLIE_TEMPERATURE_MIN}
+        max={ELLIE_TEMPERATURE_MAX}
+        step={ELLIE_TEMPERATURE_STEP}
+        placeholder={ELLIE_TEMPERATURE_SLIDER_PLACEHOLDER}
+        hint="Plus haute = plus inventive. « Par défaut » laisse le réglage du serveur."
+        onChange={(temperature) => save({ temperature })}
+        theme={theme}
+      />
+      <SampleSlider
+        label="Pénalité de répétition"
+        value={chat.repeatPenalty}
+        min={ELLIE_REPEAT_PENALTY_MIN}
+        max={ELLIE_REPEAT_PENALTY_MAX}
+        step={ELLIE_REPEAT_PENALTY_STEP}
+        placeholder={ELLIE_REPEAT_PENALTY_SLIDER_PLACEHOLDER}
+        hint={
+          chat.provider === 'openai'
+            ? 'Au-dessus de 1 = moins de répétitions. Côté OpenAI / LM Studio, envoyée comme frequency_penalty (valeur − 1) : l’API n’a pas de repeat_penalty. « Par défaut » laisse le réglage du serveur.'
+            : 'Au-dessus de 1 = moins de répétitions. « Par défaut » laisse le réglage du serveur.'
+        }
+        onChange={(repeatPenalty) => save({ repeatPenalty })}
+        theme={theme}
+      />
+
       <View style={s.row}>
         <Pressable
           onPress={() => void test()}
@@ -153,6 +197,61 @@ export function EllieChatSection() {
         </Pressable>
       </View>
       {status ? <Text style={[s.hint, { color: theme.text }]}>{status}</Text> : null}
+    </View>
+  );
+}
+
+function SampleSlider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  placeholder,
+  hint,
+  onChange,
+  theme,
+}: {
+  label: string;
+  value: number | undefined;
+  min: number;
+  max: number;
+  step: number;
+  placeholder: number;
+  hint: string;
+  onChange: (value: number | undefined) => void;
+  theme: Theme;
+}) {
+  return (
+    <View style={{ gap: 2 }}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <Text style={[s.label, { color: theme.textMuted, marginTop: 0, flex: 1 }]}>{label}</Text>
+        <View style={s.row}>
+          <Text style={{ color: theme.text, fontSize: 12, fontWeight: '600' }}>
+            {value === undefined ? 'par défaut' : value.toFixed(2).replace('.', ',')}
+          </Text>
+          {value !== undefined ? (
+            <Pressable
+              onPress={() => onChange(undefined)}
+              style={[s.modeButton, { borderColor: theme.border, paddingVertical: 2, paddingHorizontal: 8 }]}
+              accessibilityLabel={`Remettre ${label} par défaut`}
+            >
+              <Text style={{ color: theme.textMuted, fontSize: 11 }}>Par défaut</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+      <Slider
+        minimumValue={min}
+        maximumValue={max}
+        step={step}
+        value={value ?? placeholder}
+        onValueChange={(next) => onChange(snapEllieSample(next, min, max, step))}
+        minimumTrackTintColor={theme.accent}
+        maximumTrackTintColor={theme.border}
+        thumbTintColor={theme.accent}
+      />
+      <Text style={[s.hint, { color: theme.textMuted }]}>{hint}</Text>
     </View>
   );
 }

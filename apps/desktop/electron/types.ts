@@ -276,6 +276,8 @@ export interface Preferences {
     systemPrompt: string;
     includeCurrentNote: boolean;
     apiKey?: string;
+    temperature?: number;
+    repeatPenalty?: number;
   };
   fileSortMode: FileSortMode;
   // Écran Tâches : tri par échéance et masquage des terminées — miroir de
