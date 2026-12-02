@@ -94,17 +94,21 @@ export function summarizeToolResult(name: string, text: string, isError: boolean
   }
   if (name === 'search') {
     if (/^Aucun résultat/i.test(text)) return { status: 'done', detail: 'Aucun résultat' };
-    const paths = text.split('\n').filter((l) => l && !/^\s/.test(l));
+    const partial = /^ℹ️/.test(text);
+    const paths = text.split('\n').filter((l) => l && !/^\s/.test(l) && !/^ℹ️/.test(l));
     const names = paths.slice(0, 3).map(baseName).join(', ');
-    return { status: 'done', detail: `${paths.length} résultat${paths.length > 1 ? 's' : ''} : ${names}${paths.length > 3 ? '…' : ''}` };
+    return { status: 'done', detail: `${paths.length} résultat${paths.length > 1 ? 's' : ''}${partial ? ' partiel' + (paths.length > 1 ? 's' : '') + ' (mot par mot)' : ''} : ${names}${paths.length > 3 ? '…' : ''}` };
   }
   if (name === 'read_file') {
     const truncated = /… \(tronqué\)\s*$/.test(text);
     return { status: 'done', detail: `${text.length.toLocaleString('fr-FR')} caractères lus${truncated ? ' (tronqué)' : ''}` };
   }
   if (name === 'list_files') {
-    const n = text === '(aucun fichier)' ? 0 : text.split('\n').filter((l) => l && !l.startsWith('…')).length;
-    return { status: 'done', detail: `${n} fichier${n > 1 ? 's' : ''}` };
+    const lines = text.split('\n').filter((l) => l && !l.startsWith('…') && !l.startsWith('ℹ️'));
+    const folders = lines.filter((l) => l.startsWith('📁')).length;
+    const n = text.startsWith('(aucun fichier') ? 0 : lines.length - folders;
+    const files = `${n} fichier${n > 1 ? 's' : ''}`;
+    return { status: 'done', detail: folders > 0 ? `${folders} dossier${folders > 1 ? 's' : ''}${n > 0 ? `, ${files}` : ''}` : files };
   }
   if (name === 'web_search') {
     const urls = [...text.matchAll(/^\s+(https?:\/\/\S+)$/gm)].map((m) => webHost(m[1]));

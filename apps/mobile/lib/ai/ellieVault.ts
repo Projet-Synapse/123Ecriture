@@ -11,6 +11,7 @@
 import { searchVault, type VaultSearchSource } from '../search/vaultSearch';
 import { AI_JOURNAL_PATH, appendAiJournal, isVisibleToAi, parseAiJournal, type AiGatewaySettings, type AiJournalEntry } from './aiPolicy';
 import type { McpDeps, McpSearchHit } from './mcpCore';
+import { relaxedWords, shouldRelax } from './vaultQuery';
 
 // Petit modèle local : un contexte de quelques milliers de mots. Une note
 // lue par Ellie est tronquée bien avant le plafond de la passerelle.
@@ -49,6 +50,11 @@ export function filterVisibleTree(
 
 // Recherche du coffre (la même que la boîte de recherche, syntaxe façon
 // Obsidian — lib/search/vaultSearch.ts) limitée aux notes visibles pour l'IA.
+//   • Les DOSSIERS dont le nom correspond sont renvoyés aussi (« l'homme
+//     volant » → le dossier), pour qu'Ellie voie la structure.
+//   • Si une requête de plusieurs mots ne donne rien (la recherche exige
+//     TOUS les mots dans la même note), repli automatique mot par mot : les
+//     notes contenant le plus de mots d'abord (`relaxed: true`).
 export function createEllieVaultSearch(
   load: () => Promise<{ settings: AiGatewaySettings; locked: string[] }>,
   source: Pick<VaultSearchSource, 'listTree' | 'readNote'>,
@@ -56,14 +62,30 @@ export function createEllieVaultSearch(
   return async (query, limit) => {
     const { settings, locked } = await load();
     const tree = filterVisibleTree(await source.listTree(), (relPath) => isVisibleToAi(settings, locked, relPath));
-    const results = await searchVault({ listTree: async () => tree, readNote: source.readNote }, query);
-    const hits: McpSearchHit[] = [];
-    for (const r of results) {
-      if (r.kind === 'folder' || r.kind === 'task' || r.kind === 'calendar-event' || r.kind === 'attachment') continue;
-      hits.push({ relPath: r.relPath, snippet: r.matchType === 'title' ? '(nom du fichier)' : r.snippet });
-      if (hits.length >= limit) break;
+    const visibleSource = { listTree: async () => tree, readNote: source.readNote };
+    const toHits = (results: Awaited<ReturnType<typeof searchVault>>): McpSearchHit[] => {
+      const out: McpSearchHit[] = [];
+      for (const r of results) {
+        if (r.kind === 'task' || r.kind === 'calendar-event' || r.kind === 'attachment') continue;
+        if (r.kind === 'folder') out.push({ relPath: r.relPath, snippet: '(dossier : list_files avec ce dossier pour voir son contenu)' });
+        else out.push({ relPath: r.relPath, snippet: r.matchType === 'title' ? '(nom du fichier)' : r.snippet });
+      }
+      return out;
+    };
+    const direct = toHits(await searchVault(visibleSource, query)).slice(0, limit);
+    if (direct.length > 0 || !shouldRelax(query)) return direct;
+
+    const score = new Map<string, { n: number; hit: McpSearchHit }>();
+    for (const word of relaxedWords(query)) {
+      for (const hit of toHits(await searchVault(visibleSource, word))) {
+        const cur = score.get(hit.relPath);
+        score.set(hit.relPath, { n: (cur?.n ?? 0) + 1, hit: cur?.hit ?? hit });
+      }
     }
-    return hits;
+    return [...score.values()]
+      .sort((a, b) => b.n - a.n)
+      .slice(0, limit)
+      .map(({ n, hit }) => ({ ...hit, relaxed: true, snippet: `${hit.snippet ?? ''} [${n} mot${n > 1 ? 's' : ''} sur ${relaxedWords(query).length}]`.trim() }));
   };
 }
 

@@ -210,9 +210,9 @@ qui ne parle pas d’outils ne l’empêche donc plus de s’en servir).
 
 | Outil | Rôle | Garde-fous |
 | --- | --- | --- |
-| `search` | cherche dans les **noms et le contenu** des notes. C’est la recherche du coffre (#263) : plusieurs mots = tous dans la même note, accents et casse ignorés, `"phrase"`, `OR`, `-exclure`, `tag:`, `file:`, `path:` | permission « Chercher » ; l’arbre est filtré **avant** la recherche : une note verrouillée 🔒 ou hors des dossiers autorisés n’est même pas lue ; chaque résultat est re-contrôlé |
+| `search` | cherche dans les **noms et le contenu** des notes. C’est la recherche du coffre (#263) : plusieurs mots = tous dans la même note ; **si aucune note ne les a tous, repli automatique mot par mot** (notes les plus complètes d’abord, signalées « partiels »), les dossiers dont le nom correspond sont renvoyés aussi ; accents, casse et apostrophes (’ = ') ignorés, `"phrase"`, `OR`, `-exclure`, `tag:`, `file:`, `path:` | permission « Chercher » ; l’arbre est filtré **avant** la recherche : une note verrouillée 🔒 ou hors des dossiers autorisés n’est même pas lue ; chaque résultat est re-contrôlé |
 | `read_file` | lit une note trouvée (coupée à 20 000 caractères pour un petit modèle) | permission « Lire », verrous, dossiers autorisés |
-| `list_files` | liste les fichiers (200 au plus, par dossier) | idem |
+| `list_files` | liste les fichiers ; au-delà de 200, **vue par dossiers** (nombre de fichiers par dossier) à ouvrir un par un ; dossier introuvable → dossiers proches proposés | idem ; la permission « Lire » est exigée aussi pour `search` (sinon refus explicite plutôt qu’un faux « Aucun résultat ») |
 | `web_search` | recherche sur le web — **seulement si activée** | voir ci-dessous |
 
 Chaque appel est écrit dans le **journal IA** (refus compris, y compris
