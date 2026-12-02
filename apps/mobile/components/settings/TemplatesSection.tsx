@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { listTemplateNotes, normalizeTemplateRules, type TemplateRule } from '../../lib/notes/templates';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { settingsStyles as s } from './settingsStyles';
+import { softWrapPath, splitVaultChoiceLabel } from './vaultChoiceLabel';
 
 // ✒️ 123ECRITURE — components/settings/TemplatesSection.tsx — templates par chemin et nouveaux fichiers
 //////////////////////////////////////////////////////////////////////////////
@@ -31,6 +32,9 @@ import { settingsStyles as s } from './settingsStyles';
 // SOMMAIRE :
 //   1. Lecture du coffre (useVaultChoices)
 //   2. VaultPicker — sélecteur avec recherche
+//      Les noms de fichiers (ou de dossiers) s'affichent en entier, sur
+//      plusieurs lignes si besoin, avec le chemin du dossier en dessous
+//      et un trait de séparation entre chaque entrée.
 //   3. TemplatesSection
 //
 //////////////////////////////////////////////////////////////////////////////
@@ -88,6 +92,41 @@ function useVaultChoices(templatesFolder: string | undefined): { notes: Choice[]
 
 //////// 2. VaultPicker — sélecteur avec recherche ///////////////////////////
 
+// Retour à la ligne même au milieu d'un mot trop long (desktop = web,
+// et Android via les espaces nuls de softWrapPath).
+const wrapText = {
+  flexShrink: 1,
+  wordBreak: 'break-word',
+  overflowWrap: 'anywhere',
+} as const;
+
+function VaultChoiceText({
+  label,
+  color,
+  mutedColor,
+  prominent = true,
+}: {
+  label: string;
+  color: string;
+  mutedColor: string;
+  prominent?: boolean;
+}) {
+  const { name, dir } = splitVaultChoiceLabel(label);
+  return (
+    <View style={{ flex: 1, minWidth: 0 }}>
+      <Text
+        style={[{ color, fontSize: 13, fontWeight: dir && prominent ? '600' : '400' }, wrapText]}
+        accessibilityLabel={dir ? `${name}, ${dir}` : name}
+      >
+        {softWrapPath(name)}
+      </Text>
+      {dir ? (
+        <Text style={[{ color: mutedColor, fontSize: 11, marginTop: 1 }, wrapText]}>{softWrapPath(dir)}</Text>
+      ) : null}
+    </View>
+  );
+}
+
 export function VaultPicker({
   value,
   choices,
@@ -119,46 +158,63 @@ export function VaultPicker({
       <Pressable
         onPress={() => setOpen((v) => !v)}
         accessibilityRole="button"
-        style={[s.input, { borderColor: theme.border, flex: 0, flexDirection: 'row', alignItems: 'center', gap: 8 }]}
+        accessibilityLabel={current ?? (noneLabel && !value ? noneLabel : placeholder)}
+        style={[s.input, { borderColor: theme.border, flex: 0, flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 }]}
       >
-        <Text style={{ color: current ? theme.text : theme.textMuted, flex: 1 }} numberOfLines={1}>
-          {current ?? (noneLabel && !value ? noneLabel : placeholder)}
-        </Text>
+        {current ? (
+          <VaultChoiceText label={current} color={theme.text} mutedColor={theme.textMuted} />
+        ) : (
+          <Text style={[{ color: theme.textMuted, flex: 1, fontSize: 13 }, wrapText]}>
+            {noneLabel && !value ? noneLabel : placeholder}
+          </Text>
+        )}
         <Text style={{ color: theme.textMuted }}>{open ? '▾' : '▸'}</Text>
       </Pressable>
       {open && (
-        <View style={{ gap: 2, borderWidth: 1, borderRadius: 8, padding: 6, borderColor: theme.border }}>
+        <View style={{ borderWidth: 1, borderRadius: 8, paddingHorizontal: 0, paddingTop: 6, paddingBottom: 2, borderColor: theme.border }}>
           <TextInput
             value={query}
             onChangeText={setQuery}
             placeholder="Rechercher…"
             placeholderTextColor={theme.textMuted}
-            style={[s.input, { color: theme.text, borderColor: theme.border, flex: 0 }]}
+            style={[s.input, { color: theme.text, borderColor: theme.border, flex: 0, marginHorizontal: 6, marginBottom: 4 }]}
           />
           {noneLabel !== undefined && (
-            <Pressable onPress={() => pick('')} accessibilityRole="button" style={{ paddingVertical: 5, paddingHorizontal: 8 }}>
-              <Text style={{ color: theme.textMuted, fontSize: 13 }}>{noneLabel}</Text>
+            <Pressable
+              onPress={() => pick('')}
+              accessibilityRole="button"
+              style={{ paddingVertical: 8, paddingHorizontal: 10 }}
+            >
+              <Text style={[{ color: theme.textMuted, fontSize: 13 }, wrapText]}>{noneLabel}</Text>
             </Pressable>
           )}
-          {filtered.slice(0, 50).map((c) => (
-            <Pressable
-              key={c.value}
-              onPress={() => pick(c.value)}
-              accessibilityRole="button"
-              style={{
-                paddingVertical: 5,
-                paddingHorizontal: 8,
-                borderRadius: 6,
-                backgroundColor: c.value === value ? theme.accent : 'transparent',
-              }}
-            >
-              <Text style={{ color: c.value === value ? '#fff' : theme.text, fontSize: 13 }} numberOfLines={1}>
-                {c.label}
-              </Text>
-            </Pressable>
-          ))}
+          {filtered.slice(0, 50).map((c) => {
+            const selected = c.value === value;
+            return (
+              <Pressable
+                key={c.value}
+                onPress={() => pick(c.value)}
+                accessibilityRole="button"
+                style={{
+                  paddingVertical: 8,
+                  paddingHorizontal: 10,
+                  borderTopWidth: StyleSheet.hairlineWidth > 0 ? StyleSheet.hairlineWidth : 1,
+                  borderTopColor: theme.border,
+                  backgroundColor: selected ? theme.accent : 'transparent',
+                }}
+              >
+                <VaultChoiceText
+                  label={c.label}
+                  color={selected ? '#fff' : theme.text}
+                  mutedColor={selected ? 'rgba(255,255,255,0.82)' : theme.textMuted}
+                />
+              </Pressable>
+            );
+          })}
           {filtered.length > 50 && (
-            <Text style={[s.hint, { color: theme.textMuted }]}>+ {filtered.length - 50} autres — affine la recherche</Text>
+            <Text style={[s.hint, { color: theme.textMuted, paddingHorizontal: 10, paddingVertical: 6 }]}>
+              + {filtered.length - 50} autres — affine la recherche
+            </Text>
           )}
         </View>
       )}
