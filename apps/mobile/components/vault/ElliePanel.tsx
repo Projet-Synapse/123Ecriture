@@ -17,9 +17,29 @@ import {
 import { runEllieTurn, type EllieNoteContext } from '../../lib/ai/ellieChat';
 import { resolveEllieHttp, type EllieChatMessage } from '../../lib/ai/ellieClient';
 import { shouldSendOnEnter } from '../../lib/ai/ellieInsert';
+import {
+  applyRegeneratedReply,
+  currentVariantIndex,
+  findRegenerableTurn,
+  selectEllieVariant,
+  userTextForRegenerate,
+  variantCount,
+} from '../../lib/ai/ellieRegenerate';
 import { getEllieSessionConversation, resolveInitialConversation, setEllieSessionConversation } from '../../lib/ai/ellieSession';
 import { normalizeAiChat } from '../../lib/ai/ellieSettings';
 import { subscribeEllieSuggestion } from '../../lib/ai/ellieSuggestions';
+import {
+  ELLIE_DRAFTS_PATH,
+  clearEllieSessionDraft,
+  composerFromDraft,
+  getEllieSessionDraft,
+  isEllieDraftEmpty,
+  listEllieSessionDrafts,
+  mergeEllieDraftsFromFile,
+  parseEllieDrafts,
+  serializeEllieDrafts,
+  setEllieSessionDraft,
+} from '../../lib/ai/ellieDrafts';
 import {
   ELLIE_CONVERSATIONS_PATH,
   mergeWithStored,
@@ -45,9 +65,13 @@ let writeChain: Promise<void> = Promise.resolve();
 //
 // Chat avec l'IA locale (Ollama / LM Studio) : historique, rendu markdown
 // des réponses, flux, bouton stop, nouvelle conversation, conversations
-// enregistrées dans le coffre (et synchronisées). Lecture seule : « Copier » et « Insérer dans
-// la note » exigent un clic. Inerte tant que la passerelle n'est pas
-// activée.
+// enregistrées dans le coffre (et synchronisées). Le texte non envoyé
+// (et les notes 📎 choisies) est conservé par conversation : mémoire de
+// session partagée par le panneau et la page, plus
+// `.123ecriture/ellie-drafts.json` (local, non synchronisé) pour survivre
+// à un redémarrage. Vidé une fois le message envoyé. Lecture seule :
+// « Copier », « Insérer dans la note » et « Régénérer » exigent un
+// clic. Inerte tant que la passerelle n'est pas activée.
 //
 // Deux présentations, même logique (mêmes réglages, mêmes verrous, mêmes
 // boutons) :
@@ -79,6 +103,10 @@ function toHistory(messages: EllieStoredMessage[]): EllieChatMessage[] {
   return messages.map((m) => ({ role: m.role, content: historyContentWithAttachments(m.content, m.attachments) }));
 }
 
+function sessionComposer() {
+  return composerFromDraft(getEllieSessionDraft(getEllieSessionConversation()?.id ?? ''));
+}
+
 function EllieBtn({
   label,
   onPress,
@@ -98,6 +126,7 @@ function EllieBtn({
     <Pressable
       onPress={onPress}
       disabled={disabled}
+      hitSlop={8}
       accessibilityRole="button"
       accessibilityLabel={a11y ?? label}
       style={[
@@ -165,9 +194,9 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     setActiveState(next);
     setEllieSessionConversation(next);
   }, []);
-  const [input, setInput] = useState('');
-  const [cursor, setCursor] = useState(0);
-  const [attachments, setAttachments] = useState<EllieAttachmentRef[]>([]);
+  const [input, setInput] = useState(() => sessionComposer().text);
+  const [cursor, setCursor] = useState(() => sessionComposer().text.length);
+  const [attachments, setAttachments] = useState<EllieAttachmentRef[]>(() => sessionComposer().attachments);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [vaultNotes, setVaultNotes] = useState<EllieAttachmentRef[]>([]);
   const [notesLoading, setNotesLoading] = useState(false);
@@ -178,10 +207,56 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
   const [draft, setDraft] = useState('');
   const [listOpen, setListOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [regenerating, setRegenerating] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const loadedRef = useRef(false);
+  const draftsReadyRef = useRef(false);
+  const persistDraftsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inputRef = useRef(input);
+  const attachmentsRef = useRef(attachments);
   const scrollRef = useRef<ScrollView>(null);
   const notesLoadedRef = useRef(false);
+
+  const flushDraftsToVault = useCallback(() => {
+    const vault = typeof window !== 'undefined' ? window.vault : undefined;
+    if (!vault?.writeNote) return;
+    void vault.writeNote(ELLIE_DRAFTS_PATH, serializeEllieDrafts(listEllieSessionDrafts())).catch(() => undefined);
+  }, []);
+
+  const scheduleDraftsPersist = useCallback(
+    (immediate: boolean) => {
+      if (persistDraftsTimerRef.current) {
+        clearTimeout(persistDraftsTimerRef.current);
+        persistDraftsTimerRef.current = null;
+      }
+      if (immediate) {
+        flushDraftsToVault();
+        return;
+      }
+      persistDraftsTimerRef.current = setTimeout(() => {
+        persistDraftsTimerRef.current = null;
+        flushDraftsToVault();
+      }, 400);
+    },
+    [flushDraftsToVault],
+  );
+
+  const applyComposer = useCallback((conversationId: string) => {
+    const composer = composerFromDraft(getEllieSessionDraft(conversationId));
+    setInput(composer.text);
+    setCursor(composer.text.length);
+    setAttachments(composer.attachments);
+  }, []);
+
+  const selectConversation = useCallback(
+    (next: EllieConversation) => {
+      setEllieSessionDraft(active.id, input, attachments);
+      scheduleDraftsPersist(true);
+      setActive(next);
+      applyComposer(next.id);
+    },
+    [active.id, applyComposer, attachments, input, scheduleDraftsPersist, setActive],
+  );
 
   const loadVaultNotes = useCallback(async () => {
     const vault = typeof window !== 'undefined' ? window.vault : undefined;
@@ -209,27 +284,46 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     let cancelled = false;
     const load = async () => {
       const vault = typeof window !== 'undefined' ? window.vault : undefined;
-      if (!vault?.readNote) return;
+      if (!vault?.readNote) {
+        draftsReadyRef.current = true;
+        return;
+      }
       try {
-        const parsed = parseEllieConversations(await vault.readNote(ELLIE_CONVERSATIONS_PATH));
+        const readOrEmpty = async (path: string) => {
+          try {
+            return await vault.readNote(path);
+          } catch {
+            return null;
+          }
+        };
+        const [conversationsText, draftsText] = await Promise.all([
+          readOrEmpty(ELLIE_CONVERSATIONS_PATH),
+          readOrEmpty(ELLIE_DRAFTS_PATH),
+        ]);
         if (cancelled) return;
+        mergeEllieDraftsFromFile(parseEllieDrafts(typeof draftsText === 'string' ? draftsText : null));
+        const parsed = parseEllieConversations(typeof conversationsText === 'string' ? conversationsText : null);
         const session = getEllieSessionConversation();
         const resolved = resolveInitialConversation(parsed, session);
         // Conversation de session absente du fichier (écriture échouée) :
         // on la réintègre à la liste plutôt que de la perdre.
         setConversations(session && session.messages.length > 0 && !parsed.some((c) => c.id === session.id) ? upsertConversation(parsed, session) : parsed);
-        if (resolved) setActiveState(resolved);
+        if (resolved) {
+          setActiveState(resolved);
+          applyComposer(resolved.id);
+        }
       } catch {
-        /* fichier encore absent */
+        /* coffre indisponible */
       } finally {
         loadedRef.current = true;
+        draftsReadyRef.current = true;
       }
     };
     void load();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [applyComposer]);
 
   // Fermeture du panneau / de la page : on interrompt la requête en cours
   // (sinon le modèle continue de générer pour une réponse jamais affichée).
@@ -261,7 +355,34 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     conversationsRef.current = conversations;
     activeRef.current = active;
     persistRef.current = persist;
-  }, [conversations, active, persist]);
+    inputRef.current = input;
+    attachmentsRef.current = attachments;
+  }, [conversations, active, persist, input, attachments]);
+
+  // Mémorise le brouillon courant. On n'écrit pas un champ encore vide
+  // avant d'avoir relu le fichier (sinon on écraserait le brouillon disque).
+  useEffect(() => {
+    inputRef.current = input;
+    attachmentsRef.current = attachments;
+    if (!draftsReadyRef.current && isEllieDraftEmpty(input, attachments)) return;
+    setEllieSessionDraft(active.id, input, attachments);
+    if (draftsReadyRef.current) scheduleDraftsPersist(false);
+  }, [active.id, attachments, input, scheduleDraftsPersist]);
+
+  // Fermeture du panneau / de la page : figer le brouillon en session et
+  // l'écrire tout de suite (effet séparé, pour ne pas mélanger avec l'annulation).
+  useEffect(() => {
+    return () => {
+      if (persistDraftsTimerRef.current) {
+        clearTimeout(persistDraftsTimerRef.current);
+        persistDraftsTimerRef.current = null;
+      }
+      setEllieSessionDraft(activeRef.current.id, inputRef.current, attachmentsRef.current);
+      const vault = typeof window !== 'undefined' ? window.vault : undefined;
+      if (!vault?.writeNote) return;
+      void vault.writeNote(ELLIE_DRAFTS_PATH, serializeEllieDrafts(listEllieSessionDrafts())).catch(() => undefined);
+    };
+  }, []);
 
   // Suggestion ouverte depuis une notification : ajoutée comme message
   // assistant (Copier / Insérer restent un clic). Si le panneau n'était
@@ -297,6 +418,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     abortRef.current?.abort();
     abortRef.current = null;
     setBusy(false);
+    setRegenerating(false);
   };
 
   const attachNote = useCallback(
@@ -333,6 +455,8 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     }
     setError(null);
     const pendingAttachments = attachments;
+    clearEllieSessionDraft(active.id);
+    scheduleDraftsPersist(true);
     setInput('');
     setCursor(0);
     setAttachments([]);
@@ -400,6 +524,70 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     }
   };
 
+  // Renvoie le dernier message utilisateur (📎 et texte inclus) et
+  // remplace la dernière réponse, en conservant l'ancienne comme variante
+  // navigable. Ne touche pas au brouillon du champ de saisie.
+  const regenerate = async () => {
+    const turn = findRegenerableTurn(activeRef.current.messages);
+    if (!turn || busy) return;
+    if (!gateway.enabled) {
+      setError('L’IA n’est pas activée. Va dans Paramètres → 🤖 IA / Passerelle et coche « Activer la passerelle IA ».');
+      return;
+    }
+    setError(null);
+    setDraft('');
+    setBusy(true);
+    setRegenerating(true);
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    try {
+      const vault = createRendererEllieVault(async () => ({ settings: gateway, locked }), chat.name);
+      const result = await runEllieTurn({
+        settings: chat,
+        gateway,
+        history: toHistory(activeRef.current.messages.slice(0, turn.userIndex)),
+        userText: userTextForRegenerate(turn.user),
+        includeNote,
+        note: currentNote,
+        attachments: turn.user.attachments,
+        http: resolveEllieHttp(),
+        vault,
+        signal: ctrl.signal,
+        onDelta: (full) => {
+          setDraft(full);
+          requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: false }));
+        },
+      });
+      const now = new Date().toISOString();
+      const current = activeRef.current;
+      const next: EllieConversation = {
+        ...current,
+        updatedAt: now,
+        messages: applyRegeneratedReply(current.messages, result.content || '(réponse vide)', now, turn.assistant.id),
+      };
+      saveActive(next);
+      setDraft('');
+      if (result.attachmentWarnings.length > 0) setError(result.attachmentWarnings.join('\n'));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!/interrompue|Aborted/i.test(message)) setError(message);
+      setDraft('');
+    } finally {
+      abortRef.current = null;
+      setBusy(false);
+      setRegenerating(false);
+    }
+  };
+
+  const showVariant = (messageId: string, index: number) => {
+    if (busy) return;
+    const current = activeRef.current;
+    const nextMessages = current.messages.map((item) => (item.id === messageId ? selectEllieVariant(item, index) : item));
+    const next: EllieConversation = { ...current, messages: nextMessages };
+    setActive(next);
+    persist(upsertConversation(conversationsRef.current, next));
+  };
+
   const copy = async (id: string, text: string) => {
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard) await navigator.clipboard.writeText(text);
@@ -425,6 +613,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
 
   const fontSize = isPage ? 15 : 14;
   const lineHeight = isPage ? 22 : 20;
+  const regenerableTurn = findRegenerableTurn(active.messages);
 
   const conversationItems = (
     <>
@@ -433,7 +622,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
         <Pressable
           key={c.id}
           onPress={() => {
-            setActive(c);
+            selectConversation(c);
             setListOpen(false);
           }}
           accessibilityRole="button"
@@ -499,12 +688,15 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 a11y="Nouvelle conversation"
                 onPress={() => {
                   stop();
+                  setEllieSessionDraft(active.id, input, attachments);
+                  scheduleDraftsPersist(true);
                   const fresh = newConversation();
                   setActive(fresh);
                   setError(null);
                   setDraft('');
                   setAttachments([]);
                   setInput('');
+                  setCursor(0);
                 }}
               />
               {!wide && <EllieBtn theme={theme} label={listOpen ? 'Fermer' : 'Historique'} onPress={() => setListOpen((v) => !v)} />}
@@ -522,7 +714,13 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 passerelle respectés) et ne modifie rien sans ton clic sur « Insérer dans la note ».
               </Text>
             )}
-            {active.messages.map((msg) => (
+            {active.messages.map((msg, index) => {
+              const isLastAssistant = regenerableTurn?.assistantIndex === index;
+              const regeneratingThis = regenerating && isLastAssistant;
+              const displayed = regeneratingThis && draft ? draft : msg.content;
+              const variants = variantCount(msg);
+              const variantIndex = currentVariantIndex(msg);
+              return (
               <View
                 key={msg.id}
                 style={[
@@ -530,9 +728,16 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                   { borderColor: theme.border, backgroundColor: msg.role === 'user' ? `${theme.accent}14` : theme.background },
                 ]}
               >
-                <Text style={[styles.who, { color: theme.textMuted }]}>{msg.role === 'user' ? 'Toi' : chat.name}</Text>
+                {regeneratingThis ? (
+                  <View style={styles.whoRow}>
+                    <ActivityIndicator size="small" color={theme.accent} />
+                    <Text style={[styles.who, { color: theme.textMuted }]}>{chat.name} écrit…</Text>
+                  </View>
+                ) : (
+                  <Text style={[styles.who, { color: theme.textMuted }]}>{msg.role === 'user' ? 'Toi' : chat.name}</Text>
+                )}
                 {msg.role === 'assistant' ? (
-                  <NoteRenderer content={msg.content} theme={theme} onOpenWikilink={onOpenWikilink ?? (() => undefined)} />
+                  <NoteRenderer content={displayed} theme={theme} onOpenWikilink={onOpenWikilink ?? (() => undefined)} />
                 ) : (
                   <Text selectable style={{ color: theme.text, fontSize, lineHeight }}>{msg.content}</Text>
                 )}
@@ -541,19 +746,55 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 ) : null}
                 {msg.role === 'assistant' && (
                   <View style={styles.actions}>
-                    <EllieBtn theme={theme} label={copiedId === msg.id ? 'Copié' : 'Copier'} onPress={() => void copy(msg.id, msg.content)} />
+                    <EllieBtn
+                      theme={theme}
+                      label={copiedId === msg.id ? 'Copié' : 'Copier'}
+                      disabled={regeneratingThis}
+                      onPress={() => void copy(msg.id, displayed)}
+                    />
                     <EllieBtn
                       theme={theme}
                       label={isPage ? 'Insérer dans la note (à la fin)' : 'Insérer dans la note'}
                       a11y={isPage ? 'Ajouter la réponse à la fin de la note ouverte' : 'Insérer la suggestion dans la note ouverte'}
-                      disabled={!onInsertIntoNote || !currentNote}
-                      onPress={() => onInsertIntoNote?.(msg.content)}
+                      disabled={!onInsertIntoNote || !currentNote || regeneratingThis}
+                      onPress={() => onInsertIntoNote?.(displayed)}
                     />
+                    {isLastAssistant ? (
+                      <EllieBtn
+                        theme={theme}
+                        label="↻ Régénérer"
+                        a11y="Régénérer la réponse"
+                        disabled={busy}
+                        onPress={() => void regenerate()}
+                      />
+                    ) : null}
+                    {variants > 0 && !regeneratingThis ? (
+                      <View style={styles.variantNav} accessibilityLabel={`Variante ${variantIndex + 1} sur ${variants}`}>
+                        <EllieBtn
+                          theme={theme}
+                          label="◀"
+                          a11y="Variante précédente"
+                          disabled={busy || variantIndex <= 0}
+                          onPress={() => showVariant(msg.id, variantIndex - 1)}
+                        />
+                        <Text style={[styles.variantIndex, { color: theme.textMuted }]}>
+                          {variantIndex + 1}/{variants}
+                        </Text>
+                        <EllieBtn
+                          theme={theme}
+                          label="▶"
+                          a11y="Variante suivante"
+                          disabled={busy || variantIndex >= variants - 1}
+                          onPress={() => showVariant(msg.id, variantIndex + 1)}
+                        />
+                      </View>
+                    ) : null}
                   </View>
                 )}
               </View>
-            ))}
-            {busy && (
+              );
+            })}
+            {busy && !regenerating && (
               <View style={[styles.bubble, { borderColor: theme.border, backgroundColor: theme.background }]}>
                 <View style={styles.whoRow}>
                   <ActivityIndicator size="small" color={theme.accent} />
@@ -686,8 +927,10 @@ const styles = StyleSheet.create({
   bubble: { borderWidth: 1, borderRadius: 8, padding: 8, gap: 6 },
   who: { fontSize: 11, fontWeight: '600' },
   whoRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  btn: { paddingVertical: 5, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
+  variantNav: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  variantIndex: { fontSize: 12, fontWeight: '600', minWidth: 28, textAlign: 'center' },
+  btn: { paddingVertical: 8, paddingHorizontal: 10, borderRadius: 6, borderWidth: 1, minHeight: 36, justifyContent: 'center' },
   error: { fontSize: 12, paddingHorizontal: 10, paddingVertical: 4 },
   include: { paddingHorizontal: 10, paddingVertical: 6 },
   composer: { borderTopWidth: 1, padding: 8, gap: 8 },

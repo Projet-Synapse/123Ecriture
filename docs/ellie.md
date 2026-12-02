@@ -3,7 +3,8 @@
 Ellie est le chat intégré de 123Écriture : ton Qwen (ou un autre modèle
 local) devient un « second cerveau » *dans* l’app, en **lecture seule**.
 Elle propose des textes ; rien n’est modifié dans une note sans un clic
-sur **Copier** ou **Insérer dans la note**.
+sur **Copier** ou **Insérer dans la note**. On peut aussi **régénérer**
+une réponse, ou en copier le texte markdown.
 
 La passerelle MCP (Paramètres → 🤖 IA / Passerelle, `docs/passerelle-ia.md`)
 reste disponible pour une IA *externe* (LM Studio, etc.). Ellie s’en sert
@@ -86,9 +87,19 @@ Chat : `/v1/chat/completions`. Une clé API est optionnelle.
 - Si le modèle ne renvoie pas d’appel d’outil, seul le contexte injecté
   (note courante, si autorisée) est fourni.
 
-Ellie **n’écrit pas** dans le coffre. Les boutons **Copier** et **Insérer
-dans la note** exigent un clic. L’insertion se fait au curseur, en mode
-Source ou Intermédiaire.
+Ellie **n’écrit pas** dans le coffre. Les boutons **Copier**, **Insérer
+dans la note** et **Régénérer** exigent un clic. L’insertion se fait au
+curseur, en mode Source ou Intermédiaire.
+
+Sous chaque réponse, **Copier** place le texte markdown dans le
+presse-papiers (le bouton affiche **Copié** un instant). **↻ Régénérer**
+n’apparaît que sur la **dernière** réponse : il renvoie le même message
+(texte, notes jointes via 📎, et la note ouverte si la case est cochée),
+puis remplace la réponse. L’ancienne version est conservée : on navigue
+entre les variantes avec **◀ 1/2 ▶**. Pendant une génération, ces
+boutons sont indisponibles ; **Stop** annule et garde la version
+précédente. Une suggestion 💡 arrivée seule, sans message de ta part,
+n’a pas de bouton Régénérer.
 
 Les conversations sont enregistrées dans le coffre, dans
 `.123ecriture/ellie-conversations.json`. Ce fichier **voyage avec le coffre**
@@ -108,6 +119,12 @@ autre appareil). Limites : 50 conversations ; les conversations d’un autre
 appareil apparaissent à la prochaine ouverture du panneau ; il n’y a pas encore
 d’interface de suppression.
 
+Le texte non envoyé (et les notes 📎 sélectionnées) est conservé **par
+conversation** dans `.123ecriture/ellie-drafts.json` (même dossier, non
+synchronisé). Quitter le panneau ou la page, changer de section ou de
+conversation, ou redémarrer l’app : le champ en bas retrouve ce qui
+s’y trouvait. Le brouillon est effacé une fois le message envoyé.
+
 ## 5. Ampoule 💡 — suggestions sur la note ouverte
 
 À côté du statut **Enregistré** de l’éditeur, le bouton **💡** demande à
@@ -125,8 +142,9 @@ chargement ; un nouveau clic annule. Les réponses arrivent en
 **notifications empilables** (lisibles, fermables par ✕) : l’ouverture
 occupe la première bulle, puis les idées (au plus 4 bulles ; au-delà,
 « … et N autres »). Un clic sur une bulle ouvre le détail dans le
-panneau Ellie : **Copier** et **Insérer dans la note** exigent toujours
-un clic. Rien n’est modifié tout seul.
+panneau Ellie : **Copier**, **Insérer dans la note** et **Régénérer**
+(si c’est la dernière réponse, et qu’un message de ta part la précède)
+exigent toujours un clic. Rien n’est modifié tout seul.
 
 ## 6. Page de chat Ellie (barre latérale)
 
@@ -146,7 +164,8 @@ C’est le **même chat** que le panneau 💬, avec la même logique :
   **Envoyer** envoie) ;
 - réponses affichées en Markdown, état « Ellie écrit… » avec la réponse
   qui s’affiche au fil de l’eau, bouton **Stop** ;
-- **Copier** et **Insérer dans la note (à la fin)**, toujours sur clic ;
+- **Copier**, **Insérer dans la note (à la fin)** et **↻ Régénérer**
+  (dernière réponse, avec variantes **◀ 1/2 ▶**), toujours sur clic ;
 - case **Joindre la note ouverte** (valeur par défaut = réglage « Joindre
   la note ouverte par défaut ») ; la note jointe est la **dernière note
   ouverte** dans l’écran Notes, relue depuis le coffre (jamais jointe si
@@ -159,8 +178,9 @@ C’est le **même chat** que le panneau 💬, avec la même logique :
 - l’historique est enregistré dans `.123ecriture/ellie-conversations.json`
   (synchronisé avec le cloud, cf. § 4 ; comme le panneau : les deux partagent les mêmes conversations). Quitter
   la page puis y revenir retrouve la conversation en cours (y compris une
-  « Nouvelle » encore vide) ; quitter la page interrompt une réponse en
-  cours.
+  « Nouvelle » encore vide) et le texte non envoyé encore dans le champ
+  (brouillons partagés avec le panneau 💬, y compris après un
+  redémarrage) ; quitter la page interrompt une réponse en cours.
 
 Différence avec le panneau : la page n’a pas d’éditeur, donc pas de
 curseur. **Insérer dans la note** ajoute la réponse **à la fin** de la
@@ -183,6 +203,10 @@ note dans l’écran Notes (pas de création automatique depuis la page).
 - Au plus 20 notes jointes par message ; au-delà d’un budget de taille
   total, le contenu est tronqué avec un avertissement.
 - Pas d’écriture automatique, pas d’écran « Demander ».
+- **Régénérer** réutilise le texte et les notes 📎 du dernier message,
+  et la case « Joindre la note ouverte » *telle qu’elle est au moment
+  du clic* (les verrous 🔒 et permissions sont relus). On ne peut pas
+  régénérer une suggestion 💡 arrivée seule.
 - Sur Android en version officielle, le HTTP local peut être bloqué
   (cleartext) ; à traiter dans un build de test / une version future.
 - Le délai d’un tour de chat est de 5 minutes (chargement d’un modèle) ;
