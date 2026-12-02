@@ -180,7 +180,12 @@ C’est le **même chat** que le panneau 💬, avec la même logique :
   la page puis y revenir retrouve la conversation en cours (y compris une
   « Nouvelle » encore vide) et le texte non envoyé encore dans le champ
   (brouillons partagés avec le panneau 💬, y compris après un
-  redémarrage) ; quitter la page interrompt une réponse en cours.
+  redémarrage). Quitter la page ou le panneau **n’interrompt pas** une
+  réponse en cours : la génération continue en arrière-plan et
+  s’enregistre dans l’historique. En revenant, on voit la réponse déjà
+  terminée, ou « Ellie écrit… » si elle n’a pas fini. Seul le bouton
+  **Stop** interrompt. Si l’appli est fermée pendant une génération, un
+  état « réponse interrompue » est affiché au prochain lancement.
 
 Différence avec le panneau : la page n’a pas d’éditeur, donc pas de
 curseur. **Insérer dans la note** ajoute la réponse **à la fin** de la
@@ -211,6 +216,8 @@ note dans l’écran Notes (pas de création automatique depuis la page).
   (cleartext) ; à traiter dans un build de test / une version future.
 - Le délai d’un tour de chat est de 5 minutes (chargement d’un modèle) ;
   15 secondes pour le test de connexion. Le bouton **Stop** annule.
+  Fermer l’appli pendant une réponse laisse un état « réponse interrompue »
+  (la génération ne peut pas reprendre après la fermeture).
 - Température et pénalité de répétition : si tu laisses « par défaut »,
   rien n’est envoyé (le serveur décide). Ollama reçoit
   `options.temperature` et `options.repeat_penalty`. L’API OpenAI / LM

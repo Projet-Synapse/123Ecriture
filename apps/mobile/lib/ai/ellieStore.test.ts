@@ -7,7 +7,12 @@ import {
   serializeEllieConversations,
   titleFromUserText,
   upsertConversation,
+  lastMessageIsPendingUser,
+  withInterruptedReply,
+  finalizeInterruptedConversations,
+  isEllieInterruptedMessage,
   ELLIE_CONVERSATIONS_MAX,
+  ELLIE_INTERRUPTED_TEXT,
 } from './ellieStore';
 
 describe('ellieStore', () => {
@@ -71,6 +76,25 @@ describe('ellieStore', () => {
     expect(empty.messages[0].attachments).toBeUndefined();
   });
 
+  it('conserve le statut interrompu au parse / sérialize', () => {
+    const [c] = parseEllieConversations(
+      JSON.stringify([
+        {
+          id: 'a',
+          title: 'T',
+          createdAt: '1',
+          updatedAt: '2',
+          messages: [
+            { id: 'u', role: 'user', content: 'salut', at: '1' },
+            { id: 'a1', role: 'assistant', content: 'début', at: '2', status: 'interrupted' },
+          ],
+        },
+      ]),
+    );
+    expect(isEllieInterruptedMessage(c.messages[1])).toBe(true);
+    expect(serializeEllieConversations([c])).toContain('interrupted');
+  });
+
   it('conserve les variantes d’une réponse régénérée et ignore les entrées invalides', () => {
     const [c] = parseEllieConversations(
       JSON.stringify([
@@ -95,6 +119,47 @@ describe('ellieStore', () => {
     expect(c.messages[3]).toMatchObject({ content: 'Y', variants: ['X', 'Y'], variantIndex: 1 });
     expect(serializeEllieConversations([c])).toContain('"B"');
     expect(serializeEllieConversations([c])).toContain('variantIndex');
+  });
+
+  it('détecte un message utilisatrice sans réponse et ajoute « réponse interrompue »', () => {
+    const pending = {
+      ...newConversation(new Date('2026-01-01T00:00:00Z')),
+      messages: [{ id: 'u', role: 'user' as const, content: 'salut', at: '1' }],
+    };
+    expect(lastMessageIsPendingUser(pending)).toBe(true);
+    const ended = withInterruptedReply(pending, undefined, new Date('2026-01-01T01:00:00Z'));
+    expect(ended.messages[1]).toMatchObject({
+      role: 'assistant',
+      content: ELLIE_INTERRUPTED_TEXT,
+      status: 'interrupted',
+    });
+    const withDraft = withInterruptedReply(pending, '  début de réponse  ', new Date('2026-01-01T01:00:00Z'));
+    expect(withDraft.messages[1].content).toBe('début de réponse');
+    expect(lastMessageIsPendingUser(ended)).toBe(false);
+    expect(withInterruptedReply(ended)).toBe(ended);
+  });
+
+  it('finalize les conversations orphelines sauf celle encore en cours', () => {
+    const a = {
+      ...newConversation(new Date('2026-01-01T00:00:00Z')),
+      id: 'a',
+      messages: [{ id: 'u', role: 'user' as const, content: 'salut', at: '1' }],
+    };
+    const b = {
+      ...newConversation(new Date('2026-01-01T00:00:00Z')),
+      id: 'b',
+      messages: [
+        { id: 'u', role: 'user' as const, content: 'salut', at: '1' },
+        { id: 'r', role: 'assistant' as const, content: 'ok', at: '2' },
+      ],
+    };
+    const running = finalizeInterruptedConversations([a, b], 'a', new Date('2026-01-01T02:00:00Z'));
+    expect(running.changed).toBe(false);
+    expect(running.list[0].messages).toHaveLength(1);
+    const done = finalizeInterruptedConversations([a, b], null, new Date('2026-01-01T02:00:00Z'));
+    expect(done.changed).toBe(true);
+    expect(done.list[0].messages[1].status).toBe('interrupted');
+    expect(done.list[1].messages).toHaveLength(2);
   });
 
   it('mergeWithStored : n’efface pas une conversation arrivée d’un autre appareil', () => {
