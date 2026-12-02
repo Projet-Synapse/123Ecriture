@@ -126,3 +126,21 @@ describe('selectEllieVariant', () => {
     expect(currentVariantIndex(msg('assistant', 'Z', { variants: ['Y', 'Z'] }))).toBe(1);
   });
 });
+
+describe('démarche et variantes', () => {
+  const proc = (label: string) => ({ steps: [{ id: 's1', kind: 'web_search' as const, label, status: 'done' as const }] });
+
+  it('chaque variante garde sa propre démarche', () => {
+    const first: EllieStoredMessage = { ...msg('assistant', 'v1', { id: 'a' }), process: proc('première') };
+    const afterSecond = applyRegeneratedReply([msg('user', 'q'), first], 'v2', 't2', 'a', proc('seconde'));
+    const second = afterSecond[1];
+    expect(second.process?.steps[0].label).toBe('seconde');
+    expect(second.processVariants?.map((p) => p?.steps[0].label)).toEqual(['première', 'seconde']);
+    expect(selectEllieVariant(second, 0).process?.steps[0].label).toBe('première');
+    expect(selectEllieVariant(second, 1).process?.steps[0].label).toBe('seconde');
+    // Une régénération sans démarche n'hérite pas de l'ancienne.
+    const third = applyRegeneratedReply(afterSecond, 'v3', 't3', 'a')[1];
+    expect(third.process).toBeUndefined();
+    expect(selectEllieVariant(third, 0).process?.steps[0].label).toBe('première');
+  });
+});

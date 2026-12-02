@@ -178,3 +178,45 @@ describe('ellieStore', () => {
     expect(mergeWithStored(serializeEllieConversations([old]), [], ['a'])).toEqual([]);
   });
 });
+
+describe('démarche d’Ellie enregistrée avec la réponse', () => {
+  const process = {
+    steps: [{ id: 's1', kind: 'vault_search' as const, label: '🔎 Recherche dans le coffre : « dragon »', detail: '1 résultat : A.md', status: 'done' as const }],
+    reasoning: 'Je cherche.',
+  };
+  const conv = (messages: unknown[]) => JSON.stringify([{ id: 'a', title: 'T', createdAt: '1', updatedAt: '2', messages }]);
+
+  it('survit à une sauvegarde / relecture (et à la fusion avec le disque)', () => {
+    const text = conv([
+      { id: 'u', role: 'user', content: 'q', at: '1' },
+      { id: 'm', role: 'assistant', content: 'r', at: '2', process },
+    ]);
+    const [c] = parseEllieConversations(text);
+    expect(c.messages[1].process).toEqual(process);
+    const [round] = parseEllieConversations(serializeEllieConversations([c]));
+    expect(round.messages[1].process).toEqual(process);
+    const [merged] = mergeWithStored(text, [c]);
+    expect(merged.messages[1].process).toEqual(process);
+  });
+
+  it('ne lit pas de démarche sur un message de l’utilisatrice, ni un fichier ancien sans démarche', () => {
+    const [c] = parseEllieConversations(
+      conv([
+        { id: 'u', role: 'user', content: 'q', at: '1', process },
+        { id: 'm', role: 'assistant', content: 'r', at: '2' },
+      ]),
+    );
+    expect(c.messages[0].process).toBeUndefined();
+    expect(c.messages[1].process).toBeUndefined();
+  });
+
+  it('garde la démarche quand on arrête Ellie en cours de route (étape en cours → interrompue)', () => {
+    const base = { ...newConversation(), messages: [{ id: 'u', role: 'user' as const, content: 'q', at: '1' }] };
+    const ended = withInterruptedReply(base, 'début', new Date(), {
+      steps: [{ id: 's1', kind: 'vault_read', label: '📄 Lecture de « A.md »', status: 'running' }],
+      reasoning: 'hmm',
+    });
+    expect(ended.messages[1].process?.steps[0]).toMatchObject({ status: 'error', detail: 'interrompu' });
+    expect(ended.messages[1].process?.reasoning).toBe('hmm');
+  });
+});

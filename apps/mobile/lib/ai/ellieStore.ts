@@ -10,6 +10,7 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { ELLIE_CONVERSATIONS_FILE, mergeEllieConversationsText } from '../sync/ellieMerge';
+import { parseStoredProcess, toStoredProcess, type EllieStep, type EllieStoredProcess } from './ellieProcess';
 
 export const ELLIE_CONVERSATIONS_PATH = ELLIE_CONVERSATIONS_FILE;
 export const ELLIE_CONVERSATIONS_MAX = 50;
@@ -32,6 +33,11 @@ export type EllieStoredMessage = {
   // la variante visible (variants[variantIndex]).
   variants?: string[];
   variantIndex?: number;
+  // Démarche d'Ellie pour la variante visible : étapes (recherche, lecture,
+  // web) et raisonnement, repliables sous la réponse.
+  process?: EllieStoredProcess;
+  // Démarche de chaque variante (même indice que `variants`), null si aucune.
+  processVariants?: (EllieStoredProcess | null)[];
 };
 
 export type EllieConversation = {
@@ -66,6 +72,12 @@ function parseVariantIndex(raw: unknown, count: number): number {
   return count - 1;
 }
 
+function parseProcessVariants(raw: unknown, count: number): (EllieStoredProcess | null)[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const list = Array.from({ length: count }, (_, i) => parseStoredProcess(raw[i]) ?? null);
+  return list.some(Boolean) ? list : undefined;
+}
+
 export function parseEllieConversations(text: string | null | undefined): EllieConversation[] {
   if (!text) return [];
   try {
@@ -88,6 +100,13 @@ export function parseEllieConversations(text: string | null | undefined): EllieC
                 const attachments = parseStoredAttachments(m.attachments);
                 const variants = m.role === 'assistant' ? parseStoredVariants(m.variants) : undefined;
                 const variantIndex = variants ? parseVariantIndex(m.variantIndex, variants.length) : undefined;
+                const processVariants = variants ? parseProcessVariants(m.processVariants, variants.length) : undefined;
+                const process =
+                  variants && processVariants
+                    ? (processVariants[variantIndex ?? variants.length - 1] ?? undefined)
+                    : m.role === 'assistant' && !variants
+                      ? parseStoredProcess(m.process)
+                      : undefined;
                 return {
                   id: typeof m.id === 'string' ? m.id : '',
                   role: m.role,
@@ -97,6 +116,8 @@ export function parseEllieConversations(text: string | null | undefined): EllieC
                   status: m.status === 'interrupted' ? ('interrupted' as const) : undefined,
                   variants,
                   variantIndex,
+                  process,
+                  processVariants,
                 };
               })
           : [],
@@ -152,6 +173,7 @@ export function withInterruptedReply(
   conversation: EllieConversation,
   draft?: string,
   now = new Date(),
+  progress?: { steps: readonly EllieStep[]; reasoning?: string },
 ): EllieConversation {
   if (!lastMessageIsPendingUser(conversation)) return conversation;
   const at = now.toISOString();
@@ -167,6 +189,7 @@ export function withInterruptedReply(
         content: trimmed || ELLIE_INTERRUPTED_TEXT,
         at,
         status: 'interrupted',
+        process: progress ? toStoredProcess(progress) : undefined,
       },
     ],
   };

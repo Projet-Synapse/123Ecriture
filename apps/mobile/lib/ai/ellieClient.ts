@@ -64,6 +64,9 @@ export type EllieHttp = {
 export type EllieChatDelta = {
   content: string;
   toolCalls: EllieToolCall[];
+  // Raisonnement du modèle (Ollama `message.thinking`, OpenAI
+  // `reasoning_content`, ou balises <think>) — jamais mélangé à `content`.
+  thinking: string;
 };
 
 function headersOf(settings: AiChatSettings): Record<string, string> {
@@ -262,6 +265,42 @@ export async function testEllieConnection(settings: AiChatSettings, http: EllieH
   return models;
 }
 
+// Capacités annoncées par Ollama pour un modèle (`/api/show`, Ollama ≥ 0.6.4) :
+// « tools », « thinking », « vision »… `null` si le serveur ne les donne pas
+// (ancien Ollama, LM Studio) — on tente alors les outils, avec repli.
+export async function getEllieModelCapabilities(
+  settings: AiChatSettings,
+  http: EllieHttp,
+  signal?: AbortSignal,
+): Promise<string[] | null> {
+  if (settings.provider !== 'ollama' || !settings.model.trim()) return null;
+  const timed = withTimeout(signal, ELLIE_LIST_TIMEOUT_MS);
+  try {
+    const res = await http.request({
+      url: `${normalizeEllieBaseUrl(settings.baseUrl)}/api/show`,
+      method: 'POST',
+      headers: headersOf(settings),
+      body: JSON.stringify({ model: settings.model }),
+      signal: timed.signal,
+    });
+    if (!res.ok) return null;
+    const data = JSON.parse(res.text) as { capabilities?: unknown };
+    return Array.isArray(data.capabilities) ? data.capabilities.filter((c): c is string => typeof c === 'string') : null;
+  } catch {
+    return null;
+  } finally {
+    timed.cancel();
+  }
+}
+
+// Phrase lisible pour les réglages : ce que le modèle sait faire.
+export function describeEllieCapabilities(capabilities: readonly string[] | null): string {
+  if (!capabilities) return 'Capacités du modèle non annoncées par le serveur : les outils sont essayés, avec un repli en texte si besoin.';
+  const tools = capabilities.includes('tools');
+  const thinking = capabilities.includes('thinking');
+  return `Outils : ${tools ? 'oui' : 'non (repli en texte)'} · Raisonnement : ${thinking ? 'oui' : 'non'}.`;
+}
+
 function httpErrorMessage(res: EllieHttpResult, settings: AiChatSettings): string {
   let msg = res.text.slice(0, 240);
   try {
@@ -293,10 +332,12 @@ export function parseOllamaLine(line: string): EllieChatDelta | { error: string 
   if (json.error) return { error: typeof json.error === 'string' ? json.error : JSON.stringify(json.error) };
   const message = (json.message && typeof json.message === 'object' ? json.message : {}) as {
     content?: unknown;
+    thinking?: unknown;
     tool_calls?: unknown;
   };
   return {
     content: typeof message.content === 'string' ? message.content : '',
+    thinking: typeof message.thinking === 'string' ? message.thinking : '',
     toolCalls: parseToolCalls(message.tool_calls),
   };
 }
@@ -319,10 +360,14 @@ export function parseOpenAiSseLine(line: string): EllieChatDelta | { error: stri
   const choice = Array.isArray(json.choices) ? (json.choices[0] as Record<string, unknown> | undefined) : undefined;
   const delta = (choice?.delta && typeof choice.delta === 'object' ? choice.delta : {}) as {
     content?: unknown;
+    reasoning_content?: unknown;
+    reasoning?: unknown;
     tool_calls?: unknown;
   };
+  const reasoning = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : typeof delta.reasoning === 'string' ? delta.reasoning : '';
   return {
     content: typeof delta.content === 'string' ? delta.content : '',
+    thinking: reasoning,
     toolCalls: parseToolCalls(delta.tool_calls, true),
   };
 }
@@ -356,9 +401,16 @@ function parseToolCalls(raw: unknown, incremental = false): EllieToolCall[] {
   return out;
 }
 
-function mergeToolCalls(into: EllieToolCall[], add: EllieToolCall[]): EllieToolCall[] {
+// OpenAI / LM Studio : un appel arrive en morceaux (même id) à recoller.
+// Ollama : chaque `tool_calls` est un appel COMPLET, sans id — deux appels
+// successifs (ex. deux `search`) ne doivent surtout pas être fusionnés.
+function mergeToolCalls(into: EllieToolCall[], add: EllieToolCall[], incremental: boolean): EllieToolCall[] {
   const next = [...into];
   for (const call of add) {
+    if (!incremental) {
+      next.push({ ...call, id: `call_${next.length}`, arguments: { ...call.arguments } });
+      continue;
+    }
     const existing = next.find((c) => c.id === call.id);
     if (!existing) {
       next.push({ ...call, arguments: { ...call.arguments } });
@@ -377,6 +429,42 @@ function mergeToolCalls(into: EllieToolCall[], add: EllieToolCall[]): EllieToolC
     }
   }
   return next;
+}
+
+// Sépare le texte visible du raisonnement porté par des balises <think>…</think>
+// (Qwen3 / DeepSeek sur LM Studio, ou Ollama sans le champ `thinking`).
+// Une balise ouvrante pas encore refermée compte déjà comme raisonnement.
+export function splitThinkTags(raw: string): { content: string; thinking: string } {
+  if (!raw.includes('<think>')) return { content: raw, thinking: '' };
+  const parts: string[] = [];
+  let content = '';
+  let rest = raw;
+  while (rest.length > 0) {
+    const open = rest.indexOf('<think>');
+    if (open === -1) {
+      content += rest;
+      break;
+    }
+    content += rest.slice(0, open);
+    const afterOpen = rest.slice(open + '<think>'.length);
+    const close = afterOpen.indexOf('</think>');
+    if (close === -1) {
+      parts.push(afterOpen.trim());
+      break;
+    }
+    parts.push(afterOpen.slice(0, close).trim());
+    rest = afterOpen.slice(close + '</think>'.length);
+  }
+  return { content: content.replace(/^\s+/, ''), thinking: parts.filter(Boolean).join('\n') };
+}
+
+// Messages d'erreur des serveurs quand le modèle n'a pas la capacité demandée.
+export function isToolsUnsupportedError(message: string): boolean {
+  return /does not support tools|tools? (is|are) not supported|tool use is not supported|does not support function/i.test(message);
+}
+
+export function isThinkingUnsupportedError(message: string): boolean {
+  return /does not support thinking|thinking (is )?not supported|think.*not supported/i.test(message);
 }
 
 function toolsPayload(tools: EllieToolDef[] | undefined): unknown[] | undefined {
@@ -424,6 +512,7 @@ export function ellieChatRequestBody(
   settings: AiChatSettings,
   messages: EllieChatMessage[],
   tools?: EllieToolDef[],
+  think = false,
 ): Record<string, unknown> {
   const openai = settings.provider === 'openai';
   const body: Record<string, unknown> = openai
@@ -437,7 +526,7 @@ export function ellieChatRequestBody(
         model: settings.model,
         messages: toProviderMessages(messages, 'ollama'),
         stream: true,
-        think: false,
+        think,
         keep_alive: '30m',
         tools: toolsPayload(tools),
       };
@@ -461,25 +550,39 @@ export async function streamEllieChat(
     tools?: EllieToolDef[];
     signal?: AbortSignal;
     onDelta?: (fullText: string) => void;
+    // Raisonnement streamé (cumul). `think` : demande le raisonnement à Ollama.
+    onThinking?: (fullThinking: string) => void;
+    think?: boolean;
   },
 ): Promise<EllieChatDelta> {
   if (!settings.model.trim()) throw new Error('Choisis un modèle dans Paramètres → 🤖 IA / Passerelle.');
   const base = normalizeEllieBaseUrl(settings.baseUrl);
   const openai = settings.provider === 'openai';
   const url = openai ? `${base}/v1/chat/completions` : `${base}/api/chat`;
-  const body = ellieChatRequestBody(settings, messages, options.tools);
+  const body = ellieChatRequestBody(settings, messages, options.tools, options.think === true);
   const timed = withTimeout(options.signal, ELLIE_CHAT_TIMEOUT_MS);
-  let full = '';
+  let raw = '';
+  let shown = '';
+  let nativeThinking = '';
+  let shownThinking = '';
   let toolCalls: EllieToolCall[] = [];
   const onLine = (line: string) => {
     const parsed = openai ? parseOpenAiSseLine(line) : parseOllamaLine(line);
     if (!parsed || parsed === 'done') return;
     if ('error' in parsed) throw new Error(parsed.error);
-    if (parsed.content) {
-      full += parsed.content;
-      options.onDelta?.(full);
+    if (parsed.content) raw += parsed.content;
+    if (parsed.thinking) nativeThinking += parsed.thinking;
+    const split = splitThinkTags(raw);
+    const thinking = `${nativeThinking}${nativeThinking && split.thinking ? '\n' : ''}${split.thinking}`;
+    if (split.content !== shown) {
+      shown = split.content;
+      options.onDelta?.(shown);
     }
-    if (parsed.toolCalls.length) toolCalls = mergeToolCalls(toolCalls, parsed.toolCalls);
+    if (thinking !== shownThinking) {
+      shownThinking = thinking;
+      options.onThinking?.(thinking);
+    }
+    if (parsed.toolCalls.length) toolCalls = mergeToolCalls(toolCalls, parsed.toolCalls, openai);
   };
   try {
     const input = {
@@ -497,7 +600,7 @@ export async function streamEllieChat(
           return r;
         })();
     if (!res.ok) throw new Error(httpErrorMessage(res, settings));
-    return { content: full, toolCalls: toolCalls.filter((c) => c.name) };
+    return { content: shown, thinking: shownThinking, toolCalls: toolCalls.filter((c) => c.name) };
   } catch (error) {
     throw new Error(formatEllieError(error, settings));
   } finally {

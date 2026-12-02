@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import Slider from '@react-native-community/slider';
 
-import { listEllieModels, resolveEllieHttp, testEllieConnection } from '../../lib/ai/ellieClient';
+import { describeEllieCapabilities, getEllieModelCapabilities, listEllieModels, resolveEllieHttp, testEllieConnection } from '../../lib/ai/ellieClient';
+import { normalizeSearxngUrl } from '../../lib/ai/ellieWebSearch';
 import {
   DEFAULT_AI_CHAT,
   ELLIE_REPEAT_PENALTY_MAX,
@@ -47,9 +48,11 @@ export function EllieChatSection() {
     setBusy(true);
     setStatus(null);
     try {
-      const found = await testEllieConnection(chat, resolveEllieHttp());
+      const http = resolveEllieHttp();
+      const found = await testEllieConnection(chat, http);
       setModels(found);
-      setStatus(`Connexion réussie. ${found.length} modèle(s) : ${found.slice(0, 8).join(', ')}${found.length > 8 ? '…' : ''}.`);
+      const capabilities = describeEllieCapabilities(await getEllieModelCapabilities(chat, http));
+      setStatus(`Connexion réussie. ${found.length} modèle(s) : ${found.slice(0, 8).join(', ')}${found.length > 8 ? '…' : ''}. ${capabilities}`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : String(error));
     } finally {
@@ -79,6 +82,29 @@ export function EllieChatSection() {
       <Text style={{ color: chat.provider === id ? theme.accent : theme.text }}>{label}</Text>
     </Pressable>
   );
+
+  const webBtn = (id: 'off' | 'duckduckgo' | 'searxng', label: string) => (
+    <Pressable
+      onPress={() => save({ webSearch: id === 'off' ? undefined : id })}
+      style={[s.modeButton, { borderColor: (chat.webSearch ?? 'off') === id ? theme.accent : theme.border }]}
+      accessibilityRole="button"
+      accessibilityState={{ selected: (chat.webSearch ?? 'off') === id }}
+    >
+      <Text style={{ color: (chat.webSearch ?? 'off') === id ? theme.accent : theme.text }}>{label}</Text>
+    </Pressable>
+  );
+
+  let searxngProblem: string | null = null;
+  if (chat.webSearch === 'searxng') {
+    if (!chat.searxngUrl) searxngProblem = 'Indique l’adresse de ton serveur pour activer la recherche.';
+    else {
+      try {
+        normalizeSearxngUrl(chat.searxngUrl);
+      } catch (error) {
+        searxngProblem = error instanceof Error ? error.message : String(error);
+      }
+    }
+  }
 
   const input = (value: string, onChange: (v: string) => void, extra?: { multiline?: boolean; placeholder?: string }) => (
     <TextInput
@@ -183,6 +209,38 @@ export function EllieChatSection() {
         onChange={(repeatPenalty) => save({ repeatPenalty })}
         theme={theme}
       />
+
+      <SettingsToggle
+        label="Raisonnement (réfléchir avant de répondre)"
+        value={chat.reasoning === true}
+        onChange={(reasoning) => save({ reasoning })}
+        theme={theme}
+      />
+      <Text style={[s.hint, { color: theme.textMuted }]}>
+        Pour les modèles qui savent « penser » (Qwen3, GLM…). Ellie affiche sa réflexion dans un bloc repliable. Plus lent. Un modèle qui ne le
+        gère pas est détecté et la réponse se fait sans réflexion (Ollama uniquement).
+      </Text>
+
+      <Text style={[s.label, { color: theme.textMuted }]}>🌐 Recherche web d’Ellie</Text>
+      <View style={s.row}>
+        {webBtn('off', 'Désactivée')}
+        {webBtn('duckduckgo', 'DuckDuckGo')}
+        {webBtn('searxng', 'SearXNG (le mien)')}
+      </View>
+      <Text style={[s.hint, { color: chat.webSearch === 'duckduckgo' ? theme.danger : theme.textMuted }]}>
+        {chat.webSearch === 'duckduckgo'
+          ? 'Activée : les mots que ' + chat.name + ' cherche sur le web sont envoyés à DuckDuckGo (adresse IP comprise). Jamais le contenu de tes notes… sauf si elle le recopie dans sa requête : évite d’activer ceci pour des notes confidentielles.'
+          : chat.webSearch === 'searxng'
+            ? 'Activée : les recherches partent vers ton serveur SearXNG (et de là vers les moteurs qu’il interroge). Il doit accepter le format JSON (search.formats : json).'
+            : 'Désactivée par défaut : rien n’est envoyé sur Internet. Aucune clé d’API n’est utilisée ni stockée.'}
+      </Text>
+      {chat.webSearch === 'searxng' ? (
+        <>
+          <Text style={[s.label, { color: theme.textMuted }]}>Adresse de ton SearXNG</Text>
+          {input(chat.searxngUrl ?? '', (searxngUrl) => save({ searxngUrl: searxngUrl || undefined }), { placeholder: 'http://192.168.1.26:8080' })}
+          {searxngProblem ? <Text style={[s.hint, { color: theme.danger }]}>{searxngProblem}</Text> : null}
+        </>
+      ) : null}
 
       <View style={s.row}>
         <Pressable

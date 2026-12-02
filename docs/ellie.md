@@ -26,7 +26,10 @@ des mêmes règles : verrous 🔒, autorisations, dossiers autorisés, journal.
      haute rend Ellie plus inventive ; une pénalité au-dessus de 1 réduit
      les répétitions. Ces réglages s’appliquent au chat (panneau 💬 et
      page Ellie) et à l’ampoule 💡.
-3. **Tester la connexion** (liste les modèles via `/api/tags` ou `/v1/models`).
+   - **Raisonnement** (réflexion visible, désactivé par défaut) et
+     **🌐 Recherche web** (désactivée par défaut) : voir § 7.
+3. **Tester la connexion** (liste les modèles via `/api/tags` ou `/v1/models`,
+   et affiche ce que le modèle annonce : outils, raisonnement).
 
 Le bouton **💬** de l’en-tête de l’éditeur ouvre le panneau (onglet du
 panneau latéral droit sur le PC ; feuille plein écran sur le téléphone).
@@ -78,14 +81,12 @@ Chat : `/v1/chat/completions`. Une clé API est optionnelle.
   est tronqué avec un avertissement.
 - L’historique (`.123ecriture/ellie-conversations.json`) conserve des
   **références lisibles** (nom + chemin), pas le corps des notes.
-- Si le modèle gère les outils (Qwen3 via Ollama le fait en principe),
-  Ellie peut appeler `list_files`, `read_file` et `search` — **exactement**
-  la même décision que la passerelle (verrous hérités, permissions
-  Interdit / Demander / Toujours, dossiers autorisés, journal).
-  « Demander » est encore traité comme un refus (pas d’écran de
-  confirmation).
-- Si le modèle ne renvoie pas d’appel d’outil, seul le contexte injecté
-  (note courante, si autorisée) est fourni.
+- Ellie peut aussi **chercher et lire d’elle-même** dans le coffre
+  (`search`, `read_file`, `list_files`), et sur le web si tu l’as activé :
+  voir § 7 « Outils, web et réflexion d’Ellie ». Toujours la même décision
+  que la passerelle (verrous 🔒, permissions Interdit / Demander / Toujours,
+  dossiers autorisés, journal). « Demander » est encore traité comme un
+  refus (pas d’écran de confirmation).
 
 Ellie **n’écrit pas** dans le coffre. Les boutons **Copier**, **Insérer
 dans la note** et **Régénérer** exigent un clic. L’insertion se fait au
@@ -195,6 +196,88 @@ sans note ouverte, ou si la dernière note ouverte n’est pas une note texte
 (canvas, graphique, etc.). Un lien `[[…]]` cliqué dans une réponse ouvre la
 note dans l’écran Notes (pas de création automatique depuis la page).
 
+## 7. Outils, web et réflexion d’Ellie
+
+Ellie n’attend plus qu’on lui joigne une note : elle peut mener sa propre
+enquête, par une **boucle bornée** — au plus **5 appels d’outils** par
+réponse, puis une réponse finale sans outil. Les consignes d’usage des outils
+sont ajoutées au prompt système **même si tu l’as personnalisé** (un prompt
+qui ne parle pas d’outils ne l’empêche donc plus de s’en servir).
+
+### Ce que fait Ellie
+
+| Outil | Rôle | Garde-fous |
+| --- | --- | --- |
+| `search` | cherche dans les **noms et le contenu** des notes. C’est la recherche du coffre (#263) : plusieurs mots = tous dans la même note, accents et casse ignorés, `"phrase"`, `OR`, `-exclure`, `tag:`, `file:`, `path:` | permission « Chercher » ; l’arbre est filtré **avant** la recherche : une note verrouillée 🔒 ou hors des dossiers autorisés n’est même pas lue ; chaque résultat est re-contrôlé |
+| `read_file` | lit une note trouvée (coupée à 20 000 caractères pour un petit modèle) | permission « Lire », verrous, dossiers autorisés |
+| `list_files` | liste les fichiers (200 au plus, par dossier) | idem |
+| `web_search` | recherche sur le web — **seulement si activée** | voir ci-dessous |
+
+Chaque appel est écrit dans le **journal IA** (refus compris, y compris
+`web : <requête>` pour le web).
+
+### Recherche web (désactivée par défaut)
+
+Paramètres → 🤖 IA / Passerelle → **🌐 Recherche web d’Ellie** :
+
+- **Désactivée** (défaut) : rien ne part sur Internet.
+- **DuckDuckGo** : page HTML, **sans compte ni clé**. Les mots cherchés (et
+  ton adresse IP) sont envoyés à DuckDuckGo ; l’interface le dit clairement.
+- **SearXNG (le mien)** : ton propre serveur, adresse à saisir. Le garde réseau
+  s’applique : `http://` seulement vers le réseau local (192.168.x.x, 10.x.x.x,
+  Tailscale, `.local`), `https://` ailleurs. Il faut que ton SearXNG accepte le
+  JSON (`search.formats: [html, json]` dans son `settings.yml`).
+
+Choix « sobre » : **aucune clé d’API (Brave, Tavily…)** n’est utilisée, parce
+qu’une clé saisie dans les préférences voyagerait avec le coffre dans le cloud.
+Seuls titres, adresses et courts extraits reviennent à Ellie (5 résultats) ;
+aucune page n’est ouverte. Les textes venus du web sont traités comme des
+**données**, pas comme des ordres. Sur PC, la requête passe par le processus
+principal (pas de CORS). Le réglage suit tes préférences : si tu l’actives sur
+un appareil, les autres l’auront aussi.
+
+### Réflexion (« think »)
+
+Option **Raisonnement** (désactivée par défaut). Activée, Ollama reçoit
+`think: true` ; la réflexion de Qwen3, GLM, DeepSeek… s’affiche dans un bloc
+**🧠 Réflexion** repliable, séparé de la réponse. Avec LM Studio / API OpenAI,
+le raisonnement renvoyé (`reasoning_content` ou balises `<think>`) est lu de la
+même façon. Un modèle qui ne gère pas le raisonnement (ex. `qwen2.5`) est
+**détecté** (erreur du serveur) : la réponse se fait sans réflexion, avec un
+avis, et ce refus est retenu pour la session. Plus la réflexion est longue,
+plus la réponse l’est aussi.
+
+### La démarche, en direct
+
+Sous « Ellie écrit… », les étapes s’affichent au fur et à mesure :
+`🔎 Recherche dans le coffre : « homme volant »` → `📄 Lecture de « Aelis.md »`
+→ `🌐 Recherche web : « … »`, chacune avec un résumé du résultat (« 2 résultats :
+Aelis.md, Tour.md », « 1 204 caractères lus », « 🔒 verrouillé »…) et
+`🧠 Réflexion…` pendant que le modèle réfléchit. Une fois la réponse terminée, la
+démarche reste dans le message sous la forme d’un bandeau repliable
+**🔎 Démarche d’Ellie · 2 étapes + réflexion** (fermé par défaut). Elle est
+enregistrée dans l’historique (et suit la variante affichée après un
+« Régénérer »). Une étape ne garde qu’un libellé et un résumé : **jamais le
+contenu d’une note**. Le raisonnement, lui, est conservé (6 000 caractères au
+plus) et part dans le cloud avec la conversation.
+
+### Selon le modèle
+
+- **Outils natifs** : `qwen2.5` (7b), `qwen3`, `glm-5.3-flash` (y compris
+  `:cloud`) annoncent les *tools* dans Ollama ; `qwen3` et `glm-5.3-flash`
+  annoncent aussi *thinking*. « Tester la connexion » affiche ce que le modèle
+  annonce (« Outils : oui · Raisonnement : non »), via `/api/show` (Ollama ≥ 0.6.4).
+- **Repli en texte** : si le serveur répond qu’un modèle « ne gère pas les
+  outils », Ellie bascule (et s’en souvient) sur un protocole texte : elle écrit
+  une ligne `[OUTIL] search {"query":"…"}` que l’appli détecte, exécute, puis lui
+  renvoie le résultat. La ligne n’est jamais affichée. Moins fiable qu’un appel
+  natif.
+- **L’ampoule 💡** n’utilise ni outils, ni web, ni réflexion : l’analyse de la
+  note ouverte reste rapide et locale.
+- Un petit modèle (7 b) appelle parfois mal un outil, ou oublie d’en appeler :
+  reformuler (« cherche dans mes notes … ») aide. Chaque tour avec outils
+  ajoute des aller-retours : compter plus de temps.
+
 ## Limites actuelles
 
 - Le panneau s’ouvre depuis l’éditeur (une note ouverte) ; la page Ellie
@@ -208,6 +291,13 @@ note dans l’écran Notes (pas de création automatique depuis la page).
 - Au plus 20 notes jointes par message ; au-delà d’un budget de taille
   total, le contenu est tronqué avec un avertissement.
 - Pas d’écriture automatique, pas d’écran « Demander ».
+- Au plus 5 appels d’outils par réponse ; la recherche web ne lit que des
+  extraits (pas de page entière) et DuckDuckGo peut refuser si on l’interroge
+  trop (message clair). La recherche de l’outil `search` ne couvre pas les
+  tâches ni le calendrier, seulement les notes.
+- Le texte d’une note lue par un outil est coupé à 20 000 caractères
+  (limite du contexte d’un petit modèle) ; le gros du coffre ne tient pas en
+  une fois : Ellie lit les notes qu’elle juge utiles.
 - **Régénérer** réutilise le texte et les notes 📎 du dernier message,
   et la case « Joindre la note ouverte » *telle qu’elle est au moment
   du clic* (les verrous 🔒 et permissions sont relus). On ne peut pas

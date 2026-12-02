@@ -9,6 +9,7 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
+import type { EllieStoredProcess } from './ellieProcess';
 import type { EllieStoredMessage } from './ellieStore';
 
 export type EllieRegenerableTurn = {
@@ -42,6 +43,8 @@ export function applyRegeneratedReply(
   newContent: string,
   at: string,
   assistantId?: string,
+  // Démarche (étapes, raisonnement) de la nouvelle variante.
+  process?: EllieStoredProcess,
 ): EllieStoredMessage[] {
   const assistantIndex = assistantId
     ? messages.findIndex((item) => item.id === assistantId && item.role === 'assistant')
@@ -51,12 +54,16 @@ export function applyRegeneratedReply(
   const body = newContent.trim() ? newContent : '(réponse vide)';
   const existing = assistant.variants && assistant.variants.length > 0 ? assistant.variants : [assistant.content];
   const variants = [...existing, body];
+  const before = assistant.processVariants && assistant.processVariants.length === existing.length ? assistant.processVariants : existing.map((_, i) => (i === (assistant.variantIndex ?? existing.length - 1) ? (assistant.process ?? null) : null));
+  const processVariants = [...before, process ?? null];
   const next: EllieStoredMessage = {
     ...assistant,
     content: body,
     at,
     variants,
     variantIndex: variants.length - 1,
+    process,
+    processVariants: processVariants.some(Boolean) ? processVariants : undefined,
   };
   return [...messages.slice(0, assistantIndex), next, ...messages.slice(assistantIndex + 1)];
 }
@@ -64,7 +71,7 @@ export function applyRegeneratedReply(
 export function selectEllieVariant(message: EllieStoredMessage, index: number): EllieStoredMessage {
   const variants = message.variants;
   if (!variants || index < 0 || index >= variants.length) return message;
-  return { ...message, variantIndex: index, content: variants[index] };
+  return { ...message, variantIndex: index, content: variants[index], process: message.processVariants?.[index] ?? undefined };
 }
 
 export function variantCount(message: EllieStoredMessage): number {
