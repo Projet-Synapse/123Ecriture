@@ -69,4 +69,30 @@ describe('ellieStore', () => {
     );
     expect(empty.messages[0].attachments).toBeUndefined();
   });
+
+  it('conserve les variantes d’une réponse régénérée et ignore les entrées invalides', () => {
+    const [c] = parseEllieConversations(
+      JSON.stringify([
+        {
+          id: 'a',
+          title: 'T',
+          createdAt: '1',
+          updatedAt: '2',
+          messages: [
+            { id: 'u', role: 'user', content: 'go', at: '1', variants: ['ne devrait pas rester'] },
+            { id: 'r', role: 'assistant', content: 'obsolète', at: '2', variants: ['A', 'B', 'C'], variantIndex: 1 },
+            { id: 's', role: 'assistant', content: 'seul', at: '3', variants: ['une seule'], variantIndex: 0 },
+            { id: 't', role: 'assistant', content: 'hors bornes', at: '4', variants: ['X', 'Y'], variantIndex: 9 },
+          ],
+        },
+      ]),
+    );
+    expect(c.messages[0].variants).toBeUndefined();
+    expect(c.messages[1]).toMatchObject({ content: 'B', variants: ['A', 'B', 'C'], variantIndex: 1 });
+    expect(c.messages[2]).toMatchObject({ content: 'seul' });
+    expect(c.messages[2].variants).toBeUndefined();
+    expect(c.messages[3]).toMatchObject({ content: 'Y', variants: ['X', 'Y'], variantIndex: 1 });
+    expect(serializeEllieConversations([c])).toContain('"B"');
+    expect(serializeEllieConversations([c])).toContain('variantIndex');
+  });
 });
