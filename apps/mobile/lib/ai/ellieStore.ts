@@ -24,6 +24,10 @@ export type EllieStoredMessage = {
   at: string;
   // Références lisibles des notes jointes (pas le contenu).
   attachments?: EllieStoredAttachment[];
+  // Réponses précédentes après un « Régénérer ». `content` est toujours
+  // la variante visible (variants[variantIndex]).
+  variants?: string[];
+  variantIndex?: number;
 };
 
 export type EllieConversation = {
@@ -47,6 +51,17 @@ function parseStoredAttachments(raw: unknown): EllieStoredAttachment[] | undefin
   return refs.length > 0 ? refs : undefined;
 }
 
+function parseStoredVariants(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const variants = raw.filter((item): item is string => typeof item === 'string');
+  return variants.length >= 2 ? variants : undefined;
+}
+
+function parseVariantIndex(raw: unknown, count: number): number {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw < count) return raw;
+  return count - 1;
+}
+
 export function parseEllieConversations(text: string | null | undefined): EllieConversation[] {
   if (!text) return [];
   try {
@@ -65,13 +80,20 @@ export function parseEllieConversations(text: string | null | undefined): EllieC
                 (m): m is EllieStoredMessage =>
                   !!m && typeof m === 'object' && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string',
               )
-              .map((m) => ({
-                id: typeof m.id === 'string' ? m.id : '',
-                role: m.role,
-                content: m.content,
-                at: typeof m.at === 'string' ? m.at : '',
-                attachments: parseStoredAttachments(m.attachments),
-              }))
+              .map((m) => {
+                const attachments = parseStoredAttachments(m.attachments);
+                const variants = m.role === 'assistant' ? parseStoredVariants(m.variants) : undefined;
+                const variantIndex = variants ? parseVariantIndex(m.variantIndex, variants.length) : undefined;
+                return {
+                  id: typeof m.id === 'string' ? m.id : '',
+                  role: m.role,
+                  content: variants ? variants[variantIndex ?? variants.length - 1] : m.content,
+                  at: typeof m.at === 'string' ? m.at : '',
+                  attachments,
+                  variants,
+                  variantIndex,
+                };
+              })
           : [],
       }));
   } catch {
