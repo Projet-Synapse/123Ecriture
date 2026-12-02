@@ -87,6 +87,12 @@ Source ou Intermédiaire.
 Les conversations sont enregistrées localement dans
 `.123ecriture/ellie-conversations.json` (comme le journal, non synchronisé).
 
+Le texte non envoyé (et les notes 📎 sélectionnées) est conservé **par
+conversation** dans `.123ecriture/ellie-drafts.json` (même dossier, non
+synchronisé). Quitter le panneau ou la page, changer de section ou de
+conversation, ou redémarrer l’app : le champ en bas retrouve ce qui
+s’y trouvait. Le brouillon est effacé une fois le message envoyé.
+
 ## 5. Ampoule 💡 — suggestions sur la note ouverte
 
 À côté du statut **Enregistré** de l’éditeur, le bouton **💡** demande à
@@ -130,8 +136,9 @@ C’est le **même chat** que le panneau 💬, avec la même logique :
 - l’historique est enregistré dans `.123ecriture/ellie-conversations.json`
   (comme le panneau : les deux partagent les mêmes conversations). Quitter
   la page puis y revenir retrouve la conversation en cours (y compris une
-  « Nouvelle » encore vide) ; quitter la page interrompt une réponse en
-  cours.
+  « Nouvelle » encore vide) et le texte non envoyé encore dans le champ
+  (brouillons partagés avec le panneau 💬, y compris après un
+  redémarrage) ; quitter la page interrompt une réponse en cours.
 
 Différence avec le panneau : la page n’a pas d’éditeur, donc pas de
 curseur. **Insérer dans la note** ajoute la réponse **à la fin** de la
