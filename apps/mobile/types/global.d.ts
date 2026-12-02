@@ -624,6 +624,8 @@ declare global {
       systemPrompt: string;
       includeCurrentNote: boolean;
       apiKey?: string;
+      temperature?: number;
+      repeatPenalty?: number;
     };
     fileSortMode: FileSortMode;
     // Ouverture des dossiers de l'explorateur au chargement du coffre —

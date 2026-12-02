@@ -33,7 +33,8 @@ import { normalizeAiChat } from '../../lib/ai/ellieSettings';
 import {
   canRequestEllieAnalysis,
   ELLIE_ANALYZE_PROMPT,
-  parseEllieSuggestions,
+  ellieAnalysisToasts,
+  parseEllieAnalysis,
   queueEllieSuggestion,
 } from '../../lib/ai/ellieSuggestions';
 import { setEllieOpenNote } from '../../lib/ai/ellieCurrentNote';
@@ -2610,32 +2611,20 @@ export function NotesScreen({
         signal: ctrl.signal,
       });
       if (ctrl.signal.aborted) return;
-      const suggestions = parseEllieSuggestions(result.content);
-      if (suggestions.length === 0) {
+      const toasts = ellieAnalysisToasts(parseEllieAnalysis(result.content));
+      if (toasts.length === 0) {
         notify({ type: 'info', message: `${chat.name} n’a pas proposé d’amélioration.` });
         return;
       }
-      const overflow = suggestions.length > 4;
-      const shown = overflow ? suggestions.slice(0, 3) : suggestions;
-      shown.forEach((suggestion, i) => {
-        const preview = suggestion.length > 180 ? `${suggestion.slice(0, 177)}…` : suggestion;
+      toasts.forEach((toast, i) => {
         notify({
           type: 'info',
           key: `ellie-suggestion:${Date.now()}:${i}`,
-          message: preview,
+          message: toast.message,
           duration: 0,
-          action: { kind: 'ellie-suggestion', body: suggestion },
+          action: { kind: 'ellie-suggestion', body: toast.body },
         });
       });
-      if (overflow) {
-        notify({
-          type: 'info',
-          key: `ellie-suggestion:${Date.now()}:more`,
-          message: `… et ${suggestions.length - 3} autres suggestions — ouvrir dans Ellie`,
-          duration: 0,
-          action: { kind: 'ellie-suggestion', body: suggestions.map((s) => `- ${s}`).join('\n') },
-        });
-      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (!/interrompue|Aborted/i.test(message)) notify({ type: 'error', message });

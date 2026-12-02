@@ -2,15 +2,21 @@
 //////////////////////////////////////////////////////////////////////////////
 //
 // Demande d'analyse de la note ouverte (bouton 💡) : prompt, découpage
-// de la réponse en suggestions, et règle d'accès (IA activée, fichier
-// non verrouillé). Module PUR, testé (ellieSuggestions.test.ts).
+// de la réponse (ouverture + idées), toasts, et règle d'accès (IA
+// activée, fichier non verrouillé). Module PUR, testé
+// (ellieSuggestions.test.ts).
 //
 //////////////////////////////////////////////////////////////////////////////
 
+import { MAX_TOASTS } from '../notify/notifyCore';
 import { decideAiAction, type AiGatewaySettings } from './aiPolicy';
 
 export const ELLIE_ANALYZE_PROMPT =
-  'Analyse la note jointe et propose des améliorations concrètes (structure, clarté, style, trous, enchaînements). Réponds UNIQUEMENT par une liste à puces Markdown, une suggestion par puce, courte et actionnable. Pas d’introduction ni de conclusion.';
+  'Lis la note jointe. Réponds en français, clairement et sans pathos, dans le ton déjà donné par tes instructions. N’écris pas dans le fichier : tu proposes seulement.\n\n' +
+  'Commence par une courte ouverture — un bonjour, ou ce que tu as remarqué dans le texte — en quelques phrases, sans puce.\n\n' +
+  'Ensuite, donne tes idées en liste à puces Markdown, une idée par puce. Chaque puce est concrète et justifiée (structure, clarté, style, trous, enchaînements) : dis pourquoi ça aiderait, pas seulement quoi faire.';
+
+export const ELLIE_SUGGESTION_PREVIEW_CHARS = 180;
 
 const ITEM_START = /^\s*(?:[-*•+]|\d+[.)])\s+/;
 
@@ -33,6 +39,61 @@ export function parseEllieSuggestions(text: string): string[] {
     .split(/\n\s*\n/)
     .map((p) => p.trim())
     .filter(Boolean);
+}
+
+export type EllieAnalysis = {
+  commentary: string | null;
+  suggestions: string[];
+};
+
+export type EllieAnalysisToast = {
+  message: string;
+  body: string;
+};
+
+function previewText(text: string): string {
+  return text.length > ELLIE_SUGGESTION_PREVIEW_CHARS ? `${text.slice(0, ELLIE_SUGGESTION_PREVIEW_CHARS - 3)}…` : text;
+}
+
+// Sépare l'ouverture (texte avant la première puce) des idées en liste.
+// Sans puce : le premier paragraphe est l'ouverture, les suivants des idées.
+export function parseEllieAnalysis(text: string): EllieAnalysis {
+  const trimmed = text.trim();
+  if (!trimmed) return { commentary: null, suggestions: [] };
+  const lines = trimmed.split(/\n/);
+  const firstItem = lines.findIndex((line) => ITEM_START.test(line));
+  if (firstItem === -1) {
+    const paragraphs = trimmed.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+    if (paragraphs.length <= 1) return { commentary: paragraphs[0] ?? null, suggestions: [] };
+    return { commentary: paragraphs[0], suggestions: paragraphs.slice(1) };
+  }
+  const commentary = lines.slice(0, firstItem).join('\n').trim() || null;
+  return { commentary, suggestions: parseEllieSuggestions(lines.slice(firstItem).join('\n')) };
+}
+
+// Au plus MAX_TOASTS bulles (plafond de la file). S'il y a une ouverture,
+// elle prend la première place ; les idées suivent, avec « … et N autres ».
+export function ellieAnalysisToasts(analysis: EllieAnalysis, maxToasts = MAX_TOASTS): EllieAnalysisToast[] {
+  const toasts: EllieAnalysisToast[] = [];
+  if (analysis.commentary) {
+    const full = [analysis.commentary, ...analysis.suggestions.map((s) => `- ${s}`)].join('\n\n');
+    toasts.push({ message: previewText(analysis.commentary), body: full });
+  }
+  const suggestions = analysis.suggestions;
+  if (suggestions.length === 0) return toasts;
+  const slots = Math.max(1, maxToasts - toasts.length);
+  const overflow = suggestions.length > slots;
+  const shown = overflow ? suggestions.slice(0, Math.max(0, slots - 1)) : suggestions;
+  for (const suggestion of shown) {
+    toasts.push({ message: previewText(suggestion), body: suggestion });
+  }
+  if (overflow) {
+    toasts.push({
+      message: `… et ${suggestions.length - shown.length} autres suggestions — ouvrir dans Ellie`,
+      body: suggestions.map((s) => `- ${s}`).join('\n'),
+    });
+  }
+  return toasts;
 }
 
 export function canRequestEllieAnalysis(
