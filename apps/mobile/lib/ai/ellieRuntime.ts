@@ -1,0 +1,244 @@
+// ✒️ 123ECRITURE — lib/ai/ellieRuntime.ts — génération Ellie hors de l'écran
+//////////////////////////////////////////////////////////////////////////////
+//
+// La page Ellie et le panneau 💬 sont démontés dès qu'on change de section.
+// La génération ne doit PAS être annulée pour autant : seul le bouton Stop
+// interrompt. Ce module garde la requête en cours (AbortController, brouillon
+// streamé, conversation) en RAM, enregistre l'historique dans
+// `.123ecriture/ellie-conversations.json`, et notifie l'écran à son retour
+// (« Ellie écrit… » ou la réponse déjà terminée).
+//
+// Si l'appli est fermée pendant une génération, le message de l'utilisatrice
+// a déjà été enregistré : au prochain lancement, une réponse
+// « interrompue » est ajoutée plutôt que de laisser un silence.
+//
+//////////////////////////////////////////////////////////////////////////////
+
+import type { AiGatewaySettings } from './aiPolicy';
+import { runEllieTurn, type EllieNoteContext, type EllieTurnResult } from './ellieChat';
+import { formatEllieError, type EllieChatMessage, type EllieHttp } from './ellieClient';
+import type { AiChatSettings } from './ellieSettings';
+import { getEllieSessionConversation, setEllieSessionConversation } from './ellieSession';
+import {
+  ELLIE_CONVERSATIONS_PATH,
+  newEllieMessageId,
+  parseEllieConversations,
+  serializeEllieConversations,
+  upsertConversation,
+  withInterruptedReply,
+  type EllieConversation,
+  type EllieStoredMessage,
+} from './ellieStore';
+import type { EllieAttachmentRef } from './ellieAttachments';
+import type { McpDeps } from './mcpCore';
+
+export type EllieConversationPersistence = {
+  read: () => Promise<string | null | undefined>;
+  write: (text: string) => Promise<void>;
+};
+
+export type EllieRuntimeSnapshot = {
+  busy: boolean;
+  conversationId: string | null;
+  draft: string;
+  error: string | null;
+  conversation: EllieConversation | null;
+};
+
+export type StartEllieTurnOptions = {
+  conversation: EllieConversation;
+  settings: AiChatSettings;
+  gateway: AiGatewaySettings;
+  history: EllieChatMessage[];
+  userText: string;
+  includeNote: boolean;
+  note: EllieNoteContext | null;
+  attachments?: EllieAttachmentRef[];
+  http: EllieHttp;
+  vault: McpDeps;
+  persist: EllieConversationPersistence;
+};
+
+const idle = (): EllieRuntimeSnapshot => ({
+  busy: false,
+  conversationId: null,
+  draft: '',
+  error: null,
+  conversation: null,
+});
+
+let snapshot: EllieRuntimeSnapshot = idle();
+let abortCtrl: AbortController | null = null;
+let generation = 0;
+const listeners = new Set<(state: EllieRuntimeSnapshot) => void>();
+
+function emit(patch: Partial<EllieRuntimeSnapshot>): void {
+  snapshot = { ...snapshot, ...patch };
+  for (const listener of listeners) listener(snapshot);
+}
+
+function maybeSyncSession(conversation: EllieConversation): void {
+  const session = getEllieSessionConversation();
+  if (!session || session.id === conversation.id) setEllieSessionConversation(conversation);
+}
+
+export async function persistEllieConversation(
+  persist: EllieConversationPersistence,
+  conversation: EllieConversation,
+): Promise<void> {
+  try {
+    const current = parseEllieConversations(await persist.read());
+    await persist.write(serializeEllieConversations(upsertConversation(current, conversation)));
+  } catch {
+    /* coffre indisponible : la session RAM reste la source */
+  }
+}
+
+export function createVaultElliePersistence(): EllieConversationPersistence {
+  return {
+    async read() {
+      const vault = typeof window !== 'undefined' ? window.vault : undefined;
+      if (!vault?.readNote) return null;
+      return vault.readNote(ELLIE_CONVERSATIONS_PATH);
+    },
+    async write(text: string) {
+      const vault = typeof window !== 'undefined' ? window.vault : undefined;
+      if (!vault?.writeNote) return;
+      await vault.writeNote(ELLIE_CONVERSATIONS_PATH, text);
+    },
+  };
+}
+
+export function applyEllieTurnResult(
+  started: EllieConversation,
+  result: EllieTurnResult,
+  includeNote: boolean,
+  note: EllieNoteContext | null,
+  now = new Date(),
+): EllieConversation {
+  const userMsg = started.messages.at(-1);
+  const pending = userMsg?.role === 'user' ? (userMsg.attachments ?? []) : [];
+  const deniedPaths = new Set(result.deniedAttachments.map((d) => d.relPath));
+  const kept = pending.filter(
+    (item) =>
+      result.attached.some((a) => a.relPath === item.relPath) ||
+      (item.relPath === note?.relPath && includeNote && !deniedPaths.has(item.relPath)),
+  );
+  const confirmedUser: EllieStoredMessage =
+    userMsg?.role === 'user' ? { ...userMsg, attachments: kept.length > 0 ? kept : undefined } : { id: newEllieMessageId(), role: 'user', content: '', at: now.toISOString() };
+  const withKept: EllieConversation = {
+    ...started,
+    messages: userMsg?.role === 'user' ? [...started.messages.slice(0, -1), confirmedUser] : started.messages,
+  };
+  const at = now.toISOString();
+  const assistant: EllieStoredMessage = {
+    id: newEllieMessageId(now.getTime()),
+    role: 'assistant',
+    content: result.content || '(réponse vide)',
+    at,
+  };
+  return { ...withKept, updatedAt: at, messages: [...withKept.messages, assistant] };
+}
+
+export function getEllieRuntimeSnapshot(): EllieRuntimeSnapshot {
+  return snapshot;
+}
+
+export function subscribeEllieRuntime(listener: (state: EllieRuntimeSnapshot) => void): () => void {
+  listeners.add(listener);
+  listener(snapshot);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+// Annule uniquement la génération en cours (bouton Stop). Ne pas appeler
+// au démontage de la page ou du panneau.
+export function stopEllieTurn(): void {
+  abortCtrl?.abort();
+}
+
+export function resetEllieRuntime(): void {
+  generation += 1;
+  const previous = abortCtrl;
+  abortCtrl = null;
+  snapshot = idle();
+  previous?.abort();
+}
+
+export function startEllieTurn(options: StartEllieTurnOptions): boolean {
+  if (snapshot.busy) return false;
+  const seq = ++generation;
+  const ctrl = new AbortController();
+  abortCtrl = ctrl;
+  emit({
+    busy: true,
+    conversationId: options.conversation.id,
+    draft: '',
+    error: null,
+    conversation: options.conversation,
+  });
+  maybeSyncSession(options.conversation);
+  void runEllieTurnInBackground(seq, ctrl, options);
+  return true;
+}
+
+function isStopError(message: string): boolean {
+  return /interrompue|Aborted/i.test(message);
+}
+
+async function runEllieTurnInBackground(
+  seq: number,
+  ctrl: AbortController,
+  options: StartEllieTurnOptions,
+): Promise<void> {
+  await persistEllieConversation(options.persist, options.conversation);
+  if (seq !== generation) return;
+  let draft = '';
+  try {
+    const result = await runEllieTurn({
+      settings: options.settings,
+      gateway: options.gateway,
+      history: options.history,
+      userText: options.userText,
+      includeNote: options.includeNote,
+      note: options.note,
+      attachments: options.attachments,
+      http: options.http,
+      vault: options.vault,
+      signal: ctrl.signal,
+      onDelta: (full) => {
+        if (seq !== generation) return;
+        draft = full;
+        emit({ draft: full });
+      },
+    });
+    if (seq !== generation) return;
+    const completed = applyEllieTurnResult(options.conversation, result, options.includeNote, options.note);
+    await persistEllieConversation(options.persist, completed);
+    maybeSyncSession(completed);
+    const warnings = result.attachmentWarnings.join('\n');
+    emit({
+      busy: false,
+      conversationId: null,
+      draft: '',
+      error: warnings || null,
+      conversation: completed,
+    });
+  } catch (err) {
+    if (seq !== generation) return;
+    const message = formatEllieError(err, options.settings);
+    const ended = withInterruptedReply(options.conversation, draft);
+    await persistEllieConversation(options.persist, ended);
+    maybeSyncSession(ended);
+    emit({
+      busy: false,
+      conversationId: null,
+      draft: '',
+      error: isStopError(message) ? null : message,
+      conversation: ended,
+    });
+  } finally {
+    if (seq === generation) abortCtrl = null;
+  }
+}

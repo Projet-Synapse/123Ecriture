@@ -13,6 +13,8 @@ export const ELLIE_MESSAGES_MAX = 200;
 
 export type EllieStoredAttachment = { relPath: string; name: string };
 
+export const ELLIE_INTERRUPTED_TEXT = 'réponse interrompue';
+
 export type EllieStoredMessage = {
   id: string;
   role: 'user' | 'assistant';
@@ -20,6 +22,8 @@ export type EllieStoredMessage = {
   at: string;
   // Références lisibles des notes jointes (pas le contenu).
   attachments?: EllieStoredAttachment[];
+  // Génération arrêtée (bouton Stop, ou appli fermée avant la fin).
+  status?: 'interrupted';
 };
 
 export type EllieConversation = {
@@ -67,6 +71,7 @@ export function parseEllieConversations(text: string | null | undefined): EllieC
                 content: m.content,
                 at: typeof m.at === 'string' ? m.at : '',
                 attachments: parseStoredAttachments(m.attachments),
+                status: m.status === 'interrupted' ? ('interrupted' as const) : undefined,
               }))
           : [],
       }));
@@ -101,4 +106,59 @@ export function upsertConversation(
 export function newConversation(now = new Date()): EllieConversation {
   const at = now.toISOString();
   return { id: `ellie_${now.getTime().toString(36)}_${Math.floor(Math.random() * 1e6).toString(36)}`, title: 'Nouvelle conversation', createdAt: at, updatedAt: at, messages: [] };
+}
+
+export function newEllieMessageId(now = Date.now()): string {
+  return `m_${now.toString(36)}_${Math.floor(Math.random() * 1e6).toString(36)}`;
+}
+
+export function lastMessageIsPendingUser(conversation: EllieConversation): boolean {
+  return conversation.messages.at(-1)?.role === 'user';
+}
+
+export function isEllieInterruptedMessage(message: EllieStoredMessage): boolean {
+  return message.role === 'assistant' && message.status === 'interrupted';
+}
+
+// Ajoute une réponse « interrompue » si le dernier message est encore
+// celui de l'utilisatrice (génération coupée, ou appli fermée).
+export function withInterruptedReply(
+  conversation: EllieConversation,
+  draft?: string,
+  now = new Date(),
+): EllieConversation {
+  if (!lastMessageIsPendingUser(conversation)) return conversation;
+  const at = now.toISOString();
+  const trimmed = draft?.trim() ?? '';
+  return {
+    ...conversation,
+    updatedAt: at,
+    messages: [
+      ...conversation.messages,
+      {
+        id: newEllieMessageId(now.getTime()),
+        role: 'assistant',
+        content: trimmed || ELLIE_INTERRUPTED_TEXT,
+        at,
+        status: 'interrupted',
+      },
+    ],
+  };
+}
+
+// Marque les conversations orphelines (dernier message = utilisatrice),
+// sauf celle dont la génération est encore en cours.
+export function finalizeInterruptedConversations(
+  conversations: readonly EllieConversation[],
+  runningConversationId: string | null,
+  now = new Date(),
+): { list: EllieConversation[]; changed: boolean } {
+  let changed = false;
+  const list = conversations.map((conversation) => {
+    if (runningConversationId && conversation.id === runningConversationId) return conversation;
+    if (!lastMessageIsPendingUser(conversation)) return conversation;
+    changed = true;
+    return withInterruptedReply(conversation, undefined, now);
+  });
+  return { list, changed };
 }

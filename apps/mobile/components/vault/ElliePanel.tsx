@@ -14,19 +14,33 @@ import {
   ELLIE_ATTACHMENTS_MAX,
   type EllieAttachmentRef,
 } from '../../lib/ai/ellieAttachments';
-import { runEllieTurn, type EllieNoteContext } from '../../lib/ai/ellieChat';
+import { type EllieNoteContext } from '../../lib/ai/ellieChat';
 import { resolveEllieHttp, type EllieChatMessage } from '../../lib/ai/ellieClient';
 import { shouldSendOnEnter } from '../../lib/ai/ellieInsert';
+import {
+  createVaultElliePersistence,
+  getEllieRuntimeSnapshot,
+  startEllieTurn,
+  stopEllieTurn,
+  subscribeEllieRuntime,
+  type EllieRuntimeSnapshot,
+} from '../../lib/ai/ellieRuntime';
 import { getEllieSessionConversation, resolveInitialConversation, setEllieSessionConversation } from '../../lib/ai/ellieSession';
 import { normalizeAiChat } from '../../lib/ai/ellieSettings';
 import { subscribeEllieSuggestion } from '../../lib/ai/ellieSuggestions';
 import {
   ELLIE_CONVERSATIONS_PATH,
+  ELLIE_INTERRUPTED_TEXT,
+  finalizeInterruptedConversations,
+  isEllieInterruptedMessage,
+  lastMessageIsPendingUser,
   newConversation,
+  newEllieMessageId,
   parseEllieConversations,
   serializeEllieConversations,
   titleFromUserText,
   upsertConversation,
+  withInterruptedReply,
   type EllieConversation,
   type EllieStoredMessage,
 } from '../../lib/ai/ellieStore';
@@ -41,9 +55,10 @@ import { NoteRenderer } from './NoteRenderer';
 //
 // Chat avec l'IA locale (Ollama / LM Studio) : historique, rendu markdown
 // des réponses, flux, bouton stop, nouvelle conversation, conversations
-// enregistrées localement. Lecture seule : « Copier » et « Insérer dans
-// la note » exigent un clic. Inerte tant que la passerelle n'est pas
-// activée.
+// enregistrées localement. La génération continue en arrière-plan si on
+// quitte la page ou le panneau (seul Stop l'interrompt). Lecture seule :
+// « Copier » et « Insérer dans la note » exigent un clic. Inerte tant que
+// la passerelle n'est pas activée.
 //
 // Deux présentations, même logique (mêmes réglages, mêmes verrous, mêmes
 // boutons) :
@@ -66,10 +81,6 @@ type Props = {
   onInsertIntoNote?: (text: string) => void;
   onOpenWikilink?: (target: string) => void;
 };
-
-function newId(): string {
-  return `m_${Date.now().toString(36)}_${Math.floor(Math.random() * 1e6).toString(36)}`;
-}
 
 function toHistory(messages: EllieStoredMessage[]): EllieChatMessage[] {
   return messages.map((m) => ({ role: m.role, content: historyContentWithAttachments(m.content, m.attachments) }));
@@ -169,12 +180,10 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
   const [notesLoading, setNotesLoading] = useState(false);
   const [includeNoteOverride, setIncludeNoteOverride] = useState<boolean | null>(null);
   const includeNote = includeNoteOverride ?? chat.includeCurrentNote;
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState('');
+  const [localError, setError] = useState<string | null>(null);
+  const [runtime, setRuntime] = useState<EllieRuntimeSnapshot>(() => getEllieRuntimeSnapshot());
   const [listOpen, setListOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
   const loadedRef = useRef(false);
   const scrollRef = useRef<ScrollView>(null);
   const notesLoadedRef = useRef(false);
@@ -209,11 +218,22 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
       try {
         const parsed = parseEllieConversations(await vault.readNote(ELLIE_CONVERSATIONS_PATH));
         if (cancelled) return;
-        const session = getEllieSessionConversation();
-        const resolved = resolveInitialConversation(parsed, session);
+        const snap = getEllieRuntimeSnapshot();
+        const runningId = snap.busy ? snap.conversationId : null;
+        const finalized = finalizeInterruptedConversations(parsed, runningId);
+        if (finalized.changed && vault.writeNote) {
+          void vault.writeNote(ELLIE_CONVERSATIONS_PATH, serializeEllieConversations(finalized.list)).catch(() => undefined);
+        }
+        const list = snap.conversation ? upsertConversation(finalized.list, snap.conversation) : finalized.list;
+        let session = getEllieSessionConversation();
+        if (session && lastMessageIsPendingUser(session) && session.id !== runningId) {
+          session = withInterruptedReply(session);
+          setEllieSessionConversation(session);
+        }
+        const resolved = resolveInitialConversation(list, session);
         // Conversation de session absente du fichier (écriture échouée) :
         // on la réintègre à la liste plutôt que de la perdre.
-        setConversations(session && session.messages.length > 0 && !parsed.some((c) => c.id === session.id) ? upsertConversation(parsed, session) : parsed);
+        setConversations(session && session.messages.length > 0 && !list.some((c) => c.id === session.id) ? upsertConversation(list, session) : list);
         if (resolved) setActiveState(resolved);
       } catch {
         /* fichier encore absent */
@@ -224,14 +244,6 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     void load();
     return () => {
       cancelled = true;
-    };
-  }, []);
-
-  // Fermeture du panneau / de la page : on interrompt la requête en cours
-  // (sinon le modèle continue de générer pour une réponse jamais affichée).
-  useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
     };
   }, []);
 
@@ -251,6 +263,17 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     persistRef.current = persist;
   }, [conversations, active, persist]);
 
+  // Génération partagée (page et panneau) : continue après démontage.
+  useEffect(() => {
+    return subscribeEllieRuntime((snap) => {
+      setRuntime(snap);
+      if (!snap.conversation) return;
+      const next = snap.conversation;
+      setConversations((list) => upsertConversation(list, next));
+      if (activeRef.current.id === next.id) setActiveState(next);
+    });
+  }, []);
+
   // Suggestion ouverte depuis une notification : ajoutée comme message
   // assistant (Copier / Insérer restent un clic). Si le panneau n'était
   // pas monté, la file d'attente livrera le texte à l'abonnement.
@@ -260,7 +283,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
       if (!body) return;
       const now = new Date().toISOString();
       const current = activeRef.current;
-      const assistant: EllieStoredMessage = { id: newId(), role: 'assistant', content: body, at: now };
+      const assistant: EllieStoredMessage = { id: newEllieMessageId(), role: 'assistant', content: body, at: now };
       const next: EllieConversation = {
         ...current,
         title: current.messages.length === 0 ? 'Suggestions' : current.title,
@@ -273,18 +296,22 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     });
   }, [setActive]);
 
-  const saveActive = useCallback(
-    (next: EllieConversation) => {
-      setActive(next);
-      persist(upsertConversation(conversations, next));
-    },
-    [conversations, persist, setActive],
-  );
+  const busy = runtime.busy;
+  const busyHere = busy && runtime.conversationId === active.id;
+  const busyElsewhere = busy && runtime.conversationId !== active.id;
+  const draft = busyHere ? runtime.draft : '';
+  const error =
+    localError ??
+    (!runtime.conversation || runtime.conversation.id === active.id || runtime.conversationId === active.id
+      ? runtime.error
+      : null);
+
+  useEffect(() => {
+    if (draft) requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: false }));
+  }, [draft]);
 
   const stop = () => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setBusy(false);
+    stopEllieTurn();
   };
 
   const attachNote = useCallback(
@@ -326,7 +353,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     setAttachments([]);
     const now = new Date().toISOString();
     const userMsg: EllieStoredMessage = {
-      id: newId(),
+      id: newEllieMessageId(),
       role: 'user',
       content: trimmed,
       at: now,
@@ -339,53 +366,20 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
       messages: [...active.messages, userMsg],
     };
     setActive(started);
-    setDraft('');
-    setBusy(true);
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    try {
-      const vault = createRendererEllieVault(async () => ({ settings: gateway, locked }), chat.name);
-      const result = await runEllieTurn({
-        settings: chat,
-        gateway,
-        history: toHistory(started.messages.slice(0, -1)),
-        userText: trimmed || 'Voici des notes jointes.',
-        includeNote,
-        note: currentNote,
-        attachments: pendingAttachments,
-        http: resolveEllieHttp(),
-        vault,
-        signal: ctrl.signal,
-        onDelta: (full) => {
-          setDraft(full);
-          requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: false }));
-        },
-      });
-      const deniedPaths = new Set(result.deniedAttachments.map((d) => d.relPath));
-      const kept = pendingAttachments.filter(
-        (item) => result.attached.some((a) => a.relPath === item.relPath) || (item.relPath === currentNote?.relPath && includeNote && !deniedPaths.has(item.relPath)),
-      );
-      const confirmedUser: EllieStoredMessage = { ...userMsg, attachments: kept.length > 0 ? kept : undefined };
-      const withKept: EllieConversation = {
-        ...started,
-        messages: [...started.messages.slice(0, -1), confirmedUser],
-      };
-      const assistant: EllieStoredMessage = {
-        id: newId(),
-        role: 'assistant',
-        content: result.content || '(réponse vide)',
-        at: new Date().toISOString(),
-      };
-      saveActive({ ...withKept, updatedAt: assistant.at, messages: [...withKept.messages, assistant] });
-      setDraft('');
-      if (result.attachmentWarnings.length > 0) setError(result.attachmentWarnings.join('\n'));
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (!/interrompue|Aborted/i.test(message)) setError(message);
-    } finally {
-      abortRef.current = null;
-      setBusy(false);
-    }
+    const vault = createRendererEllieVault(async () => ({ settings: gateway, locked }), chat.name);
+    startEllieTurn({
+      conversation: started,
+      settings: chat,
+      gateway,
+      history: toHistory(started.messages.slice(0, -1)),
+      userText: trimmed || 'Voici des notes jointes.',
+      includeNote,
+      note: currentNote,
+      attachments: pendingAttachments,
+      http: resolveEllieHttp(),
+      vault,
+      persist: createVaultElliePersistence(),
+    });
   };
 
   const copy = async (id: string, text: string) => {
@@ -422,6 +416,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
           key={c.id}
           onPress={() => {
             setActive(c);
+            setError(null);
             setListOpen(false);
           }}
           accessibilityRole="button"
@@ -486,11 +481,9 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 label="Nouvelle"
                 a11y="Nouvelle conversation"
                 onPress={() => {
-                  stop();
                   const fresh = newConversation();
                   setActive(fresh);
                   setError(null);
-                  setDraft('');
                   setAttachments([]);
                   setInput('');
                 }}
@@ -504,7 +497,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
           )}
 
           <ScrollView ref={scrollRef} style={styles.thread} contentContainerStyle={styles.threadContent} onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}>
-            {isPage && active.messages.length === 0 && !busy && (
+            {isPage && active.messages.length === 0 && !busyHere && (
               <Text style={{ color: theme.textMuted, fontSize: 13, lineHeight: 20, padding: 4 }}>
                 Écris à {chat.name} ci-dessous, ou joins une note avec 📎. Elle lit tes notes en lecture seule (verrous 🔒 et autorisations de la
                 passerelle respectés) et ne modifie rien sans ton clic sur « Insérer dans la note ».
@@ -519,15 +512,18 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 ]}
               >
                 <Text style={[styles.who, { color: theme.textMuted }]}>{msg.role === 'user' ? 'Toi' : chat.name}</Text>
-                {msg.role === 'assistant' ? (
+                {isEllieInterruptedMessage(msg) ? (
+                  <Text style={{ color: theme.textMuted, fontSize: 12, fontStyle: 'italic' }}>réponse interrompue</Text>
+                ) : null}
+                {msg.role === 'assistant' && (!isEllieInterruptedMessage(msg) || (msg.content && msg.content !== ELLIE_INTERRUPTED_TEXT)) ? (
                   <NoteRenderer content={msg.content} theme={theme} onOpenWikilink={onOpenWikilink ?? (() => undefined)} />
-                ) : (
+                ) : msg.role === 'user' ? (
                   <Text selectable style={{ color: theme.text, fontSize, lineHeight }}>{msg.content}</Text>
-                )}
+                ) : null}
                 {msg.role === 'user' && msg.attachments && msg.attachments.length > 0 ? (
                   <AttachmentChips items={msg.attachments} theme={theme} />
                 ) : null}
-                {msg.role === 'assistant' && (
+                {msg.role === 'assistant' && (!isEllieInterruptedMessage(msg) || (msg.content && msg.content !== ELLIE_INTERRUPTED_TEXT)) ? (
                   <View style={styles.actions}>
                     <EllieBtn theme={theme} label={copiedId === msg.id ? 'Copié' : 'Copier'} onPress={() => void copy(msg.id, msg.content)} />
                     <EllieBtn
@@ -538,10 +534,10 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                       onPress={() => onInsertIntoNote?.(msg.content)}
                     />
                   </View>
-                )}
+                ) : null}
               </View>
             ))}
-            {busy && (
+            {busyHere && (
               <View style={[styles.bubble, { borderColor: theme.border, backgroundColor: theme.background }]}>
                 <View style={styles.whoRow}>
                   <ActivityIndicator size="small" color={theme.accent} />
@@ -553,6 +549,12 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
           </ScrollView>
 
           {error ? <Text style={[styles.error, { color: theme.danger }]}>{error}</Text> : null}
+          {busyElsewhere ? (
+            <View style={styles.composerRow}>
+              <Text style={[styles.error, { color: theme.textMuted, flex: 1 }]}>{chat.name} écrit encore dans une autre conversation.</Text>
+              <EllieBtn theme={theme} label="Stop" a11y="Arrêter la réponse" onPress={stop} />
+            </View>
+          ) : null}
 
           <Pressable
             onPress={() => setIncludeNoteOverride(!includeNote)}
@@ -607,7 +609,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
               placeholder={isPage ? `Écrire à ${chat.name}… (Entrée pour envoyer, Maj+Entrée pour un retour à la ligne, [[ pour joindre une note)` : `Écrire à ${chat.name}… ([[ pour joindre une note)`}
               placeholderTextColor={theme.textMuted}
               multiline
-              editable={!busy}
+              editable={!busyHere}
               onSubmitEditing={() => void send(input)}
               onKeyPress={onComposerKeyPress}
               blurOnSubmit={Platform.OS === 'web'}
@@ -618,20 +620,20 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 theme={theme}
                 label="📎"
                 a11y="Joindre une note du coffre"
-                disabled={busy}
+                disabled={busyHere}
                 onPress={() => {
                   setPickerOpen(true);
                   void loadVaultNotes();
                 }}
               />
-              {busy ? (
+              {busyHere ? (
                 <EllieBtn theme={theme} label="Stop" a11y="Arrêter la réponse" onPress={stop} />
               ) : (
                 <EllieBtn
                   theme={theme}
                   label="Envoyer"
                   accent
-                  disabled={!input.trim() && attachments.length === 0}
+                  disabled={busy || (!input.trim() && attachments.length === 0)}
                   onPress={() => void send(input)}
                 />
               )}
