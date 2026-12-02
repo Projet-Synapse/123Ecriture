@@ -237,8 +237,8 @@ export function FilesLinksSection() {
       </View>
       <Text style={[s.hint, { color: theme.textMuted }]}>
         État des dossiers quand un coffre est chargé (au lancement ou au changement de coffre). « Derniers
-        ouverts » restaure l’arborescence telle que laissée ; « Tous ouverts » déplie tout ; « Tous fermés » la
-        démarre entièrement repliée. S’applique aussi aussitôt le choix changé.
+        ouverts » restaure l’arborescence telle que laissée, y compris après une mise à jour ; « Tous ouverts »
+        déplie tout ; « Tous fermés » la démarre entièrement repliée. S’applique aussi aussitôt le choix changé.
       </Text>
 
       {/* //6. Fichier ouvert par défaut */}

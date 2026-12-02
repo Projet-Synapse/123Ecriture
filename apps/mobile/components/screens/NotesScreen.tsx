@@ -56,7 +56,10 @@ import { CaretRevealContext, keyboardBottomPadding, revealScrollOffset } from '.
 import { useKeyboardFrame } from '../../lib/ui/useKeyboardHeight';
 import { BACK_PRIORITY, popNoteHistory, pushNoteHistory } from '../../lib/ui/backStack';
 import { useBackHandler } from '../../lib/ui/useBackHandler';
-import { collectFolderRelPaths } from '../../lib/notes/treeExpansion';
+import {
+  collapsedPathsForExpandMode,
+  resolveExplorerCollapsedPaths,
+} from '../../lib/notes/explorerCollapsed';
 import { createWikilinkResolver, resolveWikilink } from '../../lib/notes/wikilinkResolution';
 import {
   findNodeByPath,
@@ -259,8 +262,10 @@ export function NotesScreen({
   const {
     preferences,
     preferencesLoaded,
+    vaultPreferencesLoaded,
     theme,
     setFileSortMode,
+    setExplorerCollapsedRelPaths,
     toggleFavorite,
     remapFavoritesAfterRename,
     toggleAiLock,
@@ -373,10 +378,11 @@ export function NotesScreen({
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [wikilinkNotice, setWikilinkNotice] = useState<string | null>(null);
   // Repli des dossiers de l'explorateur — persisté PAR COFFRE dans
-  // .123ecriture/state.json (voir vault:get/set-collapsed-paths) pour
-  // retrouver l'arborescence telle qu'elle a été laissée au redémarrage ou
-  // au changement de coffre. Chargé après la première lecture de l'arbre ;
-  // les chemins obsolètes (dossier renommé/supprimé depuis) sont ignorés.
+  // .123ecriture/preferences.json (synchronisé) et, en repli, dans
+  // .123ecriture/state.json (voir lib/notes/explorerCollapsed.ts) pour
+  // retrouver l'arborescence telle qu'elle a été laissée, y compris après
+  // une mise à jour. Chargé après la première lecture de l'arbre ; les
+  // chemins obsolètes (dossier renommé/supprimé depuis) sont ignorés.
   // L'état INITIAL dépend de la préférence `explorerExpandMode` (Paramètres
   // → Gestion des fichiers) — 'last' (défaut, replis persistés), 'all'
   // (tout déplié), 'none' (tout replié).
@@ -385,6 +391,10 @@ export function NotesScreen({
   // [vault, vaultPath]) le lit sans s'abonner à la préférence — la
   // réaction aux changements à chaud vit dans l'effet dédié plus bas.
   const expandModeRef = useRef<ExplorerExpandMode>(preferences.explorerExpandMode);
+  // Miroir des préférences (dont les replis déjà migrés vers
+  // preferences.json) : l'effet de chargement de l'arbre ne s'abonne pas
+  // à l'objet `preferences`, il lit cette ref au moment de la résolution.
+  const preferencesRef = useRef(preferences);
   // Onglets de notes ouverts — liste de relPaths, l'ordre du tableau
   // EST l'ordre des onglets, persisté PAR COFFRE dans .123ecriture/state.json
   // (voir vault:get/set-open-tabs) pour retrouver les onglets au
@@ -665,6 +675,10 @@ export function NotesScreen({
   }, [vault, refreshTree]);
 
   useEffect(() => {
+    preferencesRef.current = preferences;
+  }, [preferences]);
+
+  useEffect(() => {
     if (!vault || !vaultPath) return;
     // Changement de coffre : vide l'éditeur ET les onglets de session
     // AVANT toute restauration. Sans ça, la note (le contenu) du coffre
@@ -680,59 +694,60 @@ export function NotesScreen({
     openTabRelPathsRef.current = [];
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setOpenTabRelPaths([]);
+    // Les replis de l'ancien coffre ne doivent pas se mêler aux nouveaux
+    // (la fusion "prev" plus bas ne garde que les bascules faites pendant
+    // CE chargement).
+     
+    setCollapsedPaths(new Set());
      
     setActiveNote(null);
      
     setContent('');
      
     setStatus('idle');
+    let cancelled = false;
     void (async () => {
       let freshTree: VaultTreeNode[] = [];
       try {
         freshTree = await vault.listTree();
+        if (cancelled) return;
         setTree(freshTree);
       } catch (error) {
         console.error('[vault] échec du chargement de l’arborescence :', error);
       }
-      // État d'ouverture des dossiers — APRES refreshTree pour ne pas
-      // s'afficher avant que l'arbre existe. Trois modes (préférence
+      if (cancelled) return;
+      // État d'ouverture des dossiers — APRES l'arbre pour ne pas
+      // s'afficher avant qu'il existe. Trois modes (préférence
       // `explorerExpandMode`, Paramètres → Gestion des fichiers) :
       // - 'all' : arbre entièrement déplié (aucun repli) ;
       // - 'none' : arbre entièrement replié (tous les dossiers), SAUF les
       //   ancêtres de la note déjà active — même protection que 'last',
       //   sans quoi un fichier ouvert par défaut démarrerait masqué ;
       // - 'last' (défaut) : replis persistés PAR COFFRE dans
-      //   .123ecriture/state.json. Fusion "protectrice" : les dossiers
-      //   ancêtres de la note active restent dépliés, sans quoi un
-      //   chargement qui résout après une ouverture de note refermerait
-      //   le dossier qu'on vient d'ouvrir — l'effet de révélation ne se
-      //   rejoue pas sur un simple changement de collapsedPaths.
+      //   preferences.json, avec migration depuis state.json (voir
+      //   lib/notes/explorerCollapsed.ts). Les dossiers ancêtres de la
+      //   note active restent dépliés, sans quoi un chargement qui résout
+      //   après une ouverture de note refermerait le dossier qu'on vient
+      //   d'ouvrir. L'effet est annulé si le coffre change pendant l'attente
+      //   — une lecture trop tôt (coffre pas encore prêt) renvoyait [] et
+      //   réinitialisait l'arbre après une mise à jour.
       try {
         const mode = expandModeRef.current;
-        if (mode === 'all') {
-          setCollapsedPaths(new Set());
-        } else if (mode === 'none') {
-          // activeNoteRef lu AVANT l'updater (pas dedans) : un updater peut
-          // être rejoué pendant le rendu (StrictMode), et la règle
-          // react-hooks/refs refuse toute lecture de ref à ce moment-là.
-          const activeRelPath = activeNoteRef.current?.relPath ?? null;
-          const folded = new Set(collectFolderRelPaths(freshTree));
-          if (activeRelPath) getAncestorRelPaths(activeRelPath).forEach((a) => folded.delete(a));
-          setCollapsedPaths(folded);
+        const activeRelPath = activeNoteRef.current?.relPath ?? null;
+        if (mode === 'all' || mode === 'none') {
+          setCollapsedPaths(collapsedPathsForExpandMode(mode, freshTree, [], activeRelPath));
         } else {
-          const persisted = vault.getCollapsedPaths ? await vault.getCollapsedPaths() : [];
-          const activeRelPath = activeNoteRef.current?.relPath ?? null;
-          setCollapsedPaths((prev) => {
-            const next = new Set(persisted);
-            if (activeRelPath) getAncestorRelPaths(activeRelPath).forEach((a) => next.delete(a));
-            // Garde aussi les replis faits à chaud pendant le chargement.
-            prev.forEach((p) => next.add(p));
-            return next;
-          });
+          const legacy = vault.getCollapsedPaths ? await vault.getCollapsedPaths() : [];
+          if (cancelled) return;
+          const resolved = resolveExplorerCollapsedPaths(preferencesRef.current.explorerCollapsedRelPaths, legacy);
+          setCollapsedPaths((prev) =>
+            collapsedPathsForExpandMode('last', freshTree, resolved.paths, activeRelPath, prev),
+          );
         }
       } catch (error) {
         console.error('[vault] échec du chargement des dossiers repliés :', error);
       }
+      if (cancelled) return;
       // Onglets persistés du coffre — APRES l'arbre (il faut le fraîchir
       // pour écarter les chemins périmés) et APRES les dossiers repliés
       // (l'effet de révélation de la note active, qui déplie ses
@@ -752,6 +767,9 @@ export function NotesScreen({
         console.error('[vault] échec du chargement des onglets :', error);
       }
     })();
+    return () => {
+      cancelled = true;
+    };
     // Se redéclenche quand `vault` ou `vaultPath` changent (chargement
     // initial, changement de coffre actif via VaultsContext) pour
     // recharger l'arborescence ET restaurer l'état d'UI du coffre.
@@ -766,31 +784,52 @@ export function NotesScreen({
   const explorerExpandMode = preferences.explorerExpandMode;
   useEffect(() => {
     expandModeRef.current = explorerExpandMode;
+    // Sans coffre prêt, getCollapsedPaths() renvoyait [] et réinitialisait
+    // l'arbre (course typique au premier lancement après une mise à jour).
+    if (!vaultPath) return;
+    let cancelled = false;
     void (async () => {
       // Un tick hors du passage synchrone de l'effet : les mises à jour
       // d'état ne doivent pas arriver en rafale pendant le rendu en cours
       // (règle react-hooks set-state-in-effect).
       await Promise.resolve();
-      if (explorerExpandMode === 'all') {
-        setCollapsedPaths(new Set());
+      if (cancelled) return;
+      if (explorerExpandMode === 'all' || explorerExpandMode === 'none') {
+        setCollapsedPaths(
+          collapsedPathsForExpandMode(
+            explorerExpandMode,
+            treeRef.current,
+            [],
+            activeNoteRef.current?.relPath ?? null,
+          ),
+        );
         return;
       }
-      if (explorerExpandMode === 'none') {
-        const folded = new Set(collectFolderRelPaths(treeRef.current));
-        const activeRelPath = activeNoteRef.current?.relPath ?? null;
-        if (activeRelPath) getAncestorRelPaths(activeRelPath).forEach((a) => folded.delete(a));
-        setCollapsedPaths(folded);
-        return;
-      }
-      // 'last' : relit l'état persisté du coffre actif.
+      // 'last' : relit l'état persisté du coffre actif (preferences.json,
+      // sinon state.json). On attend aussi que les préférences du coffre
+      // aient été lues/migrées, pour ne pas appliquer une liste vide au
+      // moment où le pont n'a pas encore de chemin de coffre.
+      if (!vaultPreferencesLoaded) return;
       try {
-        const persisted = vault?.getCollapsedPaths ? await vault.getCollapsedPaths() : [];
-        setCollapsedPaths(new Set(persisted));
+        const legacy = vault?.getCollapsedPaths ? await vault.getCollapsedPaths() : [];
+        if (cancelled) return;
+        const resolved = resolveExplorerCollapsedPaths(preferencesRef.current.explorerCollapsedRelPaths, legacy);
+        setCollapsedPaths(
+          collapsedPathsForExpandMode(
+            'last',
+            treeRef.current,
+            resolved.paths,
+            activeNoteRef.current?.relPath ?? null,
+          ),
+        );
       } catch (error) {
         console.error('[vault] échec de la relecture des dossiers repliés :', error);
       }
     })();
-  }, [explorerExpandMode, vault]);
+    return () => {
+      cancelled = true;
+    };
+  }, [explorerExpandMode, vault, vaultPath, vaultPreferencesLoaded]);
 
   // (Ctrl/Cmd+K — palette de commandes/recherche globale — vit dans
   // AppShell.tsx, un seul écouteur pour toute l'app : cet écran n'en a
@@ -1720,11 +1759,17 @@ export function NotesScreen({
       // simple et plus sûr qu'un debounce, et l'ordre d'arrivée des
       // écritures n'importe pas (dernière = la plus récente de toute
       // façon).
-      void vault?.setCollapsedPaths([...next]).catch((error) => {
+      const list = [...next];
+      // Double écriture : state.json (repli / versions antérieures) ET
+      // preferences.json (synchronisé, survit aux mises à jour).
+      void vault?.setCollapsedPaths(list).catch((error) => {
         console.error('[vault] échec de la persistance des dossiers repliés :', error);
       });
+      void setExplorerCollapsedRelPaths(list).catch((error) => {
+        console.error('[vault] échec de la persistance des dossiers repliés (préférences) :', error);
+      });
     },
-    [collapsedPaths, vault],
+    [collapsedPaths, vault, setExplorerCollapsedRelPaths],
   );
 
   // Bouton "ordre de tri" en haut de l'explorateur — même mécanisme de

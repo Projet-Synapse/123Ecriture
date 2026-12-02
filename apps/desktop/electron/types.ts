@@ -280,6 +280,11 @@ export interface Preferences {
     repeatPenalty?: number;
   };
   fileSortMode: FileSortMode;
+  // Miroir de apps/mobile/types/global.d.ts — optionnels : une config
+  // antérieure ne les a pas encore. explorerCollapsedRelPaths survit aux
+  // mises à jour (écrit dans preferences.json du coffre).
+  explorerExpandMode?: 'last' | 'all' | 'none';
+  explorerCollapsedRelPaths?: string[];
   // Écran Tâches : tri par échéance et masquage des terminées — miroir de
   // apps/mobile/types/global.d.ts (types non partagés, à maintenir des deux
   // côtés).

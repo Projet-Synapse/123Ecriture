@@ -17,6 +17,10 @@ import {
   normalizeNotesToolbarOrder,
 } from '../lib/editor/notesToolbarActions';
 import {
+  normalizeCollapsedRelPaths,
+  resolveExplorerCollapsedPaths,
+} from '../lib/notes/explorerCollapsed';
+import {
   buildTheme,
   parseVaultAppearance,
   resolveAppearanceProfile,
@@ -200,6 +204,15 @@ type PreferencesContextValue = {
   // "une fois par coffre" empêchait tout second essai une fois les vraies
   // préférences arrivées.
   preferencesLoaded: boolean;
+  // `true` une fois le fichier .123ecriture/preferences.json du coffre
+  // actif lu (ou constaté absent), y compris la migration des dossiers
+  // repliés depuis state.json. L'explorateur attend ce signal avant de
+  // considérer l'option « Derniers ouverts » comme vraiment chargée, pour
+  // ne pas appliquer une liste vide pendant que le coffre n'est pas prêt.
+  vaultPreferencesLoaded: boolean;
+  // Persistance des dossiers repliés de l'explorateur (option « Derniers
+  // ouverts ») dans preferences.json — voir lib/notes/explorerCollapsed.ts.
+  setExplorerCollapsedRelPaths: (relPaths: string[]) => Promise<void>;
 };
 
 const PreferencesReactContext = createContext<PreferencesContextValue | null>(null);
@@ -221,7 +234,42 @@ function mergeStoredPreferences(stored: Partial<Preferences> | null | undefined)
   merged.notesToolbarGroups = stored?.notesToolbarGroups
     ? normalizeNotesToolbarGroups(stored.notesToolbarGroups, stored.notesToolbarKnownButtons)
     : migrateNotesToolbarGroups(stored?.notesToolbarOrder);
+  // Ne pas inventer `[]` par défaut : l'absence du champ déclenche la
+  // migration depuis state.json (voir hydrateExplorerCollapsed). Un
+  // tableau déjà présent, même vide, est conservé tel quel.
+  if (stored && Array.isArray(stored.explorerCollapsedRelPaths)) {
+    merged.explorerCollapsedRelPaths = normalizeCollapsedRelPaths(stored.explorerCollapsedRelPaths);
+  } else {
+    delete merged.explorerCollapsedRelPaths;
+  }
   return merged;
+}
+
+// Complète les replis de l'explorateur depuis state.json si preferences.json
+// n'a pas encore le champ (version antérieure, ou première écriture après
+// mise à jour). Un tableau vide n'est pas copié : ce peut être une lecture
+// trop tôt, avant que le coffre soit prêt.
+async function hydrateExplorerCollapsed(
+  prefs: Preferences,
+  vault: { getCollapsedPaths?: () => Promise<string[]> } | undefined,
+): Promise<Preferences> {
+  if (Array.isArray(prefs.explorerCollapsedRelPaths)) {
+    return {
+      ...prefs,
+      explorerCollapsedRelPaths: normalizeCollapsedRelPaths(prefs.explorerCollapsedRelPaths),
+    };
+  }
+  if (!vault?.getCollapsedPaths) return prefs;
+  try {
+    const resolved = resolveExplorerCollapsedPaths(undefined, await vault.getCollapsedPaths());
+    if (resolved.shouldMigrate) {
+      return { ...prefs, explorerCollapsedRelPaths: resolved.paths };
+    }
+  } catch {
+    // Lecture state.json impossible : on laisse le champ absent, l'explorateur
+    // retentera au prochain chargement.
+  }
+  return prefs;
 }
 
 export function PreferencesProvider({ children }: { children: ReactNode }) {
@@ -300,34 +348,66 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   // LOCAL par-dessus le fichier du coffre avant de l'avoir lu.
   const [vaultPrefsTick, setVaultPrefsTick] = useState(0);
   const [vaultPrefsSyncAllowed, setVaultPrefsSyncAllowed] = useState(false);
+  // Coffre dont les préférences (et la migration des replis) ont vraiment
+  // été lues. Sert à (1) exposer vaultPreferencesLoaded, (2) verrouiller
+  // la réplication dès qu'on change de coffre, AVANT les effets : sinon
+  // preferences.json du nouveau coffre recevrait les réglages de l'ancien,
+  // y compris les dossiers repliés.
+  const [vaultPrefsForId, setVaultPrefsForId] = useState<string | null>(null);
+  const activeVaultId = activeVault?.id ?? null;
+  if (activeVaultId !== vaultPrefsForId && vaultPrefsSyncAllowed) {
+    setVaultPrefsSyncAllowed(false);
+  }
+  const vaultPreferencesLoaded = !activeVaultId || (vaultPrefsSyncAllowed && vaultPrefsForId === activeVaultId);
   const reloadVaultPreferences = useCallback(() => setVaultPrefsTick((tick) => tick + 1), []);
   useEffect(() => {
-    if (!preferencesLoaded || !activeVault) return;
+    if (!preferencesLoaded) return;
     const vault = typeof window !== 'undefined' ? window.vault : undefined;
-    if (!vault?.readNote) return;
+    if (!activeVaultId || !vault?.readNote) return;
     let cancelled = false;
     void (async () => {
       try {
-        const raw = await vault.readNote('.123ecriture/preferences.json');
-        if (cancelled) return;
-        const stored = JSON.parse(raw) as Partial<Preferences>;
-        if (stored && typeof stored === 'object') {
-          const merged = mergeStoredPreferences(stored);
-          setPreferences(merged);
+        let fromFile: Preferences | null = null;
+        try {
+          const raw = await vault.readNote('.123ecriture/preferences.json');
+          if (cancelled) return;
+          const stored = JSON.parse(raw) as Partial<Preferences>;
+          if (stored && typeof stored === 'object') {
+            fromFile = mergeStoredPreferences(stored);
+          }
+        } catch {
+          // Fichier absent (première utilisation du coffre) ou coffre
+          // inaccessible : les préférences locales restent appliquées,
+          // mais les replis de l'ANCIEN coffre ne doivent pas déborder.
         }
-      } catch {
-        // Fichier absent (première utilisation du coffre) ou coffre
-        // inaccessible : les préférences locales restent appliquées.
+        if (cancelled) return;
+        if (fromFile) {
+          const hydrated = await hydrateExplorerCollapsed(fromFile, vault);
+          if (cancelled) return;
+          setPreferences(hydrated);
+        } else {
+          const legacy = vault.getCollapsedPaths ? await vault.getCollapsedPaths() : [];
+          if (cancelled) return;
+          const resolved = resolveExplorerCollapsedPaths(undefined, legacy);
+          setPreferences((prev) => {
+            const next: Preferences = { ...prev };
+            if (resolved.shouldMigrate) next.explorerCollapsedRelPaths = resolved.paths;
+            else delete next.explorerCollapsedRelPaths;
+            return next;
+          });
+        }
       } finally {
-        if (!cancelled) setVaultPrefsSyncAllowed(true);
+        if (!cancelled) {
+          setVaultPrefsForId(activeVaultId);
+          setVaultPrefsSyncAllowed(true);
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
     // Seul l'IDENTIFIANT compte (même convention que l'apparence ci-dessus).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeVault?.id, preferencesLoaded, vaultPrefsTick]);
+  }, [activeVaultId, preferencesLoaded, vaultPrefsTick]);
 
   // v0.4.65 — DOUBLE PERSISTENCE : en plus du stockage local historique
   // (config desktop / stockage privé mobile), les préférences sont
@@ -492,6 +572,10 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   const setFileSortMode = useCallback((mode: FileSortMode) => persist({ fileSortMode: mode }), [persist]);
   const setExplorerExpandMode = useCallback(
     (mode: ExplorerExpandMode) => persist({ explorerExpandMode: mode }),
+    [persist],
+  );
+  const setExplorerCollapsedRelPaths = useCallback(
+    (relPaths: string[]) => persist({ explorerCollapsedRelPaths: normalizeCollapsedRelPaths(relPaths) }),
     [persist],
   );
   const setPropertiesSortMode = useCallback(
@@ -677,6 +761,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     () => ({
       preferences,
       preferencesLoaded,
+      vaultPreferencesLoaded,
+      setExplorerCollapsedRelPaths,
       theme,
       colorScheme,
       wallpapers,
@@ -735,6 +821,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     [
       preferences,
       preferencesLoaded,
+      vaultPreferencesLoaded,
+      setExplorerCollapsedRelPaths,
       theme,
       colorScheme,
       wallpapers,
