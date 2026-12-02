@@ -30,6 +30,7 @@ import { normalizeAiChat } from '../../lib/ai/ellieSettings';
 import { subscribeEllieSuggestion } from '../../lib/ai/ellieSuggestions';
 import {
   ELLIE_CONVERSATIONS_PATH,
+  mergeWithStored,
   newConversation,
   parseEllieConversations,
   serializeEllieConversations,
@@ -44,14 +45,17 @@ import type { Theme } from '../../theme';
 import { EllieNotePicker } from './EllieNotePicker';
 import { NoteRenderer } from './NoteRenderer';
 
+// File des écritures de l'historique (une à la fois, relecture du disque avant chaque écriture).
+let writeChain: Promise<void> = Promise.resolve();
+
 // ✒️ 123ECRITURE — components/vault/ElliePanel.tsx — panneau de chat Ellie
 //////////////////////////////////////////////////////////////////////////////
 //
 // Chat avec l'IA locale (Ollama / LM Studio) : historique, rendu markdown
 // des réponses, flux, bouton stop, nouvelle conversation, conversations
-// enregistrées localement. Lecture seule : « Copier », « Insérer dans
-// la note » et « Régénérer » exigent un clic. Inerte tant que la
-// passerelle n'est pas activée.
+// enregistrées dans le coffre (et synchronisées). Lecture seule :
+// « Copier », « Insérer dans la note » et « Régénérer » exigent un
+// clic. Inerte tant que la passerelle n'est pas activée.
 //
 // Deux présentations, même logique (mêmes réglages, mêmes verrous, mêmes
 // boutons) :
@@ -249,7 +253,15 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     setConversations(list);
     const vault = typeof window !== 'undefined' ? window.vault : undefined;
     if (!vault?.writeNote) return;
-    void vault.writeNote(ELLIE_CONVERSATIONS_PATH, serializeEllieConversations(list)).catch(() => undefined);
+    // Relire le disque avant d'écrire (la synchro a pu y déposer les
+    // conversations d'un autre appareil), en file : jamais deux écritures
+    // concurrentes.
+    writeChain = writeChain
+      .then(async () => {
+        const disk = await vault.readNote(ELLIE_CONVERSATIONS_PATH).catch(() => null);
+        await vault.writeNote(ELLIE_CONVERSATIONS_PATH, serializeEllieConversations(mergeWithStored(disk, list)));
+      })
+      .catch(() => undefined);
   }, []);
 
   const conversationsRef = useRef(conversations);

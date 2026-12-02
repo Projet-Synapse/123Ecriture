@@ -101,8 +101,23 @@ boutons sont indisponibles ; **Stop** annule et garde la version
 précédente. Une suggestion 💡 arrivée seule, sans message de ta part,
 n’a pas de bouton Régénérer.
 
-Les conversations sont enregistrées localement dans
-`.123ecriture/ellie-conversations.json` (comme le journal, non synchronisé).
+Les conversations sont enregistrées dans le coffre, dans
+`.123ecriture/ellie-conversations.json`. Ce fichier **voyage avec le coffre**
+(synchronisation cloud, comme les tâches et les préférences ; Paramètres →
+Synchronisation → type « Configuration »). Le journal IA
+(`ai-journal.json`) reste, lui, local.
+
+Fusion entre appareils (`lib/sync/ellieMerge.ts`) : jamais d’écrasement, la
+fusion se fait **par conversation** (`id`). Modifiée d’un seul côté : ce côté
+gagne ; modifiée des deux côtés : la dernière mise à jour (`updatedAt`) gagne ;
+sans base de fusion fiable : union. Une conversation absente d’un côté mais
+présente dans le dernier état synchronisé et inchangée de l’autre est une
+suppression, appliquée (elle ne ressuscite pas) ; si l’autre appareil l’a
+poursuivie entre-temps, elle est conservée. Avant chaque écriture, le panneau
+relit le disque et fusionne (une synchro a pu y déposer des conversations d’un
+autre appareil). Limites : 50 conversations ; les conversations d’un autre
+appareil apparaissent à la prochaine ouverture du panneau ; il n’y a pas encore
+d’interface de suppression.
 
 ## 5. Ampoule 💡 — suggestions sur la note ouverte
 
@@ -155,7 +170,7 @@ C’est le **même chat** que le panneau 💬, avec la même logique :
   conversations enregistrées reste affichée à gauche (sinon : bouton
   **Historique**) ;
 - l’historique est enregistré dans `.123ecriture/ellie-conversations.json`
-  (comme le panneau : les deux partagent les mêmes conversations). Quitter
+  (synchronisé avec le cloud, cf. § 4 ; comme le panneau : les deux partagent les mêmes conversations). Quitter
   la page puis y revenir retrouve la conversation en cours (y compris une
   « Nouvelle » encore vide) ; quitter la page interrompt une réponse en
   cours.

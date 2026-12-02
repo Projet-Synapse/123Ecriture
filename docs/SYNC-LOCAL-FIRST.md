@@ -27,3 +27,7 @@
   « Lever le disjoncteur ». Les commandes à distance `lock-sync` / `unlock-sync` /
   `clear-sync-block` pilotent maintenant l'interrupteur « Synchronisation activée ».
   Le garde-fou trois états (suppressions massives / dossier local vide) **reste**.
+
+## Historique Ellie synchronisé
+
+`.123ecriture/ellie-conversations.json` fait partie de la liste blanche des métadonnées synchronisées (`SYNCED_META_FILES`, comme tâches et préférences) et du moteur de fusion structurée. Fusion par conversation (`lib/sync/ellieMerge.ts`) : la dernière mise à jour gagne par `id`, une suppression ne ressuscite pas, union sans base fiable. Détails dans `docs/ellie.md`.
