@@ -18,7 +18,7 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
-import { normalizeEllieBaseUrl, type AiChatSettings } from './ellieSettings';
+import { normalizeEllieBaseUrl, openaiFrequencyPenalty, type AiChatSettings } from './ellieSettings';
 
 export const ELLIE_LIST_TIMEOUT_MS = 15_000;
 export const ELLIE_CHAT_TIMEOUT_MS = 300_000;
@@ -416,6 +416,43 @@ function toProviderMessages(messages: EllieChatMessage[], provider: AiChatSettin
   });
 }
 
+// Corps de /api/chat (Ollama) ou /v1/chat/completions (OpenAI / LM Studio).
+// temperature et repeatPenalty ne sont ajoutés que s'ils sont réglés :
+// Ollama → options.temperature / options.repeat_penalty ;
+// OpenAI → temperature / frequency_penalty (repeatPenalty − 1).
+export function ellieChatRequestBody(
+  settings: AiChatSettings,
+  messages: EllieChatMessage[],
+  tools?: EllieToolDef[],
+): Record<string, unknown> {
+  const openai = settings.provider === 'openai';
+  const body: Record<string, unknown> = openai
+    ? {
+        model: settings.model,
+        messages: toProviderMessages(messages, 'openai'),
+        stream: true,
+        tools: toolsPayload(tools),
+      }
+    : {
+        model: settings.model,
+        messages: toProviderMessages(messages, 'ollama'),
+        stream: true,
+        think: false,
+        keep_alive: '30m',
+        tools: toolsPayload(tools),
+      };
+  if (openai) {
+    if (typeof settings.temperature === 'number') body.temperature = settings.temperature;
+    if (typeof settings.repeatPenalty === 'number') body.frequency_penalty = openaiFrequencyPenalty(settings.repeatPenalty);
+  } else {
+    const sampling: Record<string, number> = {};
+    if (typeof settings.temperature === 'number') sampling.temperature = settings.temperature;
+    if (typeof settings.repeatPenalty === 'number') sampling.repeat_penalty = settings.repeatPenalty;
+    if (Object.keys(sampling).length > 0) body.options = sampling;
+  }
+  return body;
+}
+
 export async function streamEllieChat(
   settings: AiChatSettings,
   messages: EllieChatMessage[],
@@ -430,21 +467,7 @@ export async function streamEllieChat(
   const base = normalizeEllieBaseUrl(settings.baseUrl);
   const openai = settings.provider === 'openai';
   const url = openai ? `${base}/v1/chat/completions` : `${base}/api/chat`;
-  const body = openai
-    ? {
-        model: settings.model,
-        messages: toProviderMessages(messages, 'openai'),
-        stream: true,
-        tools: toolsPayload(options.tools),
-      }
-    : {
-        model: settings.model,
-        messages: toProviderMessages(messages, 'ollama'),
-        stream: true,
-        think: false,
-        keep_alive: '30m',
-        tools: toolsPayload(options.tools),
-      };
+  const body = ellieChatRequestBody(settings, messages, options.tools);
   const timed = withTimeout(options.signal, ELLIE_CHAT_TIMEOUT_MS);
   let full = '';
   let toolCalls: EllieToolCall[] = [];

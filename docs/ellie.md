@@ -18,7 +18,13 @@ des mêmes règles : verrous 🔒, autorisations, dossiers autorisés, journal.
    - URL (défaut `http://127.0.0.1:11434`) ;
    - modèle (ex. `qwen3:8b`) ;
    - nom de l’IA (défaut « Ellie ») et prompt système / personnalité ;
-   - option « Joindre la note ouverte par défaut ».
+   - option « Joindre la note ouverte par défaut » ;
+   - **Température** (0 à 2, pas de 0,05) et **Pénalité de répétition**
+     (0,5 à 2) : par défaut, le réglage du serveur est conservé (affichage
+     « par défaut », le paramètre n’est pas envoyé). Une température plus
+     haute rend Ellie plus inventive ; une pénalité au-dessus de 1 réduit
+     les répétitions. Ces réglages s’appliquent au chat (panneau 💬 et
+     page Ellie) et à l’ampoule 💡.
 3. **Tester la connexion** (liste les modèles via `/api/tags` ou `/v1/models`).
 
 Le bouton **💬** de l’en-tête de l’éditeur ouvre le panneau (onglet du
@@ -90,14 +96,22 @@ Les conversations sont enregistrées localement dans
 ## 5. Ampoule 💡 — suggestions sur la note ouverte
 
 À côté du statut **Enregistré** de l’éditeur, le bouton **💡** demande à
-Ellie d’analyser la note ouverte (même connexion, mêmes verrous). Il est
-grisé si l’IA n’est pas activée ou si le fichier est verrouillé 🔒.
+Ellie d’analyser la note ouverte (même connexion, mêmes verrous, mêmes
+réglages de température et de pénalité). Il est grisé si l’IA n’est pas
+activée ou si le fichier est verrouillé 🔒. Le prompt système
+personnalisé, s’il y en a un, est conservé : l’ampoule l’ajoute, elle
+ne l’écrase pas. Ellie n’écrit pas dans le fichier : elle propose
+seulement.
 
-Pendant l’analyse, l’ampoule affiche un indicateur de chargement ; un
-nouveau clic annule. Les suggestions arrivent en **notifications
-empilables** (lisibles, fermables par ✕). Un clic sur une bulle ouvre le
-détail dans le panneau Ellie : **Copier** et **Insérer dans la note**
-exigent toujours un clic. Rien n’est modifié tout seul.
+Elle commence par une courte ouverture (un bonjour, ou ce qu’elle a
+remarqué dans le texte), puis des idées commentées et justifiées, en
+liste à puces. Pendant l’analyse, l’ampoule affiche un indicateur de
+chargement ; un nouveau clic annule. Les réponses arrivent en
+**notifications empilables** (lisibles, fermables par ✕) : l’ouverture
+occupe la première bulle, puis les idées (au plus 4 bulles ; au-delà,
+« … et N autres »). Un clic sur une bulle ouvre le détail dans le
+panneau Ellie : **Copier** et **Insérer dans la note** exigent toujours
+un clic. Rien n’est modifié tout seul.
 
 ## 6. Page de chat Ellie (barre latérale)
 
@@ -158,3 +172,9 @@ note dans l’écran Notes (pas de création automatique depuis la page).
   (cleartext) ; à traiter dans un build de test / une version future.
 - Le délai d’un tour de chat est de 5 minutes (chargement d’un modèle) ;
   15 secondes pour le test de connexion. Le bouton **Stop** annule.
+- Température et pénalité de répétition : si tu laisses « par défaut »,
+  rien n’est envoyé (le serveur décide). Ollama reçoit
+  `options.temperature` et `options.repeat_penalty`. L’API OpenAI / LM
+  Studio n’a pas de `repeat_penalty` : la pénalité est envoyée comme
+  `frequency_penalty` égal à (valeur − 1), l’équivalent le plus proche
+  (1 reste neutre des deux côtés).
