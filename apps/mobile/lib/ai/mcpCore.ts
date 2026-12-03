@@ -21,6 +21,7 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { decideAiAction, isVisibleToAi, type AiGatewaySettings, type AiJournalEntry } from './aiPolicy';
+import type { EllieSourceDeps } from './ellieSourceTypes';
 import {
   foldLoose,
   formatOverview,
@@ -65,6 +66,9 @@ export type McpDeps = {
   // arborescence compacte (dossiers + fichiers, plafonnée par maxListed).
   // Absent (passerelle MCP) : liste à plat récursive, comme avant.
   listDepthDefault?: number;
+  // Tâches, calendrier, vue graphique (Ellie seulement — la passerelle MCP
+  // externe ne les expose pas). Voir ellieSources.ts.
+  sources?: EllieSourceDeps;
 };
 
 // `relaxed` : la requête complète n'a rien donné, ce résultat vient du repli

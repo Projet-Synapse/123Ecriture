@@ -14,7 +14,7 @@
 
 import type { McpTrace } from './mcpCore';
 
-export type EllieStepKind = 'vault_search' | 'vault_read' | 'vault_list' | 'web_search' | 'other';
+export type EllieStepKind = 'vault_search' | 'vault_read' | 'vault_list' | 'web_search' | 'tasks' | 'calendar' | 'graph' | 'other';
 export type EllieStepStatus = 'running' | 'done' | 'error' | 'denied';
 
 // Une ligne de la liste dépliable d'une étape : un chemin (cliquable) et,
@@ -64,7 +64,7 @@ const DETAIL_MAX = 200;
 const LABEL_MAX = 400;
 const PATH_MAX = 300;
 
-const KINDS: EllieStepKind[] = ['vault_search', 'vault_read', 'vault_list', 'web_search', 'other'];
+const KINDS: EllieStepKind[] = ['vault_search', 'vault_read', 'vault_list', 'web_search', 'tasks', 'calendar', 'graph', 'other'];
 const STATUSES: EllieStepStatus[] = ['running', 'done', 'error', 'denied'];
 const DENIALS: EllieStepDenial[] = ['locked', 'outside', 'permission', 'disabled', 'other'];
 

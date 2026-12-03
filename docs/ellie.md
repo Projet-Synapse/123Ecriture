@@ -28,6 +28,8 @@ des mêmes règles : verrous 🔒, autorisations, dossiers autorisés, journal.
      page Ellie) et à l’ampoule 💡.
    - **Raisonnement** (réflexion visible, désactivé par défaut) et
      **🌐 Recherche web** (désactivée par défaut) : voir § 7.
+   - **📚 Sources** (✅ tâches, 📅 calendrier, 🕸 vue graphique ; activées
+     par défaut, une case chacune) : voir § 8.
 3. **Tester la connexion** (liste les modèles via `/api/tags` ou `/v1/models`,
    et affiche ce que le modèle annonce : outils, raisonnement).
 
@@ -339,9 +341,11 @@ cloud avec la conversation.
 
 ### Ajouter un outil à Ellie
 
-`registerEllieTool({ def, run, promptHint })` (`lib/ai/ellieChat.ts`) ajoute un
+`registerEllieTool({ def, run, promptHint, enabled })` (`lib/ai/ellieChat.ts`) ajoute un
 outil : sa définition pour le modèle, son exécution (renvoie `{ text, isError,
-trace? }`) et une ligne d’usage dans le prompt. `registerStepPresenter(nom, {
+trace? }`), une ligne d’usage dans le prompt et, si besoin, une condition
+`enabled` (case cochée…) : l’outil n’est proposé que si elle est vraie. Tâches,
+calendrier et graphe s’enregistrent ainsi (`lib/ai/ellieSources.ts`). `registerStepPresenter(nom, {
 start, finish })` (`lib/ai/ellieProcess.ts`) dit comment l’afficher dans la
 démarche (libellé, chemin cliquable, liste dépliable). La déduplication, le
 plafond d’appels, le budget de contexte et la réponse de secours s’appliquent
@@ -364,6 +368,107 @@ automatiquement à tout outil.
   reformuler (« cherche dans mes notes … ») aide. Chaque tour avec outils
   ajoute des aller-retours : compter plus de temps.
 
+## 8. Sources : tâches, calendrier, vue graphique (façon « notebook »)
+
+En plus du coffre et du web, Ellie peut interroger — **en lecture seule** — ce
+que 123Écriture sait de ton travail, pour **raisonner sur l’ensemble, citer ses
+sources et faire des liens** (l’esprit de NotebookLM, avec ton modèle local).
+Ces outils s’ajoutent aux précédents, dans la même boucle (8 appels au plus par
+réponse) et la même démarche visible.
+
+| Source | Outil | Ce qu’il répond |
+| --- | --- | --- |
+| ✅ Tâches | `list_tasks` | les tâches de **toutes** tes listes, filtrables : `list` (nom de liste), `status` (à faire par défaut, `done`, `all`), `due` (`overdue` en retard, `today`, `tomorrow`, `week` = 7 prochains jours, `none`, ou une date), `note` (tâches qui citent une note en `[[lien]]` ou la joignent), `query` (mot). En retard d’abord, sans échéance en dernier ; sous-tâches `1/2`, notes citées, pièces jointes. |
+| 📅 Calendrier | `list_events` | les évènements d’une période : `today`, `tomorrow`, `week` (lundi → dimanche), `next_week`, `month`, `next_7_days` (défaut), ou `from` / `to` (AAAA-MM-JJ ou JJ/MM/AAAA), `query`. Groupés par jour, triés par heure. |
+| 🕸 Vue graphique | `graph_links` | les notes **que cite** une note (liens sortants), celles **qui la citent** (rétroliens) et son **groupe de couleur** |
+| | `graph_neighbors` | les voisins à **profondeur 1 ou 2** (avec le sens du lien, et la note « par laquelle » on arrive à distance 2) |
+| | `graph_top` | les notes les **plus connectées**, du coffre ou d’un dossier (nombre de voisins, sortants, rétroliens) |
+| | `graph_orphans` | les notes **orphelines** (aucun lien entrant ni sortant), du coffre ou d’un dossier |
+| | `graph_group` | le **groupe de couleur** d’une note (couleur et requête, #272), ou, sans note, la légende des groupes avec leur effectif |
+
+Chaque réponse d’outil est **compacte** (une ligne par élément, 15 tâches /
+25 évènements / 25 liens par défaut, « +N autres » au-delà) et commence par un
+résumé chiffré. Les notes sont données sous la forme `[[Nom]] (chemin.md)` : le
+nom pour la citer, le chemin pour la lire avec `read_file`.
+
+### Consignes données au modèle
+
+Ajoutées au prompt même si tu l’as personnalisé : quand appeler chaque outil
+(« qu’ai-je à faire ? » → `list_tasks` ; « cette semaine ? » → `list_events` ;
+« qu’est-ce qui est lié à… ? » → `graph_*`), ne jamais deviner l’agenda ou les
+tâches, **`search` / `read_file` pour le CONTENU, `graph_*` pour la STRUCTURE**,
+la démarche conseillée pour comprendre un sujet (`search` → `graph_neighbors` sur
+la note centrale → `read_file` sur une ou deux voisines), **dire d’où vient
+chaque information** (tâche, évènement, note), **citer chaque note en
+`[[Nom]]`** avec le nom exact donné par l’outil, ne jamais inventer une tâche,
+un évènement ou un lien. La date du jour y figure (pour « aujourd’hui », « demain »).
+
+### Dans la démarche
+
+Chaque appel apparaît comme une étape, avec son icône et un résumé (jamais le
+détail des tâches ou des notes) :
+`✅ Tâches : liste « Roman », en retard` → `Tâches : 3 à faire, sur 12 (dont 9 à faire).` ;
+`📅 Calendrier : cette semaine` → `Calendrier : 4 évènement(s) cette semaine (…).` ;
+`🕸 Voisins de « Aelis » (profondeur 2)` → `Voisinage de « Aelis » (Roman/Aelis.md), profondeur 2 : 3 voisin(s) direct(s), 7 à distance 2.`
+
+### Permissions
+
+Paramètres → 🤖 IA / Passerelle → carte d’Ellie → **📚 Sources d’Ellie dans
+l’app** : une case par source (✅ Tâches, 📅 Calendrier, 🕸 Vue graphique).
+**Activées par défaut** : comme la lecture du coffre, ces données restent sur ton
+réseau (ton Ollama) — contrairement au web, désactivé par défaut. Décocher une
+source retire ses outils et ses consignes, et un appel forcé est refusé. Seul ce
+qui est décoché est enregistré (`aiChat.disabledSources`) ; il suit tes préférences.
+
+Au-delà des cases, **les mêmes règles que le reste** s’appliquent à chaque appel
+(réglages relus à chaque fois) :
+
+- passerelle activée **et** permission « Lire » accordée (« Demander » = refus,
+  comme partout) ;
+- **🕸 graphe** : l’index n’est construit que sur les notes **visibles** pour
+  l’IA. Une note verrouillée 🔒 ou hors des dossiers autorisés n’est ni lue,
+  ni comptée, ni citée, et n’est jamais l’extrémité d’un lien ;
+- **✅ tâches et 📅 calendrier** : une tâche ou un évènement n’appartient à aucun
+  dossier. Dès que tu limites l’IA à des **dossiers autorisés**, ces deux sources
+  lui restent **fermées** (refus expliqué). Sinon, un `[[lien]]` vers une note
+  verrouillée ou non autorisée, dans le texte d’une tâche ou d’un évènement, est
+  remplacé par « [note privée] » ;
+- chaque appel est écrit dans le **journal IA** (`list_tasks : …`,
+  `graph_links : …`), refus compris ;
+- l’**ampoule 💡** n’utilise aucune de ces sources ; la **passerelle MCP**
+  externe ne les expose pas (Ellie seulement).
+
+### Comment le graphe est calculé
+
+- Mêmes liens que la vue graphique : `[[Nom]]`, `[[dossier/Nom]]`, alias et ancres
+  ignorés, extension tolérée. À homonymes, la note du **même dossier** gagne (comme
+  au clic dans l’éditeur). Les liens sont **orientés** (sortants / rétroliens),
+  alors que le dessin de la vue graphique fusionne A→B et B→A ; le nombre de
+  « voisins » d’une note compte, comme dans la vue, chaque voisin une fois.
+- **Plus de limite à 500 notes** : la vue graphique n’en lit que 500 (lecture lente
+  sur Android) ; l’index d’Ellie en lit jusqu’à **3 000** (notes markdown seulement),
+  12 en parallèle. Au-delà, la réponse porte la mention « Index partiel : N notes
+  sur M ».
+- Mis en **cache** : une note est relue si sa date de modification change ; sur
+  Android (la date n’y est pas fiable) elle est gardée **2 minutes**. Le premier
+  appel d’un gros coffre peut donc être long (compter quelques secondes sur PC,
+  davantage sur téléphone) ; les suivants sont immédiats. Un changement de groupes
+  de couleur vide le cache.
+- Les notes de type toile, graphique, dessin ou code ne portent pas de `[[liens]]` :
+  elles ne sont pas dans l’index (la vue graphique, elle, les dessine).
+
+### Ce qu’il faut savoir d’un petit modèle
+
+Sept outils de plus : le modèle doit choisir parmi une dizaine. Un 7 b
+(`qwen2.5:7b`) appelle correctement un outil quand la question est nette
+(« mes tâches en retard », « qu’est-ce que j’ai demain ») ; il se trompe plus
+souvent quand il faut **enchaîner** (chercher, ouvrir le graphe, lire des voisines,
+recouper avec le calendrier) — avec 8 appels au plus par réponse, un raisonnement
+long est coupé. Il peut oublier un paramètre, choisir `search` au lieu d’un
+`graph_*`, ou citer une note sans le nom exact. Reformuler en nommant la source
+(« regarde mes tâches », « quelles notes sont liées à Aelis ? ») aide. Un modèle
+plus grand ou plus récent sera sensiblement meilleur sur ces enchaînements.
+
 ## Limites actuelles
 
 - Le panneau s’ouvre depuis l’éditeur (une note ouverte) ; la page Ellie
@@ -377,11 +482,15 @@ automatiquement à tout outil.
 - Au plus 20 notes jointes par message ; au-delà d’un budget de taille
   total, le contenu est tronqué avec un avertissement.
 - Pas d’écriture automatique, pas d’écran « Demander ».
+- Tâches, calendrier et graphe : lecture seule (§ 8). Ellie ne coche pas une
+  tâche et ne crée pas d’évènement. Pas de rappel ni de recherche dans les
+  pièces jointes des tâches (seulement leur nom).
 - Au plus 8 appels d’outils par réponse (les doublons ne comptent pas, mais
   3 doublons terminent la réponse) ; la recherche web ne lit que des
   extraits (pas de page entière) et DuckDuckGo peut refuser si on l’interroge
   trop (message clair). La recherche de l’outil `search` ne couvre pas les
-  tâches ni le calendrier, seulement les notes.
+  tâches ni le calendrier, seulement les notes : pour eux, `list_tasks` et
+  `list_events` (§ 8).
 - Le texte d’une note lue par un outil est coupé à 8 000 caractères (suite avec
   `offset`)
   (limite du contexte d’un petit modèle) ; le gros du coffre ne tient pas en

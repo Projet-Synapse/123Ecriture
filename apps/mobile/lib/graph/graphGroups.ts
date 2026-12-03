@@ -185,6 +185,33 @@ export function computeGroupMatches(
   });
 }
 
+// Rang du premier groupe qui reconnaît UNE note (−1 = aucun), pour qui n'a
+// pas toutes les notes en mémoire (outils graphe d'Ellie : on lit les notes
+// une à une et on ne garde pas leur contenu). Même parseur, même moteur
+// que computeGroupMatches : le résultat est identique. `compiled` vient de
+// compileGroupQuery (une fois par requête). `content` absent : un critère
+// de contenu ne reconnaît pas la note.
+export function classifyGraphEntry(
+  entry: GraphGroupEntry,
+  content: string | undefined,
+  compiled: readonly CompiledGroupQuery[],
+): number {
+  const docOf = createGraphDocResolver(content === undefined ? {} : { [entry.relPath]: content });
+  for (let i = 0; i < compiled.length; i += 1) {
+    const query = compiled[i];
+    if (!query) continue;
+    const doc = query.needsContent
+      ? docOf(entry)
+      : { relPath: entry.relPath, name: entry.name, fileName: entry.fileName, kind: entry.kind };
+    try {
+      if (matchDocument(doc, query.ast) !== null) return i;
+    } catch {
+      // Requête qui fait lever le moteur : ne reconnaît rien.
+    }
+  }
+  return -1;
+}
+
 //////// 3. Résolution : quel groupe pour quel nœud ////////////////////////
 
 // Rang du PREMIER groupe qui reconnaît le nœud (−1 = aucun).

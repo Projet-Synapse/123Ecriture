@@ -36,6 +36,7 @@ import {
   type EllieLiveProcess,
   type EllieStoredProcess,
 } from './ellieProcess';
+import { activeSourceIds, buildSourcesPrompt, SOURCE_TOOLS } from './ellieSources';
 import { foldLoose, normalizeFolderArg } from './vaultQuery';
 import { isWebSearchEnabled, formatWebResults, runWebSearch, webSearchProviderLabel } from './ellieWebSearch';
 import type { AiChatSettings } from './ellieSettings';
@@ -92,12 +93,24 @@ export type EllieExtraTool = {
   def: EllieToolDef;
   run: (args: Record<string, unknown>, env: EllieToolEnv) => Promise<EllieToolOutcome>;
   promptHint?: string;
+  // Outil proposé seulement si cette condition est vraie (case de la source
+  // cochée, dépendances présentes…). Absent : toujours proposé.
+  enabled?: (env: Pick<EllieToolEnv, 'settings' | 'vault'>) => boolean;
 };
 const extraTools = new Map<string, EllieExtraTool>();
 
 export function registerEllieTool(tool: EllieExtraTool): void {
   extraTools.set(tool.def.name, tool);
 }
+
+// Outils enregistrés actifs. Sans `env` (appel sans contexte), seulement ceux
+// qui n'ont pas de condition `enabled`.
+function activeExtraTools(env?: Pick<EllieToolEnv, 'settings' | 'vault'>): EllieExtraTool[] {
+  return [...extraTools.values()].filter((t) => (t.enabled ? (env ? t.enabled(env) : false) : true));
+}
+
+// Tâches, calendrier, vue graphique : sources d'Ellie (ellieSources.ts).
+for (const tool of SOURCE_TOOLS) registerEllieTool(tool);
 
 export const WEB_SEARCH_TOOL: EllieToolDef = {
   name: 'web_search',
@@ -110,8 +123,8 @@ export const WEB_SEARCH_TOOL: EllieToolDef = {
   },
 };
 
-export function ellieToolDefs(webEnabled: boolean): EllieToolDef[] {
-  const extra = [...extraTools.values()].map((t) => t.def);
+export function ellieToolDefs(webEnabled: boolean, env?: Pick<EllieToolEnv, 'settings' | 'vault'>): EllieToolDef[] {
+  const extra = activeExtraTools(env).map((t) => t.def);
   return [...ELLIE_TOOLS, ...(webEnabled ? [WEB_SEARCH_TOOL] : []), ...extra];
 }
 
@@ -155,14 +168,14 @@ export type EllieToolMode = 'native' | 'text';
 // Consignes d'usage des outils, AJOUTÉES au prompt (même si l'utilisatrice a
 // personnalisé le sien : un prompt qui ne parle pas des outils ne doit pas
 // empêcher Ellie de s’en servir). `text` = protocole de repli.
-export function buildEllieToolsPrompt(options: { web: boolean; mode: EllieToolMode; maxCalls?: number }): string {
+export function buildEllieToolsPrompt(options: { web: boolean; mode: EllieToolMode; maxCalls?: number; env?: Pick<EllieToolEnv, 'settings' | 'vault'> }): string {
   const max = options.maxCalls ?? ELLIE_MAX_TOOL_CALLS;
   const lines = [
     'OUTILS (lecture seule) :',
     '- search : cherche dans les noms et le contenu des notes ; list_files : montre un dossier (depth 2 = ses sous-dossiers aussi) ; read_file : lit une note.',
   ];
   if (options.web) lines.push('- web_search : cherche sur le web (extraits seulement).');
-  for (const tool of extraTools.values()) if (tool.promptHint) lines.push(`- ${tool.promptHint}`);
+  for (const tool of activeExtraTools(options.env)) if (tool.promptHint) lines.push(`- ${tool.promptHint}`);
   lines.push(
     'Règles : si la question porte sur les notes, les personnages, les lieux, le projet de l’utilisatrice, ou si tu ne trouves pas l’information dans le message, CHERCHE dans le coffre avant de répondre (puis lis la note la plus pertinente). ' +
       'Ne dis jamais que tu n’as pas accès au coffre. Ne cherche pas pour une simple salutation. ' +
@@ -295,14 +308,19 @@ export async function runEllieTurn(options: {
   const useTools = options.useTools !== false;
   const extras = options.allowExtras !== false;
   const webEnabled = useTools && extras && isWebSearchEnabled(options.settings);
-  const toolDefs = ellieToolDefs(webEnabled);
+  const toolEnv = { settings: options.settings, vault: options.vault };
+  const toolDefs = ellieToolDefs(webEnabled, toolEnv);
   const key = capabilityKey(options.settings);
   let mode: EllieToolMode = toolsUnsupported.has(key) ? 'text' : 'native';
   let think = extras && options.settings.reasoning === true && !thinkUnsupported.has(key);
   const notices: string[] = [];
   const consulted = options.consulted?.trim();
+  const sourcesPrompt = () => {
+    const block = buildSourcesPrompt(activeSourceIds(toolEnv));
+    return block ? `\n\n${block}` : '';
+  };
   const systemFor = () =>
-    useTools ? `${baseSystem}\n\n${buildEllieToolsPrompt({ web: webEnabled, mode })}${consulted ? `\n\n${consulted}` : ''}` : baseSystem;
+    useTools ? `${baseSystem}\n\n${buildEllieToolsPrompt({ web: webEnabled, mode, env: toolEnv })}${sourcesPrompt()}${consulted ? `\n\n${consulted}` : ''}` : baseSystem;
 
   const messages: EllieChatMessage[] = [
     { role: 'system', content: systemFor() },

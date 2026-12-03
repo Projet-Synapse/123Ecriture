@@ -8,6 +8,7 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
+import type { GraphGroup } from '../graph/graphGroups';
 import { searchVault, type VaultSearchSource } from '../search/vaultSearch';
 import { AI_JOURNAL_PATH, appendAiJournal, isVisibleToAi, parseAiJournal, type AiGatewaySettings, type AiJournalEntry } from './aiPolicy';
 import type { McpDeps, McpSearchHit } from './mcpCore';
@@ -115,9 +116,35 @@ export function appendEllieJournal(entry: AiJournalEntry): void {
 export function createRendererEllieVault(
   load: () => Promise<{ settings: AiGatewaySettings; locked: string[] }>,
   client: string,
+  // Groupes de couleur de la vue graphique (préférences), pour graph_group.
+  graphGroups?: () => GraphGroup[],
 ): McpDeps {
   return {
     load,
+    sources: {
+      readConfig: async (relPath) => {
+        const vault = typeof window !== 'undefined' ? window.vault : undefined;
+        if (!vault?.readNote) throw new Error('Coffre indisponible.');
+        return vault.readNote(relPath);
+      },
+      listTree: async () => {
+        const vault = typeof window !== 'undefined' ? window.vault : undefined;
+        return vault?.listTree ? vault.listTree() : [];
+      },
+      readNote: async (relPath) => {
+        const vault = typeof window !== 'undefined' ? window.vault : undefined;
+        if (!vault?.readNote) throw new Error('Coffre indisponible.');
+        return vault.readNote(relPath);
+      },
+      graphGroups,
+      vaultKey: async () => {
+        try {
+          return (await (typeof window !== 'undefined' ? window.vaults?.getActive() : undefined)) ?? 'default';
+        } catch {
+          return 'default';
+        }
+      },
+    },
     client,
     maxReadChars: ELLIE_TOOL_READ_MAX_CHARS,
     maxListed: ELLIE_TOOL_LIST_MAX,
