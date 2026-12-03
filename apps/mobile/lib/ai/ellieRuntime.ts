@@ -16,7 +16,7 @@
 
 import type { AiGatewaySettings } from './aiPolicy';
 import { runEllieTurn, type EllieNoteContext, type EllieTurnResult } from './ellieChat';
-import { emptyLiveProcess, type EllieLiveProcess } from './ellieProcess';
+import { consultedPrompt, emptyLiveProcess, type EllieLiveProcess } from './ellieProcess';
 import { applyRegeneratedReply } from './ellieRegenerate';
 import { formatEllieError, type EllieChatMessage, type EllieHttp } from './ellieClient';
 import type { AiChatSettings } from './ellieSettings';
@@ -251,6 +251,11 @@ async function runEllieTurnInBackground(
       attachments: options.attachments,
       http: options.http,
       vault: options.vault,
+      // Ce qu'Ellie a déjà consulté plus tôt (chemins seulement) : elle ne revoit
+      // pas les résultats d'outils d'un tour à l'autre.
+      consulted: consultedPrompt(
+        options.conversation.messages.filter((m) => m.role === 'assistant' && m.id !== options.replaceAssistantId).map((m) => m.process),
+      ),
       signal: ctrl.signal,
       onDelta: (full) => {
         if (seq !== generation) return;

@@ -10,6 +10,8 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
+import { registerStepPresenter } from './ellieProcess';
+
 export type SourceStepKind = 'tasks' | 'calendar' | 'graph';
 
 const KIND_OF: Record<string, SourceStepKind> = {
@@ -94,4 +96,14 @@ export function sourceStepLabel(name: string, args: Record<string, unknown>): st
 export function sourceResultDetail(text: string, max: number): string {
   const first = text.split('\n')[0] ?? '';
   return clip(first.replace(/\s*Aujourd’hui : .*$/, ''), max);
+}
+
+// Enregistre les présentateurs dans la démarche (registre de ellieProcess.ts) :
+// libellé avec icône pendant l'appel, résumé chiffré à la fin. Les refus et
+// erreurs passent par le résumé générique (statut « refusé » / « erreur »).
+for (const name of Object.keys(KIND_OF)) {
+  registerStepPresenter(name, {
+    start: (args) => ({ kind: KIND_OF[name], label: sourceStepLabel(name, args) ?? name }),
+    finish: (outcome) => ({ status: 'done', detail: sourceResultDetail(outcome.text, 120) }),
+  });
 }

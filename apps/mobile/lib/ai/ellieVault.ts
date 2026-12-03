@@ -14,10 +14,15 @@ import { AI_JOURNAL_PATH, appendAiJournal, isVisibleToAi, parseAiJournal, type A
 import type { McpDeps, McpSearchHit } from './mcpCore';
 import { relaxedWords, shouldRelax } from './vaultQuery';
 
-// Petit modèle local : un contexte de quelques milliers de mots. Une note
-// lue par Ellie est tronquée bien avant le plafond de la passerelle.
-export const ELLIE_TOOL_READ_MAX_CHARS = 20_000;
-export const ELLIE_TOOL_LIST_MAX = 200;
+// Petit modèle local : un contexte de 8 192 jetons (ellieClient.ts,
+// ELLIE_NUM_CTX), soit ~24 000 caractères en tout. Une note lue par Ellie est
+// tronquée bien avant le plafond de la passerelle (la suite se lit avec
+// `offset`), et une arborescence ne dépasse pas 80 lignes.
+export const ELLIE_TOOL_READ_MAX_CHARS = 8_000;
+export const ELLIE_TOOL_LIST_MAX = 80;
+// list_files montre par défaut le contenu IMMÉDIAT d'un dossier (dossiers puis
+// notes) ; `depth` (jusqu'à 3) descend dans les sous-dossiers.
+export const ELLIE_LIST_DEFAULT_DEPTH = 1;
 
 export function flattenVaultFiles(tree: VaultTreeNode[]): string[] {
   const out: string[] = [];
@@ -143,6 +148,7 @@ export function createRendererEllieVault(
     client,
     maxReadChars: ELLIE_TOOL_READ_MAX_CHARS,
     maxListed: ELLIE_TOOL_LIST_MAX,
+    listDepthDefault: ELLIE_LIST_DEFAULT_DEPTH,
     search: async (query, limit) => {
       const vault = typeof window !== 'undefined' ? window.vault : undefined;
       if (!vault?.listTree || !vault.readNote) return [];

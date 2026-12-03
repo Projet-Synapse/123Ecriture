@@ -12,18 +12,36 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
-import { sourceResultDetail, sourceStepKind, sourceStepLabel } from './ellieSourceSteps';
+import type { McpTrace } from './mcpCore';
 
 export type EllieStepKind = 'vault_search' | 'vault_read' | 'vault_list' | 'web_search' | 'tasks' | 'calendar' | 'graph' | 'other';
 export type EllieStepStatus = 'running' | 'done' | 'error' | 'denied';
 
+// Une ligne de la liste dépliable d'une étape : un chemin (cliquable) et,
+// pour un dossier, un court complément (« 4 fichiers »).
+export type EllieStepEntry = { path: string; folder?: boolean; info?: string };
+export type EllieStepDenial = 'locked' | 'outside' | 'permission' | 'disabled' | 'other';
+
 export type EllieStep = {
   id: string;
   kind: EllieStepKind;
+  // Libellé complet, chemin exact compris (« 📄 Lecture : A/B.md (3 200 caractères, complet) »).
   label: string;
   // Résumé du résultat (jamais le contenu d'une note).
   detail?: string;
   status: EllieStepStatus;
+  // Cible principale (dossier listé, note lue), cliquable ; elle apparaît dans `label`.
+  path?: string;
+  folder?: boolean;
+  // Chemins trouvés / listés (dépliable, plafonné) et nombre non conservés.
+  entries?: EllieStepEntry[];
+  more?: number;
+  // Recherche « mot par mot » (aucune note ne contenait tous les mots).
+  relaxed?: boolean;
+  truncated?: boolean;
+  // Même appel déjà fait dans ce tour : résultat réutilisé, pas relancé.
+  repeated?: boolean;
+  denial?: EllieStepDenial;
 };
 
 // Ce qui est enregistré avec une réponse (ellieStore.ts).
@@ -39,13 +57,32 @@ export type EllieLiveProcess = {
   reasoningLive: boolean;
 };
 
-export const ELLIE_STEPS_MAX = 12;
+export const ELLIE_STEPS_MAX = 24;
+export const ELLIE_STEP_ENTRIES_MAX = 40;
 export const ELLIE_REASONING_STORED_MAX = 6000;
 const DETAIL_MAX = 200;
-const LABEL_MAX = 140;
+const LABEL_MAX = 400;
+const PATH_MAX = 300;
 
 const KINDS: EllieStepKind[] = ['vault_search', 'vault_read', 'vault_list', 'web_search', 'tasks', 'calendar', 'graph', 'other'];
 const STATUSES: EllieStepStatus[] = ['running', 'done', 'error', 'denied'];
+const DENIALS: EllieStepDenial[] = ['locked', 'outside', 'permission', 'disabled', 'other'];
+
+function parseEntries(raw: unknown): EllieStepEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: EllieStepEntry[] = [];
+  for (const item of raw.slice(0, ELLIE_STEP_ENTRIES_MAX)) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Partial<EllieStepEntry>;
+    if (typeof e.path !== 'string' || !e.path.trim()) continue;
+    out.push({
+      path: clip(e.path, PATH_MAX),
+      ...(e.folder === true ? { folder: true } : {}),
+      ...(typeof e.info === 'string' && e.info.trim() ? { info: clip(e.info, 60) } : {}),
+    });
+  }
+  return out;
+}
 
 function clip(text: string, max: number): string {
   const flat = text.replace(/\s+/g, ' ').trim();
@@ -65,25 +102,164 @@ export function emptyLiveProcess(): EllieLiveProcess {
   return { steps: [], reasoning: '', reasoningLive: false };
 }
 
-// Libellé affiché pendant l'appel d'un outil.
-export function stepForCall(id: string, name: string, args: Record<string, unknown>): EllieStep {
-  // Tâches, calendrier, graphe (ellieSourceSteps.ts).
-  const sourceKind = sourceStepKind(name);
-  if (sourceKind) return { id, kind: sourceKind, label: sourceStepLabel(name, args) ?? name, status: 'running' };
-  switch (name) {
-    case 'search':
-      return { id, kind: 'vault_search', label: `🔎 Recherche dans le coffre : « ${clip(argText(args, 'query'), 80)} »`, status: 'running' };
-    case 'read_file':
-      return { id, kind: 'vault_read', label: `📄 Lecture de « ${clip(baseName(argText(args, 'path')), 80)} »`, status: 'running' };
-    case 'list_files': {
-      const folder = argText(args, 'folder');
-      return { id, kind: 'vault_list', label: folder ? `📁 Liste des fichiers de « ${clip(folder, 80)} »` : '📁 Liste des fichiers du coffre', status: 'running' };
+//////// Libellés des étapes (un « présentateur » par outil) /////////////////
+
+// Résultat d'un outil tel que la boucle d'Ellie le voit : texte renvoyé au
+// modèle + trace structurée (chemins, métadonnées — jamais le contenu).
+export type EllieToolOutcomeLike = { text: string; isError: boolean; trace?: McpTrace };
+
+// Un outil sait dire ce qu'il fait (`start`, pendant l'appel) et ce qu'il a
+// trouvé (`finish`, avec la trace). Les outils ajoutés plus tard (tâches,
+// calendrier, graphe…) s'enregistrent avec registerStepPresenter ; à défaut,
+// l'étape générique « 🛠 Outil … » + résumé du texte est utilisée.
+export type EllieStepPresenter = {
+  start: (args: Record<string, unknown>) => Pick<EllieStep, 'kind' | 'label'> & Partial<EllieStep>;
+  finish?: (outcome: EllieToolOutcomeLike, args: Record<string, unknown>) => Partial<EllieStep> | null;
+};
+
+const presenters = new Map<string, EllieStepPresenter>();
+
+export function registerStepPresenter(toolName: string, presenter: EllieStepPresenter): void {
+  presenters.set(toolName, presenter);
+}
+
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n.toLocaleString('fr-FR')} ${n > 1 ? many : one}`;
+}
+
+const DENIAL_TEXT: Record<EllieStepDenial, string> = {
+  locked: '🔒 verrouillé pour l’IA',
+  outside: '⛔ hors des dossiers autorisés',
+  permission: '⛔ permission refusée dans les réglages de l’IA',
+  disabled: '⛔ passerelle IA désactivée',
+  other: '⛔ refusé',
+};
+
+function entriesOf(trace: McpTrace): Pick<EllieStep, 'entries' | 'more'> {
+  const all = trace.entries ?? [];
+  const kept = all.slice(0, ELLIE_STEP_ENTRIES_MAX).map((e) => ({
+    path: clip(e.path, PATH_MAX),
+    ...(e.folder ? { folder: true } : {}),
+    ...(e.info ? { info: clip(e.info, 60) } : {}),
+  }));
+  const more = Math.max(0, Math.max(trace.total ?? 0, all.length) - kept.length);
+  return kept.length > 0 ? { entries: kept, ...(more > 0 ? { more } : {}) } : {};
+}
+
+function deniedPatch(prefix: string, target: string, trace: McpTrace, text: string, folder: boolean): Partial<EllieStep> {
+  const kind = trace.denied?.kind ?? 'other';
+  const reason = trace.denied?.reason ?? text.replace(/^Refusé\s*:\s*/i, '');
+  return {
+    status: 'denied',
+    label: `${prefix}${target} → refusé`,
+    detail: `${DENIAL_TEXT[kind]}${kind === 'other' ? ` : ${clip(reason, 120)}` : ''}`,
+    denial: kind,
+    ...(target ? { path: target, folder } : {}),
+  };
+}
+
+const LIST_PREFIX = '📂 Liste du dossier : ';
+const READ_PREFIX = '📄 Lecture : ';
+
+registerStepPresenter('list_files', {
+  start: (args) => {
+    const folder = normalizePath(argText(args, 'folder'));
+    return { kind: 'vault_list', label: `${LIST_PREFIX}${folder || 'racine du coffre'}`, ...(folder ? { path: folder, folder: true } : {}) };
+  },
+  finish: (o, args) => {
+    const t = o.trace;
+    const folder = normalizePath(argText(args, 'folder'));
+    const target = clip(t?.path ?? folder, PATH_MAX);
+    const where = target || 'racine du coffre';
+    const link = target ? { path: target, folder: true } : {};
+    if (!t) return null;
+    if (t.denied) return deniedPatch(LIST_PREFIX, target, t, o.text, true);
+    if (t.notFound) {
+      return {
+        status: 'done',
+        label: `${LIST_PREFIX}${where} → introuvable`,
+        detail: t.entries?.length ? 'Dossiers proches proposés à Ellie' : 'Dossier introuvable, vide ou non accessible',
+        ...link,
+        ...entriesOf(t),
+      };
     }
-    case 'web_search':
-      return { id, kind: 'web_search', label: `🌐 Recherche web : « ${clip(argText(args, 'query'), 80)} »`, status: 'running' };
-    default:
-      return { id, kind: 'other', label: `🛠 Outil « ${clip(name, 40)} »`, status: 'running' };
-  }
+    const total = t.total ?? 0;
+    const notes = t.notes ?? 0;
+    const folders = t.folders ?? 0;
+    const parts = [plural(folders, 'dossier'), plural(notes, 'note')];
+    // Liste à plat (passerelle, sans profondeur) : seul le total est fiable.
+    if (t.depth === undefined) parts.length = 0;
+    const details: string[] = [];
+    if (t.depth && t.depth > 1) details.push(`${t.depth} niveaux`);
+    if (t.truncated) details.push('liste tronquée (relancer sur un sous-dossier)');
+    if (t.hidden) details.push(`${plural(t.hidden, 'élément masqué', 'éléments masqués')} (🔒 verrouillés ou hors dossiers autorisés)`);
+    return {
+      status: 'done',
+      label: `${LIST_PREFIX}${where} → ${plural(total, 'élément')}${parts.length ? ` (${parts.join(', ')})` : ''}`,
+      detail: details.join(' · ') || undefined,
+      truncated: t.truncated || undefined,
+      ...link,
+      ...entriesOf(t),
+    };
+  },
+});
+
+registerStepPresenter('read_file', {
+  start: (args) => {
+    const path = normalizePath(argText(args, 'path'));
+    return { kind: 'vault_read', label: `${READ_PREFIX}${path || '…'}`, ...(path ? { path, folder: false } : {}) };
+  },
+  finish: (o, args) => {
+    const t = o.trace;
+    const asked = normalizePath(argText(args, 'path'));
+    const target = clip(t?.path ?? asked, PATH_MAX);
+    if (!t) return null;
+    if (t.denied) return deniedPatch(READ_PREFIX, target, t, o.text, false);
+    if (t.notFound) {
+      return {
+        status: 'error',
+        label: `${READ_PREFIX}${target} → introuvable`,
+        detail: t.entries?.length ? 'Notes aux noms proches proposées à Ellie' : undefined,
+        ...entriesOf(t),
+      };
+    }
+    if (t.chars === undefined) return { status: 'error', label: `${READ_PREFIX}${target} → ${clip(o.text, 80)}`, path: target, folder: false };
+    return {
+      status: 'done',
+      label: `${READ_PREFIX}${target} (${plural(t.chars, 'caractère')}, ${t.truncated ? 'tronqué' : 'complet'})`,
+      detail: t.correctedFrom ? `Chemin corrigé (demandé : ${clip(t.correctedFrom, 120)})` : undefined,
+      truncated: t.truncated || undefined,
+      path: target,
+      folder: false,
+    };
+  },
+});
+
+registerStepPresenter('search', {
+  start: (args) => ({ kind: 'vault_search', label: `🔎 Recherche : « ${clip(argText(args, 'query'), 80)} »` }),
+  finish: (o, args) => {
+    const t = o.trace;
+    const q = clip(t?.query ?? argText(args, 'query'), 80);
+    const prefix = `🔎 Recherche : « ${q} » → `;
+    if (!t) return null;
+    if (t.denied) return { ...deniedPatch(`🔎 Recherche : « ${q} »`, '', t, o.text, false), label: `${prefix}refusé` };
+    const n = t.total ?? 0;
+    return {
+      status: 'done',
+      label: `${prefix}${plural(n, 'résultat')}`,
+      detail: t.relaxed && n > 0 ? 'Mot par mot : aucune note ne contient tous les mots' : n === 0 ? 'Aucun résultat' : undefined,
+      relaxed: t.relaxed || undefined,
+      ...entriesOf(t),
+    };
+  },
+});
+
+registerStepPresenter('web_search', {
+  start: (args) => ({ kind: 'web_search', label: `🌐 Recherche web : « ${clip(argText(args, 'query'), 80)} »` }),
+});
+
+function normalizePath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
 }
 
 export function webHost(url: string): string {
@@ -91,13 +267,32 @@ export function webHost(url: string): string {
   return (m?.[1] ?? url).replace(/^www\./i, '');
 }
 
-// Résumé court du résultat, pour l'étape terminée.
+// Étape affichée pendant l'appel d'un outil.
+export function stepForCall(id: string, name: string, args: Record<string, unknown>): EllieStep {
+  const presenter = presenters.get(name);
+  if (presenter) {
+    const s = presenter.start(args);
+    return { ...s, id, label: clip(s.label, LABEL_MAX), status: 'running' };
+  }
+  return { id, kind: 'other', label: `🛠 Outil « ${clip(name, 40)} »`, status: 'running' };
+}
+
+// Étape terminée : libellé final (chemin exact, nombre d'éléments), liste
+// dépliable, refus. `outcome.trace` absent (outil sans trace) : résumé du texte.
+export function finishStep(step: EllieStep, name: string, args: Record<string, unknown>, outcome: EllieToolOutcomeLike): EllieStep {
+  const presenter = presenters.get(name);
+  const patch = outcome.isError && !outcome.trace?.denied && !outcome.trace?.notFound ? null : presenter?.finish?.(outcome, args) ?? null;
+  if (patch) return { ...step, ...patch, label: clip(patch.label ?? step.label, LABEL_MAX) };
+  const summary = summarizeToolResult(name, outcome.text, outcome.isError);
+  return { ...step, status: summary.status, detail: summary.detail };
+}
+
+// Résumé court du résultat À PARTIR DU TEXTE (outils sans trace, web, erreurs).
 export function summarizeToolResult(name: string, text: string, isError: boolean): { status: EllieStepStatus; detail: string } {
   if (isError) {
     const denied = /^Refusé/i.test(text);
     return { status: denied ? 'denied' : 'error', detail: clip(text.replace(/^Refusé\s*:\s*/i, ''), DETAIL_MAX) };
   }
-  if (sourceStepKind(name)) return { status: 'done', detail: sourceResultDetail(text, DETAIL_MAX) };
   if (name === 'search') {
     if (/^Aucun résultat/i.test(text)) return { status: 'done', detail: 'Aucun résultat' };
     const partial = /^ℹ️/.test(text);
@@ -106,7 +301,7 @@ export function summarizeToolResult(name: string, text: string, isError: boolean
     return { status: 'done', detail: `${paths.length} résultat${paths.length > 1 ? 's' : ''}${partial ? ' partiel' + (paths.length > 1 ? 's' : '') + ' (mot par mot)' : ''} : ${names}${paths.length > 3 ? '…' : ''}` };
   }
   if (name === 'read_file') {
-    const truncated = /… \(tronqué\)\s*$/.test(text);
+    const truncated = /… \(tronqué/.test(text);
     return { status: 'done', detail: `${text.length.toLocaleString('fr-FR')} caractères lus${truncated ? ' (tronqué)' : ''}` };
   }
   if (name === 'list_files') {
@@ -125,6 +320,17 @@ export function summarizeToolResult(name: string, text: string, isError: boolean
   return { status: 'done', detail: clip(text, DETAIL_MAX) };
 }
 
+// Étape « déjà consulté » : même appel qu'un appel précédent du tour.
+export function repeatedStep(base: EllieStep): EllieStep {
+  return {
+    ...base,
+    label: clip(`↩️ Déjà consulté : ${base.label.replace(/^\S+\s+/, '')}`, LABEL_MAX),
+    detail: 'Même appel déjà fait dans cette réponse : résultat réutilisé, pas relancé.',
+    status: 'done',
+    repeated: true,
+  };
+}
+
 export function statusIcon(status: EllieStepStatus): string {
   if (status === 'running') return '⏳';
   if (status === 'done') return '✓';
@@ -135,9 +341,10 @@ export function statusIcon(status: EllieStepStatus): string {
 // Forme enregistrée : étapes bornées, étapes encore « en cours » (arrêt,
 // fermeture de l'appli) marquées interrompues, raisonnement tronqué.
 export function toStoredProcess(live: { steps: readonly EllieStep[]; reasoning?: string }): EllieStoredProcess | undefined {
-  const steps = live.steps.slice(0, ELLIE_STEPS_MAX).map((s) =>
-    s.status === 'running' ? { ...s, status: 'error' as const, detail: 'interrompu' } : { ...s },
-  );
+  const steps = live.steps.slice(0, ELLIE_STEPS_MAX).map((s) => {
+    const kept = s.entries ? { ...s, entries: s.entries.slice(0, ELLIE_STEP_ENTRIES_MAX) } : { ...s };
+    return s.status === 'running' ? { ...kept, status: 'error' as const, detail: 'interrompu' } : kept;
+  });
   const reasoning = (live.reasoning ?? '').trim();
   if (steps.length === 0 && !reasoning) return undefined;
   const out: EllieStoredProcess = { steps };
@@ -157,12 +364,20 @@ export function parseStoredProcess(raw: unknown): EllieStoredProcess | undefined
       if (!item || typeof item !== 'object') continue;
       const s = item as Partial<EllieStep>;
       if (typeof s.label !== 'string' || !s.label.trim()) continue;
+      const entries = parseEntries(s.entries);
       steps.push({
         id: typeof s.id === 'string' ? s.id : `s${steps.length + 1}`,
         kind: KINDS.includes(s.kind as EllieStepKind) ? (s.kind as EllieStepKind) : 'other',
         label: clip(s.label, LABEL_MAX),
         detail: typeof s.detail === 'string' && s.detail.trim() ? clip(s.detail, DETAIL_MAX) : undefined,
         status: STATUSES.includes(s.status as EllieStepStatus) && s.status !== 'running' ? (s.status as EllieStepStatus) : 'done',
+        ...(typeof s.path === 'string' && s.path.trim() ? { path: clip(s.path, PATH_MAX), folder: s.folder === true } : {}),
+        ...(entries.length > 0 ? { entries } : {}),
+        ...(typeof s.more === 'number' && s.more > 0 ? { more: Math.floor(s.more) } : {}),
+        ...(s.relaxed === true ? { relaxed: true } : {}),
+        ...(s.truncated === true ? { truncated: true } : {}),
+        ...(s.repeated === true ? { repeated: true } : {}),
+        ...(DENIALS.includes(s.denial as EllieStepDenial) ? { denial: s.denial as EllieStepDenial } : {}),
       });
     }
   }
@@ -177,4 +392,47 @@ export function processSummary(process: EllieStoredProcess): string {
   if (n > 0) parts.push(`${n} étape${n > 1 ? 's' : ''}`);
   if (process.reasoning) parts.push('réflexion');
   return parts.join(' + ');
+}
+
+//////// Mémoire des consultations (chemins seulement) ///////////////////////
+
+// Chemins déjà consultés dans une suite d'étapes (dossiers listés, notes lues),
+// sans doublon. JAMAIS de contenu : uniquement ce que la démarche a gardé.
+export function consultedPaths(processes: readonly (EllieStoredProcess | undefined | null)[], max = 12): { folders: string[]; notes: string[] } {
+  const folders: string[] = [];
+  const notes: string[] = [];
+  for (const p of processes) {
+    for (const s of p?.steps ?? []) {
+      if (s.status !== 'done' || !s.path || s.repeated) continue;
+      if (s.kind === 'vault_list' && !folders.includes(s.path)) folders.push(s.path);
+      if (s.kind === 'vault_read' && !notes.includes(s.path)) notes.push(s.path);
+    }
+  }
+  return { folders: folders.slice(-max), notes: notes.slice(-max) };
+}
+
+// Bloc ajouté au prompt système d'un tour : ce qu'Ellie a déjà regardé plus
+// tôt dans la conversation (elle ne revoit pas les résultats d'outils).
+export function consultedPrompt(processes: readonly (EllieStoredProcess | undefined | null)[]): string {
+  const { folders, notes } = consultedPaths(processes);
+  if (folders.length === 0 && notes.length === 0) return '';
+  const lines = ['Déjà consulté plus tôt dans cette conversation (chemins seulement, tu n’en revois pas le contenu : relis une note si tu en as besoin) :'];
+  if (folders.length > 0) lines.push(`Dossiers listés : ${folders.join(' ; ')}`);
+  if (notes.length > 0) lines.push(`Notes lues : ${notes.join(' ; ')}`);
+  return lines.join('\n');
+}
+
+// Réponse de secours quand le modèle ne produit rien après ses recherches
+// (limite atteinte, modèle qui s'obstine à appeler des outils) : ce qui a été
+// consulté, sans inventer de contenu.
+export function fallbackSummary(steps: readonly EllieStep[], reason: 'limit' | 'empty'): string {
+  const done = steps.filter((s) => !s.repeated);
+  const head =
+    reason === 'limit'
+      ? 'J’ai atteint ma limite d’appels d’outils avant de pouvoir rédiger une vraie réponse. Voici ce que j’ai consulté :'
+      : 'Je n’ai pas réussi à rédiger de réponse après mes recherches. Voici ce que j’ai consulté :';
+  const lines = done.map((s) => `- ${s.label}${s.detail && s.status !== 'done' ? ` (${s.detail})` : ''}`);
+  const links = [...new Set(done.filter((s) => s.kind === 'vault_read' && s.status === 'done' && s.path).map((s) => s.path as string))]
+    .map((p) => `[[${baseName(p).replace(/\.mdx?$/i, '')}]]`);
+  return [head, ...lines, ...(links.length > 0 ? [`Notes lues : ${links.join(', ')}.`] : []), 'Dis-moi quelle note ou quel dossier approfondir et je continue.'].join('\n');
 }

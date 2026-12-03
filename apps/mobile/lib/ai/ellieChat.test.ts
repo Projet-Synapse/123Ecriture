@@ -304,9 +304,10 @@ describe('Ellie cherche d’elle-même dans le coffre', () => {
       ['vault_search', 'done'],
       ['vault_read', 'done'],
     ]);
-    expect(result.process?.steps[0].label).toBe('🔎 Recherche dans le coffre : « homme volant »');
-    expect(result.process?.steps[0].detail).toBe('1 résultat : Aelis.md');
-    expect(result.process?.steps[1].label).toBe('📄 Lecture de « Aelis.md »');
+    expect(result.process?.steps[0].label).toBe('🔎 Recherche : « homme volant » → 1 résultat');
+    expect(result.process?.steps[0].entries).toEqual([{ path: 'Persos/Aelis.md' }]);
+    expect(result.process?.steps[1].label).toBe('📄 Lecture : Persos/Aelis.md (26 caractères, complet)');
+    expect(result.process?.steps[1].path).toBe('Persos/Aelis.md');
     // En direct : l'étape apparaît « en cours » AVANT son résultat.
     const firstRunning = seen.findIndex((p) => p.steps[0]?.status === 'running');
     const firstDone = seen.findIndex((p) => p.steps[0]?.status === 'done');
@@ -341,7 +342,7 @@ describe('Ellie cherche d’elle-même dans le coffre', () => {
     expect(toolMessage).toContain('Public.md');
     expect(toolMessage).not.toContain('Privé/secret.md');
     expect(toolMessage).not.toContain('mot de passe');
-    expect(result.process?.steps[0].detail).toBe('1 résultat : Public.md');
+    expect(result.process?.steps[0].entries).toEqual([{ path: 'Public.md' }]);
   });
 
   it('la recherche riche du coffre ne LIT jamais une note verrouillée ni hors dossiers autorisés', async () => {
@@ -387,7 +388,7 @@ describe('Ellie cherche d’elle-même dans le coffre', () => {
   it(`s’arrête après ${ELLIE_MAX_TOOL_CALLS} appels d’outils puis répond sans outil`, async () => {
     const { deps } = vault([], { 'A.md': 'a' });
     const { http, sent } = fakeServer([
-      ...Array.from({ length: 10 }, () => () => ({ text: toolCall('search', { query: 'encore' }) })),
+      ...Array.from({ length: 12 }, (_, n) => () => ({ text: toolCall('search', { query: `encore ${n}` }) })),
     ]);
     // Après la limite, le serveur factice « insiste » encore : le dernier tour n'a plus d'outils.
     const finalAnswer = say('Voici ce que j’ai.');
@@ -405,7 +406,7 @@ describe('Ellie cherche d’elle-même dans le coffre', () => {
     expect(calls).toBe(ELLIE_MAX_TOOL_CALLS + 1);
     expect(sent.at(-1)?.body.tools).toBeUndefined();
     expect(result.content).toBe('Voici ce que j’ai.');
-    expect(JSON.stringify(sent.at(-1)?.body.messages)).toContain('Limite');
+    expect(JSON.stringify(sent.at(-1)?.body.messages)).toContain('limite de');
   });
 
   it('exécute au plus la limite d’appels même si le modèle en demande beaucoup d’un coup', async () => {
@@ -548,7 +549,7 @@ describe('modèle sans tool calling natif : repli en texte', () => {
     });
     expect(result.content).toBe('C’est Aelis.');
     expect(result.notices.join(' ')).toMatch(/pas d’outils natifs/);
-    expect(result.process?.steps[0]).toMatchObject({ kind: 'vault_search', status: 'done', detail: '1 résultat : Aelis.md' });
+    expect(result.process?.steps[0]).toMatchObject({ kind: 'vault_search', status: 'done', label: '🔎 Recherche : « homme volant » → 1 résultat' });
     // 1re requête (outils natifs, refusée) puis texte seul, avec le protocole dans le prompt.
     expect(sent[0].body.tools).toBeDefined();
     expect(sent[1].body.tools).toBeUndefined();

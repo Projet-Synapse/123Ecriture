@@ -4,6 +4,7 @@ import {
   createElectronEllieHttp,
   createFetchHttp,
   describeEllieCapabilities,
+  ELLIE_NUM_CTX,
   ellieChatRequestBody,
   getEllieModelCapabilities,
   isThinkingUnsupportedError,
@@ -144,14 +145,15 @@ describe('listEllieModels / testEllieConnection / streamEllieChat', () => {
   });
 
   it('n’envoie température et pénalité que si elles sont réglées, au bon champ selon le moteur', () => {
-    expect(ellieChatRequestBody(DEFAULT_AI_CHAT, [{ role: 'user', content: 'hi' }])).not.toHaveProperty('options');
+    // Ollama : seul le contexte est envoyé par défaut (voir ELLIE_NUM_CTX).
+    expect(ellieChatRequestBody(DEFAULT_AI_CHAT, [{ role: 'user', content: 'hi' }]).options).toEqual({ num_ctx: ELLIE_NUM_CTX });
     expect(ellieChatRequestBody(DEFAULT_AI_CHAT, [{ role: 'user', content: 'hi' }])).not.toHaveProperty('temperature');
 
     const ollama = ellieChatRequestBody(
       { ...DEFAULT_AI_CHAT, temperature: 0.9, repeatPenalty: 1.2 },
       [{ role: 'user', content: 'hi' }],
     );
-    expect(ollama.options).toEqual({ temperature: 0.9, repeat_penalty: 1.2 });
+    expect(ollama.options).toEqual({ num_ctx: ELLIE_NUM_CTX, temperature: 0.9, repeat_penalty: 1.2 });
     expect(ollama).not.toHaveProperty('temperature');
     expect(ollama).not.toHaveProperty('frequency_penalty');
 

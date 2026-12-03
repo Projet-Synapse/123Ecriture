@@ -4,7 +4,7 @@ import { DEFAULT_AI_GATEWAY, type AiGatewaySettings, type AiJournalEntry } from 
 import { buildEllieToolsPrompt, ellieToolDefs, resetEllieCapabilityCache, runEllieTurn } from './ellieChat';
 import type { EllieHttp } from './ellieClient';
 import { resetEllieGraphCache } from './ellieGraphIndex';
-import { stepForCall, summarizeToolResult, toStoredProcess, parseStoredProcess, type EllieLiveProcess } from './ellieProcess';
+import { finishStep, stepForCall, toStoredProcess, parseStoredProcess, type EllieLiveProcess } from './ellieProcess';
 import { DEFAULT_AI_CHAT, normalizeAiChat } from './ellieSettings';
 import { buildSourcesPrompt, enabledSources, normalizeDisabledSources, runSourceTool, sourceDenied, sourceToolDefs, ELLIE_SOURCES, type EllieSource } from './ellieSources';
 import type { EllieSourceDeps } from './ellieSourceTypes';
@@ -84,7 +84,14 @@ describe('registre et réglage', () => {
   it('ellieToolDefs ajoute les sources sans toucher aux outils existants', () => {
     const base = ellieToolDefs(false).map((d) => d.name);
     expect(base).toEqual(['list_files', 'read_file', 'search']);
-    expect(ellieToolDefs(true, ['tasks']).map((d) => d.name)).toEqual([...base, 'web_search', 'list_tasks']);
+    const env = (disabledSources: EllieSource[], withSources = true) => ({
+      settings: { ...DEFAULT_AI_CHAT, disabledSources },
+      vault: (withSources ? { sources: setup().ctx.sources } : {}) as McpDeps,
+    });
+    expect(ellieToolDefs(true, env(['calendar', 'graph'])).map((d) => d.name)).toEqual([...base, 'web_search', 'list_tasks']);
+    expect(ellieToolDefs(false, env([])).map((d) => d.name)).toHaveLength(base.length + 7);
+    // Hôte sans dépendances (passerelle, tests) : aucune source proposée.
+    expect(ellieToolDefs(false, env([], false)).map((d) => d.name)).toEqual(base);
   });
 
   it('les consignes disent quand utiliser chaque source, citer en [[Nom]] et donnent la date', () => {
@@ -97,7 +104,7 @@ describe('registre et réglage', () => {
     expect(text).toContain('jeu. 3 déc. 2026');
     expect(buildSourcesPrompt(['tasks'], NOW)).not.toMatch(/graph_/);
     expect(buildSourcesPrompt([], NOW)).toBe('');
-    expect(buildEllieToolsPrompt({ web: false, mode: 'native', sources: ['graph'], now: NOW })).toContain('STRUCTURE');
+    expect(buildSourcesPrompt(['graph'], NOW)).toContain('STRUCTURE');
     expect(buildEllieToolsPrompt({ web: false, mode: 'native' })).not.toContain('AUTRES SOURCES');
   });
 });
@@ -207,10 +214,11 @@ describe('démarche : icône et résumé', () => {
 
   it('le résumé est la 1re ligne chiffrée, sans le détail ni la date du jour', () => {
     const text = 'Tâches : 2 à faire, sur 5 (dont 4 à faire). Aujourd’hui : jeu. 3 déc.\n- ⚠ en retard · Écrire un secret';
-    const r = summarizeToolResult('list_tasks', text, false);
-    expect(r).toEqual({ status: 'done', detail: 'Tâches : 2 à faire, sur 5 (dont 4 à faire).' });
+    const step = stepForCall('s1', 'list_tasks', {});
+    const r = finishStep(step, 'list_tasks', {}, { text, isError: false });
+    expect(r).toMatchObject({ kind: 'tasks', status: 'done', label: '✅ Tâches', detail: 'Tâches : 2 à faire, sur 5 (dont 4 à faire).' });
     expect(r.detail).not.toContain('secret');
-    expect(summarizeToolResult('list_events', 'Refusé : source désactivée', true)).toMatchObject({ status: 'denied' });
+    expect(finishStep(stepForCall('s2', 'list_events', {}), 'list_events', {}, { text: 'Refusé : source désactivée', isError: true })).toMatchObject({ status: 'denied' });
   });
 
   it('les nouvelles étapes sont enregistrées et relues', () => {

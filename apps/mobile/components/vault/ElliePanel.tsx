@@ -107,6 +107,8 @@ type Props = {
   currentNote: EllieNoteContext | null;
   onInsertIntoNote?: (text: string) => void;
   onOpenWikilink?: (target: string) => void;
+  // Clic sur un chemin de la démarche (note : l'ouvre ; dossier : le révèle dans l'explorateur).
+  onOpenPath?: (path: string, isFolder: boolean) => void;
 };
 
 function toHistory(messages: EllieStoredMessage[]): EllieChatMessage[] {
@@ -188,7 +190,7 @@ function AttachmentChips({
 // en colonne fixe (en dessous : bouton « Historique », comme le panneau).
 const PAGE_WIDE_BREAKPOINT = 900;
 
-export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNote, onInsertIntoNote, onOpenWikilink }: Props) {
+export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNote, onInsertIntoNote, onOpenWikilink, onOpenPath }: Props) {
   const isPage = variant === 'page';
   const { width: windowWidth } = useWindowDimensions();
   const wide = isPage && windowWidth >= PAGE_WIDE_BREAKPOINT;
@@ -704,9 +706,10 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                     steps={runtime.process.steps}
                     reasoning={runtime.process.reasoning}
                     reasoningLive={runtime.process.reasoningLive}
+                    onOpenPath={onOpenPath}
                   />
                 ) : msg.role === 'assistant' && msg.process ? (
-                  <EllieProcessView theme={theme} name={chat.name} steps={msg.process.steps} reasoning={msg.process.reasoning} />
+                  <EllieProcessView theme={theme} name={chat.name} steps={msg.process.steps} reasoning={msg.process.reasoning} onOpenPath={onOpenPath} />
                 ) : null}
                 {isEllieInterruptedMessage(msg) && !regeneratingThis ? (
                   <Text style={{ color: theme.textMuted, fontSize: 12, fontStyle: 'italic' }}>réponse interrompue</Text>
@@ -782,6 +785,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                   steps={runtime.process.steps}
                   reasoning={runtime.process.reasoning}
                   reasoningLive={runtime.process.reasoningLive}
+                  onOpenPath={onOpenPath}
                 />
                 {draft ? <Text style={{ color: theme.text, fontSize, lineHeight }}>{draft}</Text> : null}
               </View>

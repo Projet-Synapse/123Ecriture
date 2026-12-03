@@ -30,7 +30,9 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { decideAiAction, isVisibleToAi, type AiGatewaySettings, type AiJournalEntry } from './aiPolicy';
+import type { EllieExtraTool, EllieToolEnv } from './ellieChat';
 import type { EllieToolDef } from './ellieClient';
+import './ellieSourceSteps';
 import { ELLIE_SOURCE_IDS, type EllieSource } from './ellieSourceIds';
 import type { EllieSourceDeps } from './ellieSourceTypes';
 import { loadEllieGraph } from './ellieGraphIndex';
@@ -87,6 +89,25 @@ export function sourceToolDefs(sources: readonly EllieSource[]): EllieToolDef[] 
   if (sources.includes('graph')) defs.push(...GRAPH_TOOL_DEFS.map((d) => ({ name: d.name, description: d.description, inputSchema: d.inputSchema as Record<string, unknown> })));
   return defs;
 }
+
+// Sources actives pour ce tour : cases cochées ET dépendances fournies par
+// l'hôte (`vault.sources` : absent hors de l'app, ex. passerelle MCP).
+export function activeSourceIds(env: Pick<EllieToolEnv, 'settings' | 'vault'>): EllieSource[] {
+  return env.vault.sources ? enabledSources(env.settings) : [];
+}
+
+// Les outils-sources, dans le registre d'outils d'Ellie (ellieChat.ts :
+// registerEllieTool). L'affichage dans la démarche : ellieSourceSteps.ts.
+export const SOURCE_TOOLS: EllieExtraTool[] = ELLIE_SOURCES.flatMap((src) =>
+  sourceToolDefs([src.id]).map((def): EllieExtraTool => ({
+    def,
+    enabled: (env) => activeSourceIds(env).includes(src.id),
+    run: (args, env) =>
+      env.vault.sources
+        ? runSourceTool(def.name, args, { load: env.vault.load, log: env.vault.log, client: env.vault.client, sources: env.vault.sources, enabled: enabledSources(env.settings) })
+        : Promise.resolve({ text: 'Refusé : source indisponible ici.', isError: true }),
+  })),
+);
 
 //////// 2. Consignes données au modèle //////////////////////////////////////
 

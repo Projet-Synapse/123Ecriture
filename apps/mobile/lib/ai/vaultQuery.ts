@@ -148,3 +148,80 @@ export function formatOverview(folder: string, ov: FolderOverview, total: number
   const head = lines.slice(0, cap + 1);
   return head.join('\n') + (lines.length > head.length ? `\n… (+${lines.length - head.length})` : '');
 }
+
+//////// Arborescence compacte (list_files avec profondeur) //////////////////
+
+export const MAX_TREE_DEPTH = 3;
+
+// Un élément de l'arborescence : chemin COMPLET (à recopier tel quel dans
+// read_file / list_files), niveau (1 = enfant direct du dossier demandé),
+// et pour un dossier le nombre de fichiers qu'il contient (récursif).
+export type TreeItem = { path: string; folder: boolean; level: number; files?: number };
+
+// Contenu de `folder` sur `depth` niveaux, à partir des seuls chemins
+// VISIBLES : à chaque niveau les dossiers d'abord (suivis de leur contenu),
+// puis les fichiers. L'ordre est stable (tri français).
+export function treeOf(folder: string, visiblePaths: readonly string[], depth: number): TreeItem[] {
+  const out: TreeItem[] = [];
+  const walk = (base: string, level: number) => {
+    const ov = overviewOf(base, visiblePaths);
+    for (const f of ov.folders) {
+      out.push({ path: f.path, folder: true, level, files: f.files });
+      if (level < depth) walk(f.path, level + 1);
+    }
+    for (const file of ov.files) out.push({ path: file, folder: false, level });
+  };
+  walk(folder, 1);
+  return out;
+}
+
+const NOTE_EXT = /\.(md|mdx|txt|canvas)$/i;
+
+export function isNotePath(path: string): boolean {
+  return NOTE_EXT.test(path);
+}
+
+// Texte renvoyé au modèle pour une arborescence (déjà plafonnée à `cap` lignes).
+export function formatTree(folder: string, items: readonly TreeItem[], cap: number, depth: number): string {
+  const where = normalizeFolderArg(folder) || 'racine du coffre';
+  const folders = items.filter((i) => i.folder).length;
+  const notes = items.filter((i) => !i.folder && isNotePath(i.path)).length;
+  const others = items.length - folders - notes;
+  const counts = [`${folders} dossier${folders > 1 ? 's' : ''}`, `${notes} note${notes > 1 ? 's' : ''}`];
+  if (others > 0) counts.push(`${others} autre${others > 1 ? 's' : ''} fichier${others > 1 ? 's' : ''}`);
+  const lines = [`📂 ${where} — ${items.length} élément${items.length > 1 ? 's' : ''} (${counts.join(', ')})`];
+  for (const item of items.slice(0, cap)) {
+    const pad = '  '.repeat(item.level - 1);
+    lines.push(
+      item.folder
+        ? `${pad}📁 ${item.path}/ (${item.files} fichier${(item.files ?? 0) > 1 ? 's' : ''})`
+        : `${pad}📄 ${item.path}`,
+    );
+  }
+  if (items.length > cap) {
+    lines.push(
+      `… (+${items.length - cap} éléments non listés : relance list_files sur un sous-dossier${depth > 1 ? ' ou avec depth: 1' : ''})`,
+    );
+  }
+  return lines.join('\n');
+}
+
+// Un chemin demandé à la main (apostrophe droite, casse, accents, « .md »
+// oublié) → le chemin RÉEL du coffre, s'il n'y en a qu'un. Évite qu'un
+// « Fichier introuvable » pour une simple apostrophe fasse boucler le modèle.
+export function resolveLoosePath(wanted: string, visiblePaths: readonly string[]): { match?: string; near: string[] } {
+  const key = foldLoose(normalizeFolderArg(wanted));
+  const stripExt = (p: string) => p.replace(/\.(md|mdx)$/i, '');
+  const exact = visiblePaths.filter((p) => foldLoose(p) === key || foldLoose(stripExt(p)) === stripExt(key));
+  if (exact.length === 1) return { match: exact[0], near: [] };
+  const base = stripExt(key.split('/').pop() ?? '');
+  const near: string[] = [];
+  if (base) {
+    for (const p of visiblePaths) {
+      const name = stripExt(foldLoose(p).split('/').pop() ?? '');
+      if (name === base || (base.length >= 4 && name.includes(base))) near.push(p);
+      if (near.length >= 5) break;
+    }
+  }
+  return { near: exact.length > 1 ? exact.slice(0, 5) : near };
+}
