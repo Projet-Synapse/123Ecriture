@@ -149,6 +149,15 @@ function Root() {
   }, []);
   const clearPendingOpenNote = useCallback(() => setPendingOpenRelPath(null), []);
 
+  // Dossier à révéler dans l'explorateur (clic sur un chemin de la démarche
+  // d'Ellie) : même mécanique que pendingOpenRelPath, pour les dossiers.
+  const [pendingOpenFolderRelPath, setPendingOpenFolderRelPath] = useState<string | null>(null);
+  const requestOpenFolder = useCallback((relPath: string) => {
+    setPendingOpenFolderRelPath(relPath);
+    setActiveId('notes');
+  }, []);
+  const clearPendingOpenFolder = useCallback(() => setPendingOpenFolderRelPath(null), []);
+
   const [pendingOpenTask, setPendingOpenTask] = useState<{ taskListId: string; taskId: string } | null>(null);
   const requestOpenTask = useCallback((taskListId: string, taskId: string) => {
     setPendingOpenTask({ taskListId, taskId });
@@ -201,6 +210,8 @@ function Root() {
       <NotesScreen
         pendingOpenRelPath={pendingOpenRelPath}
         onOpenedPendingNote={clearPendingOpenNote}
+        pendingOpenFolderRelPath={pendingOpenFolderRelPath}
+        onOpenedPendingFolder={clearPendingOpenFolder}
         onRequestOpenTask={requestOpenTask}
         onRequestOpenCalendarDate={requestOpenCalendarDate}
         onRegisterActions={registerNotesActions}
@@ -247,7 +258,7 @@ function Root() {
       />
     );
   } else if (activeId === 'ellie') {
-    content = <EllieScreen onRequestOpenNote={requestOpenNote} onOpenSettings={() => setActiveId('settings')} />;
+    content = <EllieScreen onRequestOpenNote={requestOpenNote} onRequestOpenFolder={requestOpenFolder} onOpenSettings={() => setActiveId('settings')} />;
   } else if (activeId === 'settings') {
     content = <SettingsScreen />;
   }

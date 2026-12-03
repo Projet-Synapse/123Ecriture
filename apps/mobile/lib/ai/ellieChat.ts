@@ -28,18 +28,34 @@ import {
 } from './ellieClient';
 import {
   emptyLiveProcess,
+  fallbackSummary,
+  finishStep,
+  repeatedStep,
   stepForCall,
-  summarizeToolResult,
   toStoredProcess,
   type EllieLiveProcess,
   type EllieStoredProcess,
 } from './ellieProcess';
+import { foldLoose, normalizeFolderArg } from './vaultQuery';
 import { isWebSearchEnabled, formatWebResults, runWebSearch, webSearchProviderLabel } from './ellieWebSearch';
 import type { AiChatSettings } from './ellieSettings';
-import { MCP_MAX_READ_BYTES, MCP_TOOLS, runVaultAiTool, type McpDeps } from './mcpCore';
+import { MCP_MAX_READ_BYTES, MCP_TOOLS, runVaultAiToolDetailed, type McpDeps, type McpTrace } from './mcpCore';
 
-// Appels d'outils au plus par réponse, puis réponse finale sans outil.
-export const ELLIE_MAX_TOOL_CALLS = 5;
+// Appels d'outils (réellement exécutés) au plus par réponse, puis réponse
+// finale sans outil. 8 : assez pour lister un dossier, descendre dans deux
+// sous-dossiers et lire quelques notes ; au-delà, un petit modèle local se
+// perd et le temps de réponse explose (chaque tour relit tout le contexte).
+export const ELLIE_MAX_TOOL_CALLS = 8;
+// Appels IDENTIQUES à un appel déjà fait dans le tour : on ne les relance pas
+// (résultat réutilisé) ; au bout de 3, Ellie doit conclure.
+export const ELLIE_MAX_REPEATS = 3;
+// Total de texte d'outils renvoyé au modèle par réponse. Ollama n'alloue par
+// défaut que 4 096 jetons de contexte sur un GPU < 24 Go : au-delà, il jette
+// SILENCIEUSEMENT le début de la conversation (consignes, question) et le modèle
+// se met à tourner en rond (voir docs/ellie.md).
+export const ELLIE_TOOL_BUDGET_CHARS = 12_000;
+const ELLIE_MIN_RESULT_CHARS = 1_500;
+const ELLIE_REPEAT_ECHO_CHARS = 2_000;
 export const ELLIE_NOTE_MAX_CHARS = MCP_MAX_READ_BYTES;
 
 const SEARCH_DESCRIPTION =
@@ -48,12 +64,40 @@ const SEARCH_DESCRIPTION =
   '"phrase exacte" entre guillemets ; OR pour l’un ou l’autre ; ' +
   '-mot pour exclure ; tag:#mot, file:nom, path:dossier. Renvoie des chemins et des extraits : lis ensuite la note avec read_file.';
 
+const LIST_DESCRIPTION =
+  'Montre le contenu d’un dossier du coffre : sous-dossiers (avec leur nombre de fichiers) et notes, avec leur chemin COMPLET à recopier tel quel. ' +
+  'Sans dossier : la racine du coffre. `depth` (1 à 3) descend dans les sous-dossiers : depth 2 montre un dossier ET ses sous-dossiers en un seul appel. ' +
+  'Ne relance jamais deux fois le même dossier.';
+
+const READ_DESCRIPTION =
+  'Lit une note du coffre (chemin complet tel que renvoyé par search ou list_files). Une note longue est tronquée : le message indique alors l’`offset` pour lire la suite. Ne relis jamais deux fois la même note.';
+
+const DESCRIPTIONS: Record<string, string> = { search: SEARCH_DESCRIPTION, list_files: LIST_DESCRIPTION, read_file: READ_DESCRIPTION };
+
 // Outils du coffre (mêmes noms que la passerelle MCP).
 export const ELLIE_TOOLS: EllieToolDef[] = MCP_TOOLS.map((tool) => ({
   name: tool.name,
-  description: tool.name === 'search' ? SEARCH_DESCRIPTION : tool.description,
+  description: DESCRIPTIONS[tool.name] ?? tool.description,
   inputSchema: tool.inputSchema,
 }));
+
+//////// Registre d'outils supplémentaires //////////////////////////////////
+
+export type EllieToolOutcome = { text: string; isError: boolean; trace?: McpTrace };
+export type EllieToolEnv = { settings: AiChatSettings; http: EllieHttp; vault: McpDeps; signal?: AbortSignal };
+// Un outil ajouté à Ellie (tâches, calendrier, graphe…) : sa définition pour
+// le modèle, son exécution, et une phrase d'usage ajoutée au prompt. Son
+// affichage dans la démarche : registerStepPresenter (ellieProcess.ts).
+export type EllieExtraTool = {
+  def: EllieToolDef;
+  run: (args: Record<string, unknown>, env: EllieToolEnv) => Promise<EllieToolOutcome>;
+  promptHint?: string;
+};
+const extraTools = new Map<string, EllieExtraTool>();
+
+export function registerEllieTool(tool: EllieExtraTool): void {
+  extraTools.set(tool.def.name, tool);
+}
 
 export const WEB_SEARCH_TOOL: EllieToolDef = {
   name: 'web_search',
@@ -67,7 +111,8 @@ export const WEB_SEARCH_TOOL: EllieToolDef = {
 };
 
 export function ellieToolDefs(webEnabled: boolean): EllieToolDef[] {
-  return webEnabled ? [...ELLIE_TOOLS, WEB_SEARCH_TOOL] : ELLIE_TOOLS;
+  const extra = [...extraTools.values()].map((t) => t.def);
+  return [...ELLIE_TOOLS, ...(webEnabled ? [WEB_SEARCH_TOOL] : []), ...extra];
 }
 
 export type EllieNoteContext = { relPath: string; name: string; content: string };
@@ -114,15 +159,18 @@ export function buildEllieToolsPrompt(options: { web: boolean; mode: EllieToolMo
   const max = options.maxCalls ?? ELLIE_MAX_TOOL_CALLS;
   const lines = [
     'OUTILS (lecture seule) :',
-    '- search : cherche dans les noms et le contenu des notes du coffre ; list_files : liste les fichiers ; read_file : lit une note.',
+    '- search : cherche dans les noms et le contenu des notes ; list_files : montre un dossier (depth 2 = ses sous-dossiers aussi) ; read_file : lit une note.',
   ];
   if (options.web) lines.push('- web_search : cherche sur le web (extraits seulement).');
+  for (const tool of extraTools.values()) if (tool.promptHint) lines.push(`- ${tool.promptHint}`);
   lines.push(
     'Règles : si la question porte sur les notes, les personnages, les lieux, le projet de l’utilisatrice, ou si tu ne trouves pas l’information dans le message, CHERCHE dans le coffre avant de répondre (puis lis la note la plus pertinente). ' +
       'Ne dis jamais que tu n’as pas accès au coffre. Ne cherche pas pour une simple salutation. ' +
       'Cherche avec 1 à 3 mots-clés courts, pas avec la phrase de l’utilisatrice. Si search ne trouve rien, NE CONCLUS PAS que la note ou le projet n’existe pas : appelle list_files sans dossier pour voir les dossiers du coffre, puis list_files sur le dossier qui correspond, et lis les notes utiles. ' +
-      'Quand l’utilisatrice parle d’un projet ou d’un dossier, commence par list_files pour voir son organisation. ' +
-      `Tu disposes de ${max} appels d’outils au plus par réponse ; ensuite, réponds. ` +
+      'Quand l’utilisatrice parle d’un projet ou d’un dossier, commence par list_files (depth 2) pour voir son organisation. ' +
+      'Recopie les chemins EXACTEMENT comme les outils te les ont donnés. ' +
+      'NE RÉPÈTE JAMAIS un appel : si tu as déjà listé un dossier, lu une note ou fait une recherche, le résultat est plus haut dans la conversation, utilise-le. Chaque nouvel appel doit apporter quelque chose de nouveau (autre dossier, autre note, autre mot-clé). ' +
+      `Tu disposes de ${max} appels d’outils au plus par réponse. Dès que tu as assez d’éléments, ARRÊTE d’appeler des outils et réponds : résume ce que tu as trouvé, et dis franchement ce que tu n’as pas pu vérifier. ` +
       'Quand tu t’appuies sur une note, cite-la avec un lien [[Nom de la note]]. N’invente jamais le contenu d’une note.',
   );
   if (options.web) {
@@ -133,7 +181,7 @@ export function buildEllieToolsPrompt(options: { web: boolean; mode: EllieToolMo
       'Pour appeler un outil, écris UNE SEULE ligne, seule, en dernier, sans rien après :',
       '[OUTIL] nom_de_l_outil {"paramètre":"valeur"}',
       'Exemple : [OUTIL] search {"query":"homme volant"}',
-      'Le résultat te sera donné dans le message suivant ; continue alors, ou réponds.',
+      'Le résultat te sera donné dans le message suivant ; continue alors, ou réponds. Ne réécris jamais une ligne [OUTIL] déjà utilisée.',
     );
   }
   return lines.join('\n');
@@ -224,6 +272,9 @@ export async function runEllieTurn(options: {
   // false = pas de recherche web ni de raisonnement pour ce tour (ampoule 💡 :
   // une analyse de note doit rester rapide et locale).
   allowExtras?: boolean;
+  // Ce qu'Ellie a déjà consulté plus tôt dans la conversation (chemins
+  // seulement, voir consultedPrompt) : évite de relister / relire à chaque tour.
+  consulted?: string;
 }): Promise<EllieTurnResult> {
   if (!options.gateway.enabled) {
     throw new Error('L’IA n’est pas activée. Va dans Paramètres → 🤖 IA / Passerelle et coche « Activer la passerelle IA ».');
@@ -249,7 +300,9 @@ export async function runEllieTurn(options: {
   let mode: EllieToolMode = toolsUnsupported.has(key) ? 'text' : 'native';
   let think = extras && options.settings.reasoning === true && !thinkUnsupported.has(key);
   const notices: string[] = [];
-  const systemFor = () => (useTools ? `${baseSystem}\n\n${buildEllieToolsPrompt({ web: webEnabled, mode })}` : baseSystem);
+  const consulted = options.consulted?.trim();
+  const systemFor = () =>
+    useTools ? `${baseSystem}\n\n${buildEllieToolsPrompt({ web: webEnabled, mode })}${consulted ? `\n\n${consulted}` : ''}` : baseSystem;
 
   const messages: EllieChatMessage[] = [
     { role: 'system', content: systemFor() },
@@ -267,9 +320,18 @@ export async function runEllieTurn(options: {
   };
 
   let calls = 0;
+  let repeats = 0;
+  let toolChars = 0;
+  let callSeq = 0;
+  // Pourquoi on passe à la réponse finale (plus d'outils) : limite d'appels,
+  // appels répétés, ou contexte du modèle plein.
+  let wrapUp: 'limit' | 'repeats' | 'budget' | null = null;
+  // Appels déjà faits dans ce tour → leur résultat (pour ne jamais relancer deux fois).
+  const seen = new Map<string, string>();
+  const defaultDepth = options.vault.listDepthDefault;
   let last = { content: '', toolCalls: [] as EllieToolCall[], thinking: '' };
-  for (let round = 0; round < ELLIE_MAX_TOOL_CALLS + 2; round += 1) {
-    const toolsAllowed = useTools && calls < ELLIE_MAX_TOOL_CALLS;
+  for (let round = 0; round < ELLIE_MAX_TOOL_CALLS + ELLIE_MAX_REPEATS + 2; round += 1) {
+    const toolsAllowed = useTools && wrapUp === null;
     currentThinking = '';
     live.reasoningLive = false;
     // Jusqu'à 3 tentatives : repli « sans raisonnement » puis « sans outils natifs ».
@@ -285,7 +347,7 @@ export async function runEllieTurn(options: {
               live.reasoningLive = false;
               emitProcess();
             }
-            options.onDelta?.(mode === 'text' ? stripTextToolCall(full) : full);
+            options.onDelta?.(stripStrayToolCalls(mode === 'text' ? stripTextToolCall(full) : full));
           },
           onThinking: (full) => {
             currentThinking = full;
@@ -329,41 +391,71 @@ export async function runEllieTurn(options: {
     }
     if (!toolsAllowed || requested.length === 0) break;
 
+    // Identifiants UNIQUES sur tout le tour : Ollama n'en fournit pas et les
+    // numéros repartaient de 0 à chaque tour de boucle (OpenAI / LM Studio ne
+    // pouvaient plus relier un résultat à son appel).
+    const calledAs = requested.map((call) => ({ ...call, id: `call_${(callSeq += 1)}` }));
     const results: { call: EllieToolCall; text: string }[] = [];
-    for (const call of requested) {
+    for (const call of calledAs) {
       if (options.signal?.aborted) throw abortError();
+      const stepId = `s${live.steps.length + 1}`;
+      const callKeyText = callKey(call.name, call.arguments, defaultDepth);
+      const prior = seen.get(callKeyText);
+      if (prior !== undefined) {
+        // Même appel qu'un appel déjà fait : on ne le relance pas.
+        repeats += 1;
+        live.steps.push(repeatedStep({ ...stepForCall(stepId, call.name, call.arguments), status: 'done' }));
+        emitProcess();
+        results.push({ call, text: `${ALREADY_SEEN}\n${clipText(prior, ELLIE_REPEAT_ECHO_CHARS)}` });
+        continue;
+      }
       if (calls >= ELLIE_MAX_TOOL_CALLS) {
         results.push({ call, text: `Limite de ${ELLIE_MAX_TOOL_CALLS} appels d’outils atteinte : réponds maintenant avec ce que tu as trouvé.` });
         continue;
       }
       calls += 1;
-      const step = stepForCall(`s${calls}`, call.name, call.arguments);
+      const step = stepForCall(stepId, call.name, call.arguments);
       live.steps.push(step);
       emitProcess();
       const outcome = await runEllieTool(call, options, webEnabled);
-      const summary = summarizeToolResult(call.name, outcome.text, outcome.isError);
-      step.status = summary.status;
-      step.detail = summary.detail;
+      // Le texte renvoyé au modèle tient dans ce qui reste du budget de contexte.
+      const room = Math.max(ELLIE_MIN_RESULT_CHARS, ELLIE_TOOL_BUDGET_CHARS - toolChars);
+      const clipped = outcome.text.length > room;
+      const fitted = clipped ? `${outcome.text.slice(0, room)}\n… (résultat tronqué pour tenir dans le contexte du modèle)` : outcome.text;
+      // L'étape dit ce que le modèle a VRAIMENT reçu (lecture coupée pour le contexte = « tronqué »).
+      const shown: EllieToolOutcome =
+        clipped && outcome.trace?.chars !== undefined ? { ...outcome, trace: { ...outcome.trace, truncated: true, chars: Math.min(outcome.trace.chars, room) } } : outcome;
+      live.steps[live.steps.length - 1] = finishStep(step, call.name, call.arguments, shown);
       emitProcess();
-      results.push({ call, text: outcome.text });
+      toolChars += fitted.length;
+      seen.set(callKeyText, fitted);
+      results.push({ call, text: fitted });
     }
-    if (calls >= ELLIE_MAX_TOOL_CALLS && results.length > 0) {
-      const tail = results[results.length - 1];
-      tail.text = `${tail.text}\n\n(Limite de ${ELLIE_MAX_TOOL_CALLS} appels d’outils atteinte : réponds maintenant avec ce que tu as trouvé.)`;
-    }
+    if (calls >= ELLIE_MAX_TOOL_CALLS) wrapUp = 'limit';
+    else if (repeats >= ELLIE_MAX_REPEATS) wrapUp = 'repeats';
+    else if (toolChars >= ELLIE_TOOL_BUDGET_CHARS) wrapUp = 'budget';
     if (mode === 'text') {
-      messages.push({ role: 'assistant', content: `${spoken ? `${spoken}\n` : ''}[OUTIL] ${requested[0].name} ${JSON.stringify(requested[0].arguments)}` });
+      messages.push({ role: 'assistant', content: `${spoken ? `${spoken}\n` : ''}[OUTIL] ${calledAs[0].name} ${JSON.stringify(calledAs[0].arguments)}` });
       for (const r of results) {
         messages.push({ role: 'user', content: `Résultat de l’outil ${r.call.name} :\n${r.text}` });
       }
     } else {
-      messages.push(...toolMessages(requested, results, spoken));
+      messages.push(...toolMessages(calledAs, results, spoken));
     }
+    // Plus d'outils : consigne claire de conclure (avec ce qui a été trouvé).
+    if (wrapUp) messages.push({ role: 'user', content: WRAP_UP_MESSAGE[wrapUp](ELLIE_MAX_TOOL_CALLS) });
     options.onDelta?.('');
   }
-  messages.push({ role: 'assistant', content: last.content });
+  // Un modèle qui s'obstine à écrire un appel d'outil (alors qu'il n'y en a plus)
+  // ne doit pas laisser une réponse vide ou un JSON brut.
+  let finalContent = stripStrayToolCalls(last.content);
+  if (!finalContent && live.steps.length > 0) {
+    finalContent = fallbackSummary(live.steps, wrapUp === 'limit' || wrapUp === 'repeats' || wrapUp === 'budget' ? 'limit' : 'empty');
+    options.onDelta?.(finalContent);
+  }
+  messages.push({ role: 'assistant', content: finalContent });
   return {
-    content: last.content,
+    content: finalContent,
     messages,
     attachmentWarnings: [...resolved.denied.map((d) => `La note « ${d.ref.name} » n’a pas été jointe : ${d.reason}`), ...resolved.warnings],
     attached: resolved.attached,
@@ -373,12 +465,61 @@ export async function runEllieTurn(options: {
   };
 }
 
-// Exécute un outil : coffre (mêmes décisions que la passerelle) ou web.
+//////// 4. Boucle : doublons, consigne finale, appels égarés //////////////////
+
+const ALREADY_SEEN = 'ℹ️ Déjà consulté dans cette réponse (même appel) : voici le même résultat. Ne le redemande pas : utilise-le, passe à autre chose, ou réponds.';
+
+const WRAP_UP_MESSAGE: Record<'limit' | 'repeats' | 'budget', (max: number) => string> = {
+  limit: (max) =>
+    `Consigne de l’application : tu as atteint la limite de ${max} appels d’outils. N’appelle plus aucun outil. Réponds maintenant à la demande de l’utilisatrice avec ce que tu as trouvé : résume les informations utiles (cite les notes avec [[Nom]]), puis dis clairement ce que tu n’as pas pu explorer.`,
+  repeats: () =>
+    'Consigne de l’application : tu répètes les mêmes appels d’outils. N’appelle plus aucun outil. Réponds maintenant avec ce que tu as déjà trouvé (cite les notes avec [[Nom]]) et dis clairement ce qui te manque.',
+  budget: () =>
+    'Consigne de l’application : le contexte du modèle est plein. N’appelle plus aucun outil. Réponds maintenant avec ce que tu as déjà trouvé (cite les notes avec [[Nom]]) et propose à l’utilisatrice d’approfondir un point précis.',
+};
+
+function clipText(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}\n… (suite tronquée)` : text;
+}
+
+// Clé d'un appel pour détecter les doublons : casse, accents, apostrophes,
+// « .md » et barres finales ignorés (« L’homme volant/ » = « l'homme volant »).
+export function callKey(name: string, args: Record<string, unknown>, defaultDepth?: number): string {
+  const text = (v: unknown) => (typeof v === 'string' ? foldLoose(v).replace(/\s+/g, ' ').trim() : '');
+  switch (name) {
+    case 'list_files': {
+      const d = Math.floor(Number(args.depth));
+      return `list_files|${foldLoose(normalizeFolderArg(typeof args.folder === 'string' ? args.folder : ''))}|${d >= 1 ? Math.min(d, 3) : (defaultDepth ?? 0)}`;
+    }
+    case 'read_file':
+      return `read_file|${foldLoose(normalizeFolderArg(typeof args.path === 'string' ? args.path : '')).replace(/\.mdx?$/i, '')}|${Math.max(0, Math.floor(Number(args.offset)) || 0)}`;
+    case 'search':
+    case 'web_search':
+      return `${name}|${text(args.query)}|${Math.floor(Number(args.limit)) || 0}`;
+    default:
+      return `${name}|${JSON.stringify(Object.keys(args).sort().map((k) => [k, typeof args[k] === 'string' ? text(args[k]) : args[k]]))}`;
+  }
+}
+
+// Appels d'outils écrits EN TEXTE dans une réponse (qwen : <tool_call>…</tool_call>,
+// ligne [OUTIL], ou objet JSON {"name":…,"arguments":…} seul) : jamais montrés
+// comme réponse.
+export function stripStrayToolCalls(content: string): string {
+  let out = content.replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/g, '');
+  const at = out.indexOf('[OUTIL]');
+  if (at !== -1) out = out.slice(0, at);
+  const bare = out.trim();
+  if (/^```(json)?\s*\{[\s\S]*"name"[\s\S]*"arguments"[\s\S]*\}\s*```$/.test(bare) || /^\{\s*"name"\s*:[\s\S]*"arguments"\s*:[\s\S]*\}$/.test(bare)) return '';
+  return out.trimEnd();
+}
+
+// Exécute un outil : coffre (mêmes décisions que la passerelle), web, ou un
+// outil enregistré (registerEllieTool).
 async function runEllieTool(
   call: EllieToolCall,
   options: { settings: AiChatSettings; http: EllieHttp; vault: McpDeps; signal?: AbortSignal },
   webEnabled: boolean,
-): Promise<{ text: string; isError: boolean }> {
+): Promise<EllieToolOutcome> {
   if (call.name === 'web_search') {
     const query = typeof call.arguments.query === 'string' ? call.arguments.query.trim() : '';
     const provider = webSearchProviderLabel(options.settings);
@@ -396,9 +537,18 @@ async function runEllieTool(
       return { text: `Échec de la recherche web : ${message}`, isError: true };
     }
   }
+  const extra = extraTools.get(call.name);
+  if (extra) {
+    try {
+      return await extra.run(call.arguments, { settings: options.settings, http: options.http, vault: options.vault, signal: options.signal });
+    } catch (error) {
+      if (options.signal?.aborted) throw abortError();
+      return { text: `Erreur : ${error instanceof Error ? error.message : String(error)}`, isError: true };
+    }
+  }
   try {
-    const result = await runVaultAiTool(call.name, call.arguments, options.vault);
-    return { text: result.content.map((c) => c.text).join('\n'), isError: Boolean(result.isError) };
+    const run = await runVaultAiToolDetailed(call.name, call.arguments, options.vault);
+    return { text: run.result.content.map((c) => c.text).join('\n'), isError: Boolean(run.result.isError), trace: run.trace };
   } catch (error) {
     return { text: `Erreur : ${error instanceof Error ? error.message : String(error)}`, isError: true };
   }

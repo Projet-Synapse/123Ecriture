@@ -31,10 +31,11 @@ import { ElliePanel } from '../vault/ElliePanel';
 
 type Props = {
   onRequestOpenNote: (relPath: string) => void;
+  onRequestOpenFolder: (relPath: string) => void;
   onOpenSettings: () => void;
 };
 
-export function EllieScreen({ onRequestOpenNote, onOpenSettings }: Props) {
+export function EllieScreen({ onRequestOpenNote, onRequestOpenFolder, onOpenSettings }: Props) {
   const { theme } = usePreferences();
   const [openNote, setOpenNote] = useState<EllieOpenNote | null>(() => getEllieOpenNote());
   // Contenu relu, associé au chemin lu : un contenu d'une autre note n'est jamais joint.
@@ -114,6 +115,7 @@ export function EllieScreen({ onRequestOpenNote, onOpenSettings }: Props) {
         currentNote={currentNote}
         onInsertIntoNote={(text) => void insertIntoNote(text)}
         onOpenWikilink={(target) => void openWikilink(target)}
+        onOpenPath={(path, isFolder) => (isFolder ? onRequestOpenFolder(path) : onRequestOpenNote(path))}
         onOpenSettings={onOpenSettings}
       />
     </View>

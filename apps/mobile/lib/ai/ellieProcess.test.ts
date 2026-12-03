@@ -14,11 +14,11 @@ describe('libellés d’étapes', () => {
   it('décrit chaque outil', () => {
     expect(stepForCall('s1', 'search', { query: 'homme volant' })).toMatchObject({
       kind: 'vault_search',
-      label: '🔎 Recherche dans le coffre : « homme volant »',
+      label: '🔎 Recherche : « homme volant »',
       status: 'running',
     });
-    expect(stepForCall('s2', 'read_file', { path: 'Projets/Roman/Chapitre 1.md' }).label).toBe('📄 Lecture de « Chapitre 1.md »');
-    expect(stepForCall('s3', 'list_files', {}).label).toBe('📁 Liste des fichiers du coffre');
+    expect(stepForCall('s2', 'read_file', { path: 'Projets/Roman/Chapitre 1.md' }).label).toBe('📄 Lecture : Projets/Roman/Chapitre 1.md');
+    expect(stepForCall('s3', 'list_files', {}).label).toBe('📂 Liste du dossier : racine du coffre');
     expect(stepForCall('s4', 'web_search', { query: 'dragon' }).label).toBe('🌐 Recherche web : « dragon »');
     expect(stepForCall('s5', 'autre', {}).kind).toBe('other');
   });

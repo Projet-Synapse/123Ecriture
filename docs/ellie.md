@@ -201,8 +201,9 @@ note dans l’écran Notes (pas de création automatique depuis la page).
 ## 7. Outils, web et réflexion d’Ellie
 
 Ellie n’attend plus qu’on lui joigne une note : elle peut mener sa propre
-enquête, par une **boucle bornée** — au plus **5 appels d’outils** par
-réponse, puis une réponse finale sans outil. Les consignes d’usage des outils
+enquête, par une **boucle bornée** — au plus **8 appels d’outils** par
+réponse, puis une réponse finale sans outil (voir « Éviter les boucles »
+ci-dessous). Les consignes d’usage des outils
 sont ajoutées au prompt système **même si tu l’as personnalisé** (un prompt
 qui ne parle pas d’outils ne l’empêche donc plus de s’en servir).
 
@@ -211,8 +212,8 @@ qui ne parle pas d’outils ne l’empêche donc plus de s’en servir).
 | Outil | Rôle | Garde-fous |
 | --- | --- | --- |
 | `search` | cherche dans les **noms et le contenu** des notes. C’est la recherche du coffre (#263) : plusieurs mots = tous dans la même note ; **si aucune note ne les a tous, repli automatique mot par mot** (notes les plus complètes d’abord, signalées « partiels »), les dossiers dont le nom correspond sont renvoyés aussi ; accents, casse et apostrophes (’ = ') ignorés, `"phrase"`, `OR`, `-exclure`, `tag:`, `file:`, `path:` | permission « Chercher » ; l’arbre est filtré **avant** la recherche : une note verrouillée 🔒 ou hors des dossiers autorisés n’est même pas lue ; chaque résultat est re-contrôlé |
-| `read_file` | lit une note trouvée (coupée à 20 000 caractères pour un petit modèle) | permission « Lire », verrous, dossiers autorisés |
-| `list_files` | liste les fichiers ; au-delà de 200, **vue par dossiers** (nombre de fichiers par dossier) à ouvrir un par un ; dossier introuvable → dossiers proches proposés | idem ; la permission « Lire » est exigée aussi pour `search` (sinon refus explicite plutôt qu’un faux « Aucun résultat ») |
+| `read_file` | lit une note trouvée (coupée à 8 000 caractères pour un petit modèle ; le message annonce alors l’`offset` pour lire la suite). Le chemin n’a pas à être parfait : apostrophe droite, casse, accents ou « .md » oublié sont corrigés (une seule note possible), sinon les chemins proches sont proposés | permission « Lire », verrous, dossiers autorisés (re-contrôlés sur le chemin corrigé) |
+| `list_files` | montre le contenu d’un dossier : sous-dossiers (avec leur nombre de fichiers) puis notes, chacun avec son **chemin complet**. `depth` (1 à 3, défaut 1) descend dans les sous-dossiers : `depth: 2` = un dossier **et** ses sous-dossiers en un appel. Plafonné à 80 lignes (le reste est annoncé : relancer sur un sous-dossier). Dossier introuvable → dossiers proches ; chemin d’une note → « c’est une note, utilise read_file » | idem ; la permission « Lire » est exigée aussi pour `search` (sinon refus explicite plutôt qu’un faux « Aucun résultat ») |
 | `web_search` | recherche sur le web — **seulement si activée** | voir ci-dessous |
 
 Chaque appel est écrit dans le **journal IA** (refus compris, y compris
@@ -249,19 +250,102 @@ même façon. Un modèle qui ne gère pas le raisonnement (ex. `qwen2.5`) est
 avis, et ce refus est retenu pour la session. Plus la réflexion est longue,
 plus la réponse l’est aussi.
 
+### Éviter les boucles
+
+Un petit modèle local peut tourner en rond (relister le même dossier, relire la
+même note). Causes trouvées et parades :
+
+- **Contexte d’Ollama trop petit.** Sans réglage, Ollama n’alloue que
+  **4 096 jetons** de contexte sur un GPU de moins de 24 Go et, quand la
+  conversation dépasse, **jette silencieusement le début** (consignes, question).
+  Une seule note lue de 20 000 caractères suffisait : Ellie « oubliait » ce
+  qu’elle cherchait et refaisait les mêmes appels. Désormais Ellie demande
+  **8 192 jetons** (`num_ctx`, constante `ELLIE_NUM_CTX`) à chaque requête
+  Ollama, lit au plus **8 000 caractères** par note et ne renvoie au modèle
+  que **12 000 caractères d’outils par réponse** ; au-delà, on passe à la
+  réponse finale. Un `OLLAMA_CONTEXT_LENGTH` plus grand côté serveur est
+  ramené à 8 192 pour Ellie.
+- **Appels identiques.** Un appel identique à un appel déjà fait dans la même
+  réponse (mêmes arguments, à l’apostrophe, la casse, l’accent, le « .md » ou
+  la barre finale près) **n’est pas relancé** : le modèle reçoit le même
+  résultat avec la note « Déjà consulté… ne le redemande pas », et l’étape
+  s’affiche `↩️ Déjà consulté : …`. Ils ne comptent pas dans la limite de 8,
+  mais **au bout de 3 doublons**, Ellie doit conclure.
+- **Chemins approximatifs.** Un `read_file` raté pour une apostrophe (’ ou ')
+  renvoyait « Fichier introuvable » et le modèle réessayait : le chemin est
+  maintenant retrouvé ou corrigé (voir plus haut).
+- **Identifiants d’appels.** Les numéros d’appels repartaient de `call_0` à
+  chaque tour de boucle : OpenAI / LM Studio ne savaient plus relier un
+  résultat à son appel. Ils sont uniques sur toute la réponse (`call_1`,
+  `call_2`…).
+- **Historique d’un tour à l’autre.** Les résultats d’outils ne sont pas
+  conservés dans la conversation (volontairement : pas de contenu de notes).
+  Ellie recevait donc une réponse sans savoir ce qu’elle avait déjà ouvert. Le
+  prompt de chaque tour contient maintenant la liste des **chemins** déjà
+  listés ou lus plus tôt dans la conversation (jamais leur contenu).
+- **Limite atteinte.** Au 8ᵉ appel (ou au 3ᵉ doublon, ou contexte plein), l’appli
+  ajoute une consigne « n’appelle plus d’outil, résume ce que tu as trouvé,
+  dis ce que tu n’as pas pu explorer ». Si le modèle s’obstine à écrire un
+  appel (`<tool_call>…`, ligne `[OUTIL]`, JSON brut) ou ne dit rien, une
+  réponse de secours liste ce qui a été consulté (libellés et liens `[[…]]`
+  seulement). Un appel écrit en texte n’est jamais affiché comme réponse.
+- **Repli texte.** L’écho de la ligne `[OUTIL]` déjà utilisée est traité comme
+  n’importe quel doublon : il ne relance pas l’outil.
+
+Pourquoi 8 et pas plus : 8 permet de lister un dossier (`depth: 2`), d’entrer
+dans deux sous-dossiers et de lire quelques notes. Chaque tour de boucle
+relance le modèle sur tout le contexte : au-delà, une réponse dépasse
+facilement les 3 minutes sur un 7 b, sans gagner en qualité.
+
 ### La démarche, en direct
 
-Sous « Ellie écrit… », les étapes s’affichent au fur et à mesure :
-`🔎 Recherche dans le coffre : « homme volant »` → `📄 Lecture de « Aelis.md »`
-→ `🌐 Recherche web : « … »`, chacune avec un résumé du résultat (« 2 résultats :
-Aelis.md, Tour.md », « 1 204 caractères lus », « 🔒 verrouillé »…) et
-`🧠 Réflexion…` pendant que le modèle réfléchit. Une fois la réponse terminée, la
-démarche reste dans le message sous la forme d’un bandeau repliable
-**🔎 Démarche d’Ellie · 2 étapes + réflexion** (fermé par défaut). Elle est
-enregistrée dans l’historique (et suit la variante affichée après un
-« Régénérer »). Une étape ne garde qu’un libellé et un résumé : **jamais le
-contenu d’une note**. Le raisonnement, lui, est conservé (6 000 caractères au
-plus) et part dans le cloud avec la conversation.
+Sous « Ellie écrit… », les étapes s’affichent au fur et à mesure, avec le
+**chemin exact** consulté :
+
+```
+📂 Liste du dossier : L’homme volant/Worldbuilding → 12 éléments (5 dossiers, 7 notes)
+   ▸ 12 éléments                    ← dépliable : chaque chemin, cliquable
+📄 Lecture : L’homme volant/Worldbuilding/Personnages.md (3 200 caractères, tronqué)
+🔎 Recherche : « homme volant templates » → 4 résultats
+   Mot par mot : aucune note ne contient tous les mots
+   ▸ 4 résultats                    ← dépliable : les chemins trouvés
+📄 Lecture : Privé/journal.md → refusé
+   🔒 verrouillé pour l’IA
+```
+
+- **Chemins cliquables** (dans le libellé et dans les listes dépliables) : une
+  note s’ouvre dans l’éditeur ; un dossier est **révélé dans l’explorateur**
+  (parents dépliés, dossier en évidence ; son aperçu s’ouvre s’il n’y a pas de
+  note ouverte — la note en cours d’édition n’est jamais fermée). Sur la page
+  Ellie, cliquer bascule vers l’écran Notes. Sur téléphone, le panneau 💬 se
+  referme avant l’ouverture.
+- **Refus** : `🔒 verrouillé pour l’IA`, `⛔ hors des dossiers autorisés`,
+  `⛔ permission refusée…`. Un dossier listé affiche aussi « N éléments
+  masqués » (verrouillés ou hors dossiers autorisés : leur nombre seulement,
+  jamais leur nom ; le modèle, lui, ne le sait pas).
+- Une lecture dit si elle est `complet` ou `tronqué` (y compris coupée pour
+  tenir dans le contexte), et si le chemin a été corrigé.
+- `↩️ Déjà consulté` : appel identique, non relancé.
+- `🧠 Réflexion…` pendant que le modèle réfléchit.
+
+Une fois la réponse terminée, la démarche reste dans le message sous la forme
+d’un bandeau repliable **🔎 Démarche d’Ellie · 8 étapes + réflexion** (fermé
+par défaut). Elle est enregistrée dans l’historique (et suit la variante
+affichée après un « Régénérer »). Une étape ne garde que des **chemins et des
+métadonnées** (nombre d’éléments, de caractères, indicateurs tronqué / mot par
+mot / refus, jusqu’à 40 chemins par liste) : **jamais le contenu d’une note**.
+Le raisonnement, lui, est conservé (6 000 caractères au plus) et part dans le
+cloud avec la conversation.
+
+### Ajouter un outil à Ellie
+
+`registerEllieTool({ def, run, promptHint })` (`lib/ai/ellieChat.ts`) ajoute un
+outil : sa définition pour le modèle, son exécution (renvoie `{ text, isError,
+trace? }`) et une ligne d’usage dans le prompt. `registerStepPresenter(nom, {
+start, finish })` (`lib/ai/ellieProcess.ts`) dit comment l’afficher dans la
+démarche (libellé, chemin cliquable, liste dépliable). La déduplication, le
+plafond d’appels, le budget de contexte et la réponse de secours s’appliquent
+automatiquement à tout outil.
 
 ### Selon le modèle
 
@@ -293,11 +377,13 @@ plus) et part dans le cloud avec la conversation.
 - Au plus 20 notes jointes par message ; au-delà d’un budget de taille
   total, le contenu est tronqué avec un avertissement.
 - Pas d’écriture automatique, pas d’écran « Demander ».
-- Au plus 5 appels d’outils par réponse ; la recherche web ne lit que des
+- Au plus 8 appels d’outils par réponse (les doublons ne comptent pas, mais
+  3 doublons terminent la réponse) ; la recherche web ne lit que des
   extraits (pas de page entière) et DuckDuckGo peut refuser si on l’interroge
   trop (message clair). La recherche de l’outil `search` ne couvre pas les
   tâches ni le calendrier, seulement les notes.
-- Le texte d’une note lue par un outil est coupé à 20 000 caractères
+- Le texte d’une note lue par un outil est coupé à 8 000 caractères (suite avec
+  `offset`)
   (limite du contexte d’un petit modèle) ; le gros du coffre ne tient pas en
   une fois : Ellie lit les notes qu’elle juge utiles.
 - **Régénérer** réutilise le texte et les notes 📎 du dernier message,
@@ -312,7 +398,9 @@ plus) et part dans le cloud avec la conversation.
   (la génération ne peut pas reprendre après la fermeture).
 - Température et pénalité de répétition : si tu laisses « par défaut »,
   rien n’est envoyé (le serveur décide). Ollama reçoit
-  `options.temperature` et `options.repeat_penalty`. L’API OpenAI / LM
+  `options.temperature` et `options.repeat_penalty`, et **toujours**
+  `options.num_ctx` = 8192 (contexte ; voir « Éviter les boucles »). Ce
+  contexte n’est pas encore un réglage : il est fixe. L’API OpenAI / LM
   Studio n’a pas de `repeat_penalty` : la pénalité est envoyée comme
   `frequency_penalty` égal à (valeur − 1), l’équivalent le plus proche
   (1 reste neutre des deux côtés).

@@ -132,7 +132,7 @@ describe('options d’Ellie (recherche riche, plafonds)', () => {
     d.maxReadChars = 10;
     d.maxListed = 1;
     const read = await call(d, 'read_file', { path: 'Projets/Roman.md' });
-    expect(read.text).toBe('# Roman\nLe\n… (tronqué)');
+    expect(read.text).toBe('# Roman\nLe\n… (tronqué : 30 caractères restants, suite avec offset: 10)');
     const list = await call(d, 'list_files', {});
     // Au-delà du plafond : vue par dossiers (plus de liste à plat tronquée
     // qui cacherait des dossiers entiers), elle-même plafonnée.

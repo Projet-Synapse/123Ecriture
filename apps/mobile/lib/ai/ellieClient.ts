@@ -508,6 +508,14 @@ function toProviderMessages(messages: EllieChatMessage[], provider: AiChatSettin
 // temperature et repeatPenalty ne sont ajoutés que s'ils sont réglés :
 // Ollama → options.temperature / options.repeat_penalty ;
 // OpenAI → temperature / frequency_penalty (repeatPenalty − 1).
+// Contexte demandé à Ollama (en jetons). Sans cela, Ollama prend 4 096 jetons
+// sur un GPU de moins de 24 Go et, quand la conversation dépasse, jette
+// SILENCIEUSEMENT les premiers messages (consignes, question) : Ellie se met
+// alors à répéter les mêmes appels d'outils. 8 192 coûte ~0,5 Go de plus pour
+// un modèle 7B. Envoyé à CHAQUE requête Ollama (même valeur partout : sinon
+// Ollama rechargerait le modèle à chaque changement).
+export const ELLIE_NUM_CTX = 8192;
+
 export function ellieChatRequestBody(
   settings: AiChatSettings,
   messages: EllieChatMessage[],
@@ -534,7 +542,7 @@ export function ellieChatRequestBody(
     if (typeof settings.temperature === 'number') body.temperature = settings.temperature;
     if (typeof settings.repeatPenalty === 'number') body.frequency_penalty = openaiFrequencyPenalty(settings.repeatPenalty);
   } else {
-    const sampling: Record<string, number> = {};
+    const sampling: Record<string, number> = { num_ctx: ELLIE_NUM_CTX };
     if (typeof settings.temperature === 'number') sampling.temperature = settings.temperature;
     if (typeof settings.repeatPenalty === 'number') sampling.repeat_penalty = settings.repeatPenalty;
     if (Object.keys(sampling).length > 0) body.options = sampling;
