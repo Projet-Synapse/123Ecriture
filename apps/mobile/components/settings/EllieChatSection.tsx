@@ -20,6 +20,7 @@ import {
   type AiChatSettings,
 } from '../../lib/ai/ellieSettings';
 import { normalizeAiGateway } from '../../lib/ai/aiPolicy';
+import { ELLIE_SOURCES } from '../../lib/ai/ellieSources';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import type { Theme } from '../../theme';
 import { SettingsToggle } from './SettingsToggle';
@@ -241,6 +242,27 @@ export function EllieChatSection() {
           {searxngProblem ? <Text style={[s.hint, { color: theme.danger }]}>{searxngProblem}</Text> : null}
         </>
       ) : null}
+
+      <Text style={[s.label, { color: theme.textMuted }]}>📚 Sources d’{chat.name} dans l’app</Text>
+      {ELLIE_SOURCES.map((source) => (
+        <SettingsToggle
+          key={source.id}
+          label={`${source.icon} ${source.label}`}
+          value={!(chat.disabledSources ?? []).includes(source.id)}
+          onChange={(on) => {
+            const off = new Set(chat.disabledSources ?? []);
+            if (on) off.delete(source.id);
+            else off.add(source.id);
+            save({ disabledSources: off.size > 0 ? [...off] : undefined });
+          }}
+          theme={theme}
+        />
+      ))}
+      <Text style={[s.hint, { color: theme.textMuted }]}>
+        Lecture seule, activées par défaut (comme la lecture du coffre, rien ne sort de ton réseau). {chat.name} peut alors lister tes tâches, consulter ton calendrier et
+        interroger les liens entre tes notes (vue graphique) pour répondre en citant ses sources. Les notes verrouillées 🔒 et hors des dossiers autorisés restent invisibles,
+        liens compris. Les tâches et le calendrier n’appartiennent à aucun dossier : dès que tu limites l’IA à des « dossiers autorisés », ils lui restent fermés.
+      </Text>
 
       <View style={s.row}>
         <Pressable

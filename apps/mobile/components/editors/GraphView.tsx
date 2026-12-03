@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import Svg, { Circle, Line, Text as SvgText } from 'react-native-svg';
 
+import { extractWikiLinks } from '../../lib/graph/linkIndex';
 import { SliderField } from '../properties/SliderField';
 import { GraphGroupsEditor } from './GraphGroupsEditor';
 import {
@@ -66,16 +67,8 @@ export type GraphNode = {
 
 export type GraphEdge = { source: string; target: string };
 
-export function extractWikiLinks(content: string): string[] {
-  const out: string[] = [];
-  const regex = /\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(content)) !== null) {
-    const target = match[1].trim();
-    if (target) out.push(target);
-  }
-  return out;
-}
+// Lecture des [[liens]] partagée avec les outils graphe d'Ellie (lib/graph/linkIndex.ts).
+export { extractWikiLinks };
 
 export function buildGraph(
   tree: VaultTreeNode[],

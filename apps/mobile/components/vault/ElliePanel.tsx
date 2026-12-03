@@ -65,6 +65,7 @@ import {
   type EllieStoredMessage,
 } from '../../lib/ai/ellieStore';
 import { createRendererEllieVault } from '../../lib/ai/ellieVault';
+import { normalizeGraphGroups } from '../../lib/graph/graphGroups';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import type { Theme } from '../../theme';
 import { EllieNotePicker } from './EllieNotePicker';
@@ -195,6 +196,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
   const gateway = useMemo(() => normalizeAiGateway(preferences.aiGateway), [preferences.aiGateway]);
   const chat = useMemo(() => normalizeAiChat(preferences.aiChat), [preferences.aiChat]);
   const locked = useMemo(() => preferences.aiLockedPaths ?? [], [preferences.aiLockedPaths]);
+  const graphGroups = useMemo(() => normalizeGraphGroups(preferences.graphGroups), [preferences.graphGroups]);
   const [conversations, setConversations] = useState<EllieConversation[]>([]);
   const [active, setActiveState] = useState<EllieConversation>(() => getEllieSessionConversation() ?? newConversation());
   // Toute sélection venant de l'utilisatrice est mémorisée pour la session
@@ -496,7 +498,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
       messages: [...active.messages, userMsg],
     };
     setActive(started);
-    const vault = createRendererEllieVault(async () => ({ settings: gateway, locked }), chat.name);
+    const vault = createRendererEllieVault(async () => ({ settings: gateway, locked }), chat.name, () => graphGroups);
     startEllieTurn({
       conversation: started,
       settings: chat,
@@ -523,7 +525,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
       return;
     }
     setError(null);
-    const vault = createRendererEllieVault(async () => ({ settings: gateway, locked }), chat.name);
+    const vault = createRendererEllieVault(async () => ({ settings: gateway, locked }), chat.name, () => graphGroups);
     startEllieTurn({
       conversation: activeRef.current,
       settings: chat,

@@ -20,6 +20,7 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
+import type { EllieSourceDeps } from './ellieSourceTypes';
 import { decideAiAction, isVisibleToAi, type AiGatewaySettings, type AiJournalEntry } from './aiPolicy';
 import {
   foldLoose,
@@ -55,6 +56,9 @@ export type McpDeps = {
   // Plafonds plus bas pour un petit modèle local (contexte limité).
   maxReadChars?: number;
   maxListed?: number;
+  // Tâches, calendrier, vue graphique (Ellie seulement — la passerelle MCP
+  // externe ne les expose pas). Voir ellieSources.ts.
+  sources?: EllieSourceDeps;
 };
 
 // `relaxed` : la requête complète n'a rien donné, ce résultat vient du repli

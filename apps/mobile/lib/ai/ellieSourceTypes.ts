@@ -1,0 +1,21 @@
+// ✒️ 123ECRITURE — lib/ai/ellieSourceTypes.ts — ce que les outils-sources d'Ellie demandent à l'hôte
+//////////////////////////////////////////////////////////////////////////////
+//
+// Types seuls (aucun code) : séparés de ellieSources.ts pour que mcpCore.ts,
+// compilé aussi côté Electron, n'ait pas à importer tout le moteur d'Ellie.
+//
+//////////////////////////////////////////////////////////////////////////////
+
+import type { GraphGroup } from '../graph/graphGroups';
+
+export type EllieSourceDeps = {
+  // Texte d'un fichier interne du coffre (`.123ecriture/…`) ; rejette s'il est absent.
+  readConfig: (relPath: string) => Promise<string>;
+  listTree: () => Promise<VaultTreeNode[]>;
+  readNote: (relPath: string) => Promise<string>;
+  // Groupes de couleur de la vue graphique (préférences).
+  graphGroups?: () => GraphGroup[];
+  // Identifiant du coffre actif (le cache du graphe ne sert qu'à lui).
+  vaultKey?: () => Promise<string>;
+  now?: () => Date;
+};

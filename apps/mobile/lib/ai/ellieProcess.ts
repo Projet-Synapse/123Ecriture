@@ -12,7 +12,9 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
-export type EllieStepKind = 'vault_search' | 'vault_read' | 'vault_list' | 'web_search' | 'other';
+import { sourceResultDetail, sourceStepKind, sourceStepLabel } from './ellieSourceSteps';
+
+export type EllieStepKind = 'vault_search' | 'vault_read' | 'vault_list' | 'web_search' | 'tasks' | 'calendar' | 'graph' | 'other';
 export type EllieStepStatus = 'running' | 'done' | 'error' | 'denied';
 
 export type EllieStep = {
@@ -42,7 +44,7 @@ export const ELLIE_REASONING_STORED_MAX = 6000;
 const DETAIL_MAX = 200;
 const LABEL_MAX = 140;
 
-const KINDS: EllieStepKind[] = ['vault_search', 'vault_read', 'vault_list', 'web_search', 'other'];
+const KINDS: EllieStepKind[] = ['vault_search', 'vault_read', 'vault_list', 'web_search', 'tasks', 'calendar', 'graph', 'other'];
 const STATUSES: EllieStepStatus[] = ['running', 'done', 'error', 'denied'];
 
 function clip(text: string, max: number): string {
@@ -65,6 +67,9 @@ export function emptyLiveProcess(): EllieLiveProcess {
 
 // Libellé affiché pendant l'appel d'un outil.
 export function stepForCall(id: string, name: string, args: Record<string, unknown>): EllieStep {
+  // Tâches, calendrier, graphe (ellieSourceSteps.ts).
+  const sourceKind = sourceStepKind(name);
+  if (sourceKind) return { id, kind: sourceKind, label: sourceStepLabel(name, args) ?? name, status: 'running' };
   switch (name) {
     case 'search':
       return { id, kind: 'vault_search', label: `🔎 Recherche dans le coffre : « ${clip(argText(args, 'query'), 80)} »`, status: 'running' };
@@ -92,6 +97,7 @@ export function summarizeToolResult(name: string, text: string, isError: boolean
     const denied = /^Refusé/i.test(text);
     return { status: denied ? 'denied' : 'error', detail: clip(text.replace(/^Refusé\s*:\s*/i, ''), DETAIL_MAX) };
   }
+  if (sourceStepKind(name)) return { status: 'done', detail: sourceResultDetail(text, DETAIL_MAX) };
   if (name === 'search') {
     if (/^Aucun résultat/i.test(text)) return { status: 'done', detail: 'Aucun résultat' };
     const partial = /^ℹ️/.test(text);

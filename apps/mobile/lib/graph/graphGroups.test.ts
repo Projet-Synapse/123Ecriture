@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   GRAPH_GROUP_COLORS,
+  classifyGraphEntry,
   compileGroupQuery,
   computeGroupMatches,
   createGraphDocResolver,
@@ -182,5 +183,30 @@ describe('createGraphDocResolver', () => {
     expect(first.body).toContain('Kyani parle');
     expect(resolve(e)).toBe(first);
     expect(resolve(entries[3]).body).toBeUndefined();
+  });
+});
+
+describe('classifyGraphEntry (une note à la fois)', () => {
+  const queries = ['path:Persos', 'tag:#magie', '', 'dragon'];
+  const compiled = queries.map((q) => compileGroupQuery(q));
+
+  it('donne le même rang que computeGroupMatches / resolveGroupIndex', () => {
+    const texts: Record<string, string> = {
+      'Persos/Aelis.md': 'Aelis',
+      'Lieux/Tour.md': 'Une tour #magie',
+      'Lieux/Grotte.md': 'Le dragon dort',
+      'Idées/Vrac.md': 'rien',
+    };
+    const all = Object.keys(texts).map((p) => entry(p));
+    const expected = computeGroupMatches(all, queries, createGraphDocResolver(texts));
+    for (const e of all) {
+      expect(classifyGraphEntry(e, texts[e.relPath], compiled)).toBe(resolveGroupIndex(e.relPath, expected));
+    }
+    expect(classifyGraphEntry(entry('Lieux/Tour.md'), texts['Lieux/Tour.md'], compiled)).toBe(1);
+  });
+
+  it('contenu illisible : un critère de contenu ne reconnaît pas la note', () => {
+    expect(classifyGraphEntry(entry('Lieux/Grotte.md'), undefined, compiled)).toBe(-1);
+    expect(classifyGraphEntry(entry('Persos/X.md'), undefined, compiled)).toBe(0);
   });
 });

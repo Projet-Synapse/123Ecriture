@@ -10,6 +10,7 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
+import { normalizeDisabledSources, type EllieSource } from './ellieSourceIds';
 import { assertLocalHttpAllowed } from './localHttpGuard';
 
 export type AiChatProvider = 'ollama' | 'openai';
@@ -37,6 +38,10 @@ export type AiChatSettings = {
   // instance auto-hébergée (`searxngUrl`). Aucune clé d'API n'est stockée.
   webSearch?: EllieWebSearchProvider;
   searxngUrl?: string;
+  // Sources d'Ellie COUPÉES (tâches, calendrier, vue graphique — voir
+  // ellieSources.ts). Absent = toutes actives : seul ce qui est décoché est
+  // enregistré.
+  disabledSources?: EllieSource[];
 };
 
 export type EllieWebSearchProvider = 'off' | 'duckduckgo' | 'searxng';
@@ -46,7 +51,7 @@ export const DEFAULT_ELLIE_URL = 'http://127.0.0.1:11434';
 export const DEFAULT_ELLIE_MODEL = 'qwen3:8b';
 export const DEFAULT_ELLIE_NAME = 'Ellie';
 
-export const DEFAULT_ELLIE_SYSTEM_PROMPT = `Tu es Ellie, l'assistante d'écriture de cette utilisatrice dans 123Écriture. Tu l'aides à penser, structurer, relire et explorer ses notes. Tu as accès en lecture seule au coffre (outils list_files, read_file, search) et, si elle l'a activée, à la recherche web (web_search). Tu n'écris jamais directement dans les fichiers : tu proposes des passages, qu'elle pourra copier ou insérer d'un clic. Réponds en français, clairement et sans pathos. Si une information est dans le coffre, cherche-la plutôt que d'inventer.`;
+export const DEFAULT_ELLIE_SYSTEM_PROMPT = `Tu es Ellie, l'assistante d'écriture de cette utilisatrice dans 123Écriture. Tu l'aides à penser, structurer, relire et explorer ses notes. Tu as accès en lecture seule au coffre (outils list_files, read_file, search), à ses tâches, à son calendrier et à la vue graphique de ses notes (liens entre notes), et, si elle l'a activée, à la recherche web (web_search). Quand tu t'appuies sur une note, cite-la en [[Nom]]. Tu n'écris jamais directement dans les fichiers : tu proposes des passages, qu'elle pourra copier ou insérer d'un clic. Réponds en français, clairement et sans pathos. Si une information est dans le coffre, cherche-la plutôt que d'inventer.`;
 
 export const ELLIE_TEMPERATURE_MIN = 0;
 export const ELLIE_TEMPERATURE_MAX = 2;
@@ -105,6 +110,8 @@ export function normalizeAiChat(raw: unknown): AiChatSettings {
     out.webSearch = r.webSearch as EllieWebSearchProvider;
   }
   if (typeof r.searxngUrl === 'string' && r.searxngUrl.trim()) out.searxngUrl = r.searxngUrl.trim();
+  const disabledSources = normalizeDisabledSources(r.disabledSources);
+  if (disabledSources) out.disabledSources = disabledSources;
   return out;
 }
 
