@@ -24,13 +24,19 @@ import { decideAiAction, isVisibleToAi, type AiGatewaySettings, type AiJournalEn
 import {
   foldLoose,
   formatOverview,
+  formatTree,
+  isNotePath,
   isUnderFolder,
+  MAX_TREE_DEPTH,
+  normalizeFolderArg,
   NO_RESULT_HINT,
   overviewOf,
   RELAXED_NOTICE,
   relaxedWords,
+  resolveLoosePath,
   shouldRelax,
   similarFolders,
+  treeOf,
 } from './vaultQuery';
 
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
@@ -55,6 +61,10 @@ export type McpDeps = {
   // Plafonds plus bas pour un petit modèle local (contexte limité).
   maxReadChars?: number;
   maxListed?: number;
+  // Profondeur par défaut de list_files quand `depth` n'est pas donné :
+  // arborescence compacte (dossiers + fichiers, plafonnée par maxListed).
+  // Absent (passerelle MCP) : liste à plat récursive, comme avant.
+  listDepthDefault?: number;
 };
 
 // `relaxed` : la requête complète n'a rien donné, ce résultat vient du repli
@@ -72,7 +82,10 @@ export const MCP_TOOLS = [
       'Si le coffre est grand, renvoie la vue par dossiers (avec le nombre de fichiers) : relance avec un dossier pour entrer dedans.',
     inputSchema: {
       type: 'object',
-      properties: { folder: { type: 'string', description: 'Dossier relatif, ex. « Projets/Roman ». Vide = tout.' } },
+      properties: {
+        folder: { type: 'string', description: 'Dossier relatif, ex. « Projets/Roman ». Vide = tout.' },
+        depth: { type: 'number', description: 'Niveaux de sous-dossiers à montrer (1 à 3) : arborescence compacte, plafonnée.' },
+      },
     },
   },
   {
@@ -80,7 +93,10 @@ export const MCP_TOOLS = [
     description: 'Lit le contenu texte (Markdown) d’un fichier du coffre 123Ecriture.',
     inputSchema: {
       type: 'object',
-      properties: { path: { type: 'string', description: 'Chemin relatif, ex. « Projets/Roman/Chapitre 1.md ».' } },
+      properties: {
+        path: { type: 'string', description: 'Chemin relatif, ex. « Projets/Roman/Chapitre 1.md ».' },
+        offset: { type: 'number', description: 'Reprendre la lecture à ce nombre de caractères (suite d’une note tronquée).' },
+      },
       required: ['path'],
     },
   },
@@ -113,56 +129,161 @@ function snippetAround(content: string, index: number, length: number): string {
   return `${start > 0 ? '…' : ''}${content.slice(start, end).replace(/\s+/g, ' ').trim()}${end < content.length ? '…' : ''}`;
 }
 
+//////// Trace d'un appel (pour la « démarche » d'Ellie) /////////////////////
+
+// Ce que l'app montre à l'utilisatrice d'un appel d'outil : chemins et
+// métadonnées SEULEMENT, jamais le contenu d'une note. Non transmis aux
+// clients MCP (handleMcpMessage ne renvoie que `result`).
+export type McpTraceEntry = { path: string; folder?: boolean; info?: string };
+export type McpDenialKind = 'locked' | 'outside' | 'permission' | 'disabled' | 'other';
+export type McpTrace = {
+  tool: string;
+  // Dossier listé ou note lue (chemin réel, éventuellement corrigé).
+  path?: string;
+  // Chemin tel que demandé, s'il a été corrigé (apostrophe, casse, .md).
+  correctedFrom?: string;
+  query?: string;
+  depth?: number;
+  entries?: McpTraceEntry[];
+  // Nombre d'éléments / résultats renvoyés (peut dépasser `entries`, plafonné).
+  total?: number;
+  folders?: number;
+  notes?: number;
+  // Éléments cachés à l'IA (verrous, dossiers non autorisés) dans ce dossier.
+  hidden?: number;
+  chars?: number;
+  truncated?: boolean;
+  relaxed?: boolean;
+  notFound?: boolean;
+  denied?: { kind: McpDenialKind; reason: string };
+};
+export type McpToolRun = { result: ToolResult; trace: McpTrace };
+
+export const TRACE_ENTRIES_MAX = 60;
+export const MAX_LIST_DEPTH = MAX_TREE_DEPTH;
+
+export function denialKind(reason: string): McpDenialKind {
+  if (/verrouillé/i.test(reason)) return 'locked';
+  if (/hors des dossiers autorisés/i.test(reason)) return 'outside';
+  if (/désactivée/i.test(reason)) return 'disabled';
+  if (/interdite|Confirmation requise/i.test(reason)) return 'permission';
+  return 'other';
+}
+
 export async function runVaultAiTool(name: string, args: Record<string, unknown>, deps: McpDeps): Promise<ToolResult> {
+  return (await runVaultAiToolDetailed(name, args, deps)).result;
+}
+
+export async function runVaultAiToolDetailed(name: string, args: Record<string, unknown>, deps: McpDeps): Promise<McpToolRun> {
   const { settings, locked } = await deps.load();
   const at = (deps.now ?? (() => new Date()))().toISOString();
   const log = (action: AiJournalEntry['action'], path: string, decision: AiJournalEntry['decision'], reason: string) =>
     deps.log({ at, action, path, decision, reason, ...(deps.client ? { client: deps.client } : {}) });
+  const denied = (trace: McpTrace, reason: string): McpToolRun => ({
+    result: text(`Refusé : ${reason}`, true),
+    trace: { ...trace, denied: { kind: denialKind(reason), reason } },
+  });
+  const toEntries = (items: McpTraceEntry[]) => items.slice(0, TRACE_ENTRIES_MAX);
 
   if (name === 'list_files' || name === 'search') {
     const action = name === 'list_files' ? 'read' : 'search';
     const folder = name === 'list_files' ? str(args.folder) : '';
     const query = name === 'search' ? str(args.query).trim() : '';
     const label = name === 'search' ? `recherche : ${query}` : folder;
+    const base: McpTrace = name === 'search' ? { tool: name, query } : { tool: name, path: normalizeFolderArg(folder) };
     const d = decideAiAction(settings, locked, { action, path: folder });
     if (d.decision !== 'allow') {
       log(action, label, d.decision, d.reason);
-      return text(`Refusé : ${d.reason}`, true);
+      return denied(base, d.reason);
     }
     // Les résultats sont filtrés par la permission « Lire » : si elle n'est
     // pas accordée, tout serait masqué en silence (« Aucun résultat » trompeur).
     const readable = decideAiAction(settings, locked, { action: 'read', path: '' });
     if (readable.decision !== 'allow') {
       log(action, label, readable.decision, readable.reason);
-      return text(`Refusé : ${readable.reason}`, true);
+      return denied(base, readable.reason);
     }
-    if (name === 'search' && !query) return text('Paramètre « query » manquant.', true);
+    if (name === 'search' && !query) return { result: text('Paramètre « query » manquant.', true), trace: base };
     if (name === 'search' && deps.search) {
       const wanted = Math.min(100, Math.max(1, Number(args.limit) || 20));
       const found = (await deps.search(query, wanted * 3)).filter((h) => isVisibleToAi(settings, locked, h.relPath)).slice(0, wanted);
       log('search', label, 'allow', `${found.length} résultat(s).`);
-      if (found.length === 0) return text(shouldRelax(query) ? `Aucun résultat.\n${NO_RESULT_HINT}` : 'Aucun résultat.');
+      const trace: McpTrace = {
+        ...base,
+        total: found.length,
+        relaxed: found.some((h) => h.relaxed),
+        entries: toEntries(found.map((h) => (h.snippet?.startsWith('(dossier') ? { path: h.relPath, folder: true } : { path: h.relPath }))),
+      };
+      if (found.length === 0) return { result: text(shouldRelax(query) ? `Aucun résultat.\n${NO_RESULT_HINT}` : 'Aucun résultat.'), trace };
       const body = found.map((h) => `${h.relPath}\n  ${h.snippet || '(nom du fichier)'}`).join('\n');
-      return text(found.some((h) => h.relaxed) ? `${RELAXED_NOTICE}\n${body}` : body);
+      return { result: text(trace.relaxed ? `${RELAXED_NOTICE}\n${body}` : body), trace };
     }
-    const visible = (await deps.listFiles()).filter((p) => isUnderFolder(folder, p) && isVisibleToAi(settings, locked, p)).sort();
+    const everything = await deps.listFiles();
+    const under = everything.filter((p) => isUnderFolder(folder, p));
+    const visible = under.filter((p) => isVisibleToAi(settings, locked, p)).sort();
     if (name === 'list_files') {
       const cap = deps.maxListed ?? MAX_LIST;
-      if (visible.length === 0 && folder.trim()) {
-        const all = (await deps.listFiles()).filter((p) => isVisibleToAi(settings, locked, p));
+      const depthArg = Math.floor(Number(args.depth));
+      const depth = depthArg >= 1 ? Math.min(MAX_TREE_DEPTH, depthArg) : deps.listDepthDefault;
+      const hidden = under.length - visible.length;
+      const folderKey = foldLoose(normalizeFolderArg(folder));
+      const isFileArg = visible.length === 1 && foldLoose(visible[0]) === folderKey;
+      if ((visible.length === 0 || isFileArg) && folder.trim()) {
+        const all = everything.filter((p) => isVisibleToAi(settings, locked, p));
+        // Une NOTE donnée à la place d'un dossier : le dire, plutôt que « introuvable ».
+        const asFile = resolveLoosePath(folder, all).match;
+        if (asFile) {
+          log('read', label, 'allow', 'Chemin d’une note, pas d’un dossier.');
+          return {
+            result: text(`« ${asFile} » est une NOTE, pas un dossier : lis-la avec read_file (path: « ${asFile} »).`),
+            trace: { ...base, notFound: true },
+          };
+        }
         const near = similarFolders(folder, all);
         log('read', label, 'allow', 'Dossier introuvable ou vide.');
-        return text(
-          near.length
-            ? `Dossier introuvable : « ${folder} ». Dossiers proches :\n${near.map((n) => `📁 ${n}/`).join('\n')}`
-            : `(aucun fichier dans « ${folder} » : dossier introuvable, vide ou non accessible ; list_files sans dossier montre l’ensemble)`,
-        );
+        return {
+          result: text(
+            near.length
+              ? `Dossier introuvable : « ${folder} ». Dossiers proches :\n${near.map((n) => `📁 ${n}/`).join('\n')}`
+              : `(aucun fichier dans « ${folder} » : dossier introuvable, vide ou non accessible ; list_files sans dossier montre l’ensemble)`,
+          ),
+          trace: { ...base, notFound: true, hidden, entries: toEntries(near.map((n) => ({ path: n, folder: true }))), total: near.length },
+        };
       }
       log('read', label, 'allow', `${visible.length} fichier(s) listé(s).`);
+      if (depth !== undefined) {
+        // Arborescence compacte (Ellie) : dossiers puis fichiers, plafonnée.
+        const items = treeOf(folder, visible, depth);
+        const folders = items.filter((i) => i.folder).length;
+        const notes = items.filter((i) => !i.folder && isNotePath(i.path)).length;
+        return {
+          result: text(items.length === 0 ? '(aucun fichier)' : formatTree(folder, items, cap, depth)),
+          trace: {
+            ...base,
+            depth,
+            total: items.length,
+            folders,
+            notes,
+            hidden,
+            truncated: items.length > cap,
+            entries: toEntries(items.map((i) => ({ path: i.path, folder: i.folder, ...(i.folder ? { info: `${i.files} fichier${(i.files ?? 0) > 1 ? 's' : ''}` } : {}) }))),
+          },
+        };
+      }
       // Trop de fichiers : une liste à plat tronquée cacherait des dossiers
       // entiers (tri alphabétique). On montre l'arborescence de ce niveau.
-      if (visible.length > cap) return text(formatOverview(folder, overviewOf(folder, visible), visible.length, cap));
-      return text(visible.join('\n') || '(aucun fichier)');
+      const ov = overviewOf(folder, visible);
+      const trace: McpTrace = {
+        ...base,
+        total: visible.length,
+        folders: ov.folders.length,
+        notes: ov.files.filter(isNotePath).length,
+        hidden,
+        truncated: visible.length > cap,
+        entries: toEntries(visible.map((p) => ({ path: p }))),
+      };
+      if (visible.length > cap) return { result: text(formatOverview(folder, ov, visible.length, cap)), trace };
+      return { result: text(visible.join('\n') || '(aucun fichier)'), trace };
     }
     const limit = Math.min(100, Math.max(1, Number(args.limit) || 20));
     const searchable = visible.filter((x) => SEARCHABLE.test(x)).slice(0, MAX_SEARCH_FILES);
@@ -210,37 +331,77 @@ export async function runVaultAiTool(name: string, args: Record<string, unknown>
       relaxed = hits.length > 0;
     }
     log('search', label, 'allow', `${hits.length} résultat(s).`);
-    if (hits.length === 0) return text(shouldRelax(query) ? `Aucun résultat.\n${NO_RESULT_HINT}` : 'Aucun résultat.');
+    const trace: McpTrace = { ...base, total: hits.length, relaxed, entries: toEntries(hits.map((h) => ({ path: h.path }))) };
+    if (hits.length === 0) return { result: text(shouldRelax(query) ? `Aucun résultat.\n${NO_RESULT_HINT}` : 'Aucun résultat.'), trace };
     const body = hits.map((h) => `${h.path}\n  ${h.line}`).join('\n');
-    return text(relaxed ? `${RELAXED_NOTICE}\n${body}` : body);
+    return { result: text(relaxed ? `${RELAXED_NOTICE}\n${body}` : body), trace };
   }
 
   if (name === 'read_file') {
-    const path = str(args.path).replace(/\\/g, '/').replace(/^\/+/, '');
-    const d = decideAiAction(settings, locked, { action: 'read', path });
-    if (d.decision !== 'allow' || !path) {
-      const reason = path ? d.reason : 'Paramètre « path » manquant.';
-      log('read', path, d.decision === 'allow' ? 'deny' : d.decision, reason);
-      return text(`Refusé : ${reason}`, true);
+    const asked = str(args.path).replace(/\\/g, '/').replace(/^\/+/, '');
+    const base: McpTrace = { tool: name, path: asked };
+    const d = decideAiAction(settings, locked, { action: 'read', path: asked });
+    if (d.decision !== 'allow' || !asked) {
+      const reason = asked ? d.reason : 'Paramètre « path » manquant.';
+      log('read', asked, d.decision === 'allow' ? 'deny' : d.decision, reason);
+      return denied(base, reason);
     }
-    let content: string;
+    let path = asked;
+    let content: string | null = null;
     try {
       content = await deps.readFile(path);
     } catch {
-      log('read', path, 'deny', 'Fichier introuvable.');
-      return text(`Fichier introuvable : ${path}`, true);
+      content = null;
+    }
+    if (content === null) {
+      // Chemin approximatif (apostrophe droite, casse, accents, « .md » oublié) :
+      // on retrouve la vraie note, sinon on propose les plus proches.
+      const visibleFiles = (await deps.listFiles()).filter((p) => isVisibleToAi(settings, locked, p));
+      const { match, near } = resolveLoosePath(asked, visibleFiles);
+      if (match) {
+        const again = decideAiAction(settings, locked, { action: 'read', path: match });
+        if (again.decision !== 'allow') {
+          log('read', match, again.decision, again.reason);
+          return denied({ tool: name, path: match, correctedFrom: asked }, again.reason);
+        }
+        try {
+          content = await deps.readFile(match);
+          path = match;
+        } catch {
+          content = null;
+        }
+      }
+      if (content === null) {
+        log('read', asked, 'deny', 'Fichier introuvable.');
+        return {
+          result: text(
+            near.length
+              ? `Fichier introuvable : ${asked}. Notes aux noms proches (recopie le chemin exact) :\n${near.map((n) => `📄 ${n}`).join('\n')}`
+              : `Fichier introuvable : ${asked}. Vérifie le chemin avec list_files ou search.`,
+            true,
+          ),
+          trace: { ...base, notFound: true, entries: toEntries(near.map((n) => ({ path: n }))), total: near.length },
+        };
+      }
     }
     if (content.includes('\u0000')) {
       log('read', path, 'deny', 'Fichier binaire.');
-      return text('Fichier binaire : lecture refusée.', true);
+      return { result: text('Fichier binaire : lecture refusée.', true), trace: { ...base, path } };
     }
     const maxChars = deps.maxReadChars ?? MCP_MAX_READ_BYTES;
-    const truncated = content.length > maxChars;
+    const offset = Math.max(0, Math.floor(Number(args.offset)) || 0);
+    const end = offset + maxChars;
+    const truncated = content.length > end;
+    const slice = content.slice(offset, end);
     log('read', path, 'allow', truncated ? 'Lu (tronqué).' : 'Lu.');
-    return text(truncated ? `${content.slice(0, maxChars)}\n… (tronqué)` : content);
+    const resume = truncated ? `\n… (tronqué : ${content.length - end} caractères restants, suite avec offset: ${end})` : '';
+    return {
+      result: text(`${offset > 0 ? `(… début ignoré : lecture à partir du caractère ${offset})\n` : ''}${slice}${resume}`),
+      trace: { ...base, path, ...(path !== asked ? { correctedFrom: asked } : {}), chars: slice.length, truncated },
+    };
   }
 
-  return text(`Outil inconnu : ${name}`, true);
+  return { result: text(`Outil inconnu : ${name}`, true), trace: { tool: name } };
 }
 
 // Une requête JSON-RPC → sa réponse (null pour une notification).

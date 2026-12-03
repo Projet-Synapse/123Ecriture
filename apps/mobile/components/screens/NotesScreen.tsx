@@ -198,6 +198,11 @@ type Props = {
   // passer par un autre écran redéclencherait l'ouverture en boucle).
   pendingOpenRelPath?: string | null;
   onOpenedPendingNote?: () => void;
+  // Dossier à révéler dans l'explorateur, demandé par un AUTRE écran (clic sur
+  // un chemin de la démarche d'Ellie, page Ellie) — même mécanique que
+  // `pendingOpenRelPath`. `onOpenedPendingFolder` remet le champ à null.
+  pendingOpenFolderRelPath?: string | null;
+  onOpenedPendingFolder?: () => void;
   // Ouvrir un résultat de recherche globale "tâche"/"évènement" (voir
   // SearchDialog ci-dessous) bascule sur un AUTRE écran — cet écran ne sait
   // ouvrir que des notes, donc il remonte la demande à App.tsx via ces deux
@@ -254,6 +259,8 @@ async function loadPathPropertyNames(): Promise<string[]> {
 
 export function NotesScreen({
   pendingOpenRelPath,
+  pendingOpenFolderRelPath,
+  onOpenedPendingFolder,
   onOpenedPendingNote,
   onRequestOpenTask,
   onRequestOpenCalendarDate,
@@ -1111,6 +1118,35 @@ export function NotesScreen({
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vault, pendingOpenRelPath]);
+
+  // Révèle un dossier dans l'explorateur : l'explorateur s'affiche, le dossier
+  // (et ses parents) sont dépliés et mis en évidence ; son aperçu s'ouvre si
+  // aucune note n'est ouverte (comportement du clic sur un dossier). La note
+  // en cours d'édition n'est JAMAIS fermée ici (pas de risque pour la saisie).
+  const revealFolder = useCallback(
+    (relPath: string) => {
+      const parts = relPath.split('/').filter(Boolean);
+      const chain = parts.map((_, i) => parts.slice(0, i + 1).join('/'));
+      setCollapsedPaths((prev) => {
+        if (!chain.some((p) => prev.has(p))) return prev;
+        const next = new Set(prev);
+        chain.forEach((p) => next.delete(p));
+        return next;
+      });
+      setPreviewFolderRelPath(relPath);
+      showExplorer();
+    },
+    [showExplorer],
+  );
+
+  useEffect(() => {
+    if (!vault || !pendingOpenFolderRelPath) return;
+    // Réagit à une demande venue d'un autre écran (comme pendingOpenRelPath).
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    revealFolder(pendingOpenFolderRelPath);
+    onOpenedPendingFolder?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vault, pendingOpenFolderRelPath]);
 
   // `kind` optionnel (défaut 'markdown') : "Nouveau canvas"/"Nouveau
   // graphique" du menu contextuel passent respectivement 'canvas'/'chart'
@@ -3962,6 +3998,7 @@ export function NotesScreen({
                         currentNote={activeNote ? { relPath: activeNote.relPath, name: activeNote.name, content: bodyOnly } : null}
                         onInsertIntoNote={insertEllieText}
                         onOpenWikilink={(target) => void handleOpenWikilink(target)}
+                        onOpenPath={(path, isFolder) => (isFolder ? revealFolder(path) : openNoteByRelPath(path))}
                       />
                     ) : (
                       <OccurrencesPanel
@@ -3989,6 +4026,11 @@ export function NotesScreen({
                       currentNote={activeNote ? { relPath: activeNote.relPath, name: activeNote.name, content: bodyOnly } : null}
                       onInsertIntoNote={insertEllieText}
                       onOpenWikilink={(target) => void handleOpenWikilink(target)}
+                      onOpenPath={(path, isFolder) => {
+                        setEllieSheetOpen(false);
+                        if (isFolder) revealFolder(path);
+                        else openNoteByRelPath(path);
+                      }}
                     />
                   </View>
                 </Modal>

@@ -483,7 +483,7 @@ describe('ellieRuntime', () => {
     expect(snap.process.steps).toEqual([]);
     const assistant = snap.conversation?.messages.at(-1);
     expect(assistant?.content).toBe('Voilà.');
-    expect(assistant?.process?.steps[0]).toMatchObject({ kind: 'vault_list', status: 'done', detail: '0 fichier' });
+    expect(assistant?.process?.steps[0]).toMatchObject({ kind: 'vault_list', status: 'done', label: '📂 Liste du dossier : racine du coffre → 0 élément' });
     const [saved] = parseEllieConversations(persist.writes.at(-1));
     expect(saved.messages.at(-1)?.process?.steps).toHaveLength(1);
   });

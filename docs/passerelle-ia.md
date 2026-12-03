@@ -5,7 +5,7 @@ L'app **PC** de 123Ecriture peut exposer le coffre ouvert à une IA locale, en
 
 - adresse : `http://127.0.0.1:37123/mcp` (uniquement ce PC, jamais le réseau) ;
 - jeton obligatoire : en-tête `Authorization: Bearer <jeton>` ;
-- outils : `list_files`, `read_file`, `search` ;
+- outils : `list_files` (option `depth` 1 à 3 : arborescence compacte plafonnée ; sans `depth`, liste à plat), `read_file` (option `offset` pour la suite d’une note tronquée), `search` ;
 - les éléments **verrouillés** (🔒), les dossiers cachés et tout ce qui est hors
   des « dossiers autorisés » sont invisibles ; chaque appel est noté dans le
   journal (Paramètres → 🤖 IA / Passerelle).
