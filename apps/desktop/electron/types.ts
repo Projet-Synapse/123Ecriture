@@ -412,6 +412,8 @@ export interface SearchOptions {
   propertyId?: string;
   propertyValue?: string;
   caseSensitive?: boolean;
+  // Plafond de résultats renvoyés (après tri : les meilleurs d'abord).
+  limit?: number;
 }
 
 // Vue dédiée aux tags (voir NotesScreen.tsx, bascule Fichiers/Tags à côté

@@ -385,10 +385,27 @@ declare global {
     propertyId?: string;
     propertyValue?: string;
     caseSensitive?: boolean;
+    // Plafond de résultats renvoyés (après tri : les meilleurs d'abord).
+    limit?: number;
+  }
+
+  // Entrée de l'index des NOMS (recherche par lettres, lib/search/nameSearch.ts).
+  interface SearchFileEntry {
+    relPath: string;
+    name: string;
+    fileName: string;
+    kind: SearchResultKind;
   }
 
   interface SearchBridge {
+    // Recherche DANS LE CONTENU (opérateurs, extraits) : bouton explicite
+    // « Contenu » de l'explorateur. Hors thread UI, annulée par la requête
+    // suivante ou par `cancel()` ; une recherche annulée répond [].
     run: (query: string, options?: SearchOptions) => Promise<SearchResult[]>;
+    cancel?: () => void | Promise<void>;
+    // Noms de TOUS les fichiers, pièces jointes comprises (aucun contenu lu).
+    // Absent sur Android : l'arborescence du coffre suffit.
+    listFiles?: () => Promise<SearchFileEntry[]>;
   }
 
   // Vue dédiée aux tags (voir NotesScreen.tsx, bascule Fichiers/Tags à côté

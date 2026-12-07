@@ -1,14 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useMemo, useState, type RefObject } from 'react';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
   isSearchResultOpenable,
   openSearchResult,
-  SEARCH_MATCH_LABEL,
   SEARCH_RESULT_ICON,
   searchResultKey,
-  splitMatchSegments,
 } from '../lib/notes/searchResults';
+import { nameHitToResult, rangesToSegments, searchNames } from '../lib/search/nameSearch';
+import { useDebouncedValue, useNameIndex } from '../lib/search/useNameIndex';
 import { useScrollIntoView } from '../lib/ui/useScrollIntoView';
 import type { Section } from '../navigation';
 import { usePreferences } from '../preferences/PreferencesContext';
@@ -26,9 +26,11 @@ import { isFileResultKind } from '../lib/ui/fileIcons';
 // cohérente visuellement, mais deux listes plutôt qu'une :
 //   1. des ACTIONS statiques ("Aller à...", "Nouvelle note"...), filtrées
 //      par sous-chaîne insensible à la casse sur leur libellé ;
-//   2. les résultats de la recherche globale (window.search, MÊME backend
-//      que SearchDialog.tsx — voir lib/searchResults.ts pour la logique
-//      partagée d'icône/ouverture, pas de duplication).
+//   2. les résultats de la recherche PAR NOMS (lettres correspondantes —
+//      lib/search/nameSearch.ts, la même que l'explorateur : index en
+//      mémoire, instantanée, ne lit jamais le contenu des notes ; voir
+//      lib/notes/searchResults.ts pour la logique partagée d'icône/ouverture).
+//      La recherche dans le contenu reste dans l'explorateur (bouton Contenu).
 //
 // Invariants du fichier :
 //   • Contrairement à SearchDialog.tsx (qui montre TOUT, y compris
@@ -43,9 +45,8 @@ import { isFileResultKind } from '../lib/ui/fileIcons';
 //   • La sélection est recalée au premier élément à chaque changement de
 //     liste, par ajustement PENDANT le rendu (comparaison d'état, pas de
 //     ref) — jamais de sélection périmée sur un élément disparu.
-//   • La recherche est débouncée (SEARCH_DEBOUNCE_MS) comme SearchDialog.tsx ;
-//     requête vide = masquage par `hasQuery`, pas de setState synchrone en
-//     tête d'effet.
+//   • La recherche est débouncée (SEARCH_DEBOUNCE_MS, court : elle ne coûte que
+//     quelques ms) ; requête vide = masquage par `hasQuery`.
 //   • Les créations "Nouvelle tâche"/"Nouvel évènement" passent par App.tsx
 //     (changement de section + mécanisme `pending*`) : demandables depuis
 //     N'IMPORTE quel écran, sans closure sur un écran démonté.
@@ -59,7 +60,9 @@ import { isFileResultKind } from '../lib/ui/fileIcons';
 
 //////// 1. Les types et helpers (PaletteAction, Props, gotoLabel) ////////////////////////
 
-const SEARCH_DEBOUNCE_MS = 300;
+const SEARCH_DEBOUNCE_MS = 60;
+// Résultats de fichiers affichés au maximum dans la palette.
+const PALETTE_MAX_RESULTS = 30;
 
 type PaletteAction = {
   id: string;
@@ -119,13 +122,11 @@ export function CommandPalette({
   onClose,
 }: Props) {
   const { colorScheme, setThemeMode } = usePreferences();
-  const searchBridge = typeof window !== 'undefined' ? window.search : undefined;
-
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [loading, setLoading] = useState(false);
+  // Arborescence du coffre (une fois, à l'ouverture de la palette) : source
+  // de l'index des noms.
+  const [tree, setTree] = useState<VaultTreeNode[] | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Suit la sélection flèches pour la garder dans la zone visible (voir
   // lib/useScrollIntoView.ts pour la forme "handlers inline" imposée par
   // react-hooks/refs).
@@ -174,30 +175,35 @@ export function CommandPalette({
     return staticActions.filter((action) => action.label.toLowerCase().includes(needle));
   }, [staticActions, query]);
 
-  // Résultats de recherche globale — uniquement ceux qu'on peut réellement
-  // ouvrir (voir le commentaire de tête). Débouncé comme SearchDialog.tsx ;
-  // même idiome que SearchDialog.tsx : pas de `setResults([])` explicite
-  // quand la requête est vide, `hasQuery` ci-dessous masque simplement les
-  // résultats périmés plutôt que de forcer un setState synchrone en tête
-  // d'effet (voir SearchDialog.tsx, commentaire `hasQuery`).
+  // Résultats de recherche par noms — uniquement ceux qu'on peut réellement
+  // ouvrir (voir le commentaire de tête).
   const hasQuery = Boolean(query.trim());
   useEffect(() => {
-    if (!searchBridge || !hasQuery) return;
-    if (debounceTimer.current) clearTimeout(debounceTimer.current);
-    debounceTimer.current = setTimeout(() => {
-      setLoading(true);
-      void searchBridge
-        .run(query)
-        .then((found) => setResults(found.filter((result) => isSearchResultOpenable(result.kind))))
-        .catch(() => setResults([]))
-        .finally(() => setLoading(false));
-    }, SEARCH_DEBOUNCE_MS);
+    const vault = typeof window !== 'undefined' ? window.vault : undefined;
+    if (!vault?.listTree) return;
+    let cancelled = false;
+    void vault
+      .listTree()
+      .then((loaded) => {
+        if (!cancelled) setTree(loaded);
+      })
+      .catch(() => undefined);
     return () => {
-      if (debounceTimer.current) clearTimeout(debounceTimer.current);
+      cancelled = true;
     };
-  }, [query, searchBridge, hasQuery]);
+  }, []);
 
-  const searchResults = useMemo(() => (hasQuery ? results : []), [hasQuery, results]);
+  const nameIndex = useNameIndex(tree, { attachments: false });
+  const debouncedQuery = useDebouncedValue(query, SEARCH_DEBOUNCE_MS);
+  // Résultats ouvrables seulement (voir le commentaire de tête), avec le
+  // surlignage des lettres trouvées dans le nom.
+  const searchRows = useMemo(() => {
+    if (!hasQuery) return [];
+    return searchNames(nameIndex, debouncedQuery, { limit: PALETTE_MAX_RESULTS })
+      .hits.map((hit) => ({ result: nameHitToResult(hit), segments: rangesToSegments(hit.entry.name, hit.nameRanges) }))
+      .filter((row) => isSearchResultOpenable(row.result.kind));
+  }, [hasQuery, nameIndex, debouncedQuery]);
+  const searchResults = useMemo(() => searchRows.map((row) => row.result), [searchRows]);
 
   const items = useMemo<PaletteItem[]>(
     () => [
@@ -321,73 +327,52 @@ export function CommandPalette({
               );
             })}
 
-            {loading && (
-              <View style={styles.statusRow}>
-                <ActivityIndicator size="small" color={theme.accent} />
-                <Text style={{ color: theme.textMuted }}>Recherche…</Text>
-              </View>
-            )}
-
-            {!loading &&
-              searchResults.map((result, resultIndex) => {
-                const index = filteredActions.length + resultIndex;
-                const isSelected = index === selectedIndex;
-                return (
-                  <Pressable
-                    key={searchResultKey(result)}
-                    onLayout={(event) => recordItemLayout(index, event)}
-                    onPress={() => activateItem({ type: 'result', result })}
-                    style={[
-                      styles.result,
-                      { borderColor: theme.border },
-                      isSelected && { backgroundColor: `${theme.accent}22` },
-                    ]}
-                  >
-                    {isFileResultKind(result.kind) ? (
-                      // Même icône que l'arbre (forme, couleur, insigne) — lib/ui/fileIcons.ts.
-                      <View style={styles.resultIconBox}>
-                        <FileTypeIcon kind={result.kind} relPath={result.relPath} size={16} />
-                      </View>
-                    ) : (
-                      <Text style={styles.resultIcon}>{SEARCH_RESULT_ICON[result.kind]}</Text>
-                    )}
-                    <View style={styles.resultBody}>
-                      <Text style={{ color: theme.text }} numberOfLines={1}>
-                        {splitMatchSegments(result.name, query).map((segment, segmentIndex) =>
-                          segment.isMatch ? (
-                            <Text key={segmentIndex} style={[styles.matched, { backgroundColor: `${theme.accent}33` }]}>
-                              {segment.text}
-                            </Text>
-                          ) : (
-                            <Text key={segmentIndex}>{segment.text}</Text>
-                          ),
-                        )}
-                      </Text>
-                      {result.snippet && (
-                        <Text style={[styles.snippet, { color: theme.textMuted }]} numberOfLines={1}>
-                          {splitMatchSegments(result.snippet, query).map((segment, segmentIndex) =>
-                            segment.isMatch ? (
-                              <Text
-                                key={segmentIndex}
-                                style={[styles.matched, { backgroundColor: `${theme.accent}33` }]}
-                              >
-                                {segment.text}
-                              </Text>
-                            ) : (
-                              <Text key={segmentIndex}>{segment.text}</Text>
-                            ),
-                          )}
-                        </Text>
-                      )}
+            {searchRows.map((row, resultIndex) => {
+              const { result } = row;
+              const index = filteredActions.length + resultIndex;
+              const isSelected = index === selectedIndex;
+              return (
+                <Pressable
+                  key={searchResultKey(result)}
+                  onLayout={(event) => recordItemLayout(index, event)}
+                  onPress={() => activateItem({ type: 'result', result })}
+                  style={[
+                    styles.result,
+                    { borderColor: theme.border },
+                    isSelected && { backgroundColor: `${theme.accent}22` },
+                  ]}
+                >
+                  {isFileResultKind(result.kind) ? (
+                    // Même icône que l'arbre (forme, couleur, insigne) — lib/ui/fileIcons.ts.
+                    <View style={styles.resultIconBox}>
+                      <FileTypeIcon kind={result.kind} relPath={result.relPath} size={16} />
                     </View>
-                    <Text style={[styles.matchType, { color: theme.textMuted }]}>
-                      {SEARCH_MATCH_LABEL[result.matchType]}
+                  ) : (
+                    <Text style={styles.resultIcon}>{SEARCH_RESULT_ICON[result.kind]}</Text>
+                  )}
+                  <View style={styles.resultBody}>
+                    <Text style={{ color: theme.text }} numberOfLines={1}>
+                      {row.segments.map((segment, segmentIndex) =>
+                        segment.isMatch ? (
+                          <Text key={segmentIndex} style={[styles.matched, { backgroundColor: `${theme.accent}33` }]}>
+                            {segment.text}
+                          </Text>
+                        ) : (
+                          <Text key={segmentIndex}>{segment.text}</Text>
+                        ),
+                      )}
                     </Text>
-                  </Pressable>
-                );
-              })}
+                    {result.relPath.includes('/') && (
+                      <Text style={[styles.snippet, { color: theme.textMuted }]} numberOfLines={1}>
+                        {result.relPath.slice(0, result.relPath.lastIndexOf('/'))}
+                      </Text>
+                    )}
+                  </View>
+                </Pressable>
+              );
+            })}
 
-            {!loading && hasQuery && items.length === 0 && (
+            {hasQuery && items.length === 0 && (
               <Text style={[styles.muted, { color: theme.textMuted }]}>Aucun résultat.</Text>
             )}
           </ScrollView>

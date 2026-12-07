@@ -24,6 +24,7 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { parseFrontmatter } from '../properties/frontmatter';
+import { createSlicer, SearchAbortedError } from '../search/yieldToEventLoop';
 import { type FsaDirectoryHandleLike, getFileByRelPath, listNoteRelPaths, readFileText } from './webFs';
 
 import { getActiveConfigDir, webVaultRegistry } from './webVaultRegistry';
@@ -208,94 +209,136 @@ async function searchCalendarEvents(needle: string): Promise<SearchResult[]> {
   return results;
 }
 
+// Une seule recherche de contenu à la fois : une nouvelle requête annule la
+// précédente (elle ne ferait que consommer le thread pour rien).
+let activeController: AbortController | null = null;
+
+async function runWebSearch(
+  query: string,
+  options: SearchOptions | undefined,
+  signal: AbortSignal,
+): Promise<SearchResult[]> {
+  // Calcul par tranches (rend la main au navigateur) + annulable.
+  const tick = createSlicer({ signal });
+  const root = await webVaultRegistry.getActiveHandle();
+  if (!root) return [];
+  const trimmedQuery = (query ?? '').trim();
+  const propertyId = options?.propertyId;
+  // Ni texte ni filtre : pas de « tout lister » (même règle que desktop).
+  if (!trimmedQuery && !propertyId) return [];
+
+  const needle = trimmedQuery.toLowerCase();
+  const entries = await walkAll(root);
+  const results: SearchResult[] = [];
+
+  for (const entry of entries) {
+    await tick();
+    // Le filtre par propriété ne concerne que les notes (le frontmatter
+    // n'existe que là) — silencieusement ignoré pour le reste.
+    if (propertyId && entry.kind !== 'markdown') continue;
+
+    let data: Record<string, unknown> = {};
+    let body = '';
+    let hasReadContent = false;
+    const readNoteOnce = async () => {
+      if (hasReadContent) return;
+      hasReadContent = true;
+      try {
+        ({ data, body } = parseFrontmatter(await readFileText(root, entry.relPath)));
+      } catch {
+        // Fichier illisible entre le listage et la lecture — ignoré plutôt
+        // que de faire échouer toute la recherche pour un fichier.
+      }
+    };
+
+    if (propertyId) {
+      await readNoteOnce();
+      const rawValue = data[propertyId];
+      if (rawValue === undefined || rawValue === null || rawValue === '') continue;
+      if (options?.propertyValue) {
+        const serialized = String(rawValue).toLowerCase();
+        if (!serialized.includes(options.propertyValue.toLowerCase())) continue;
+      }
+    }
+
+    if (!trimmedQuery) {
+      // Filtre par propriété seul, sans texte — tout ce qui a passé le
+      // filtre est un résultat.
+      results.push({ relPath: entry.relPath, name: entry.name, kind: entry.kind, matchType: 'property' });
+      continue;
+    }
+
+    const nameIndex = entry.name.toLowerCase().indexOf(needle);
+    if (nameIndex !== -1) {
+      results.push({ relPath: entry.relPath, name: entry.name, kind: entry.kind, matchType: 'title' });
+      continue;
+    }
+
+    if (entry.kind !== 'markdown') continue;
+    await readNoteOnce();
+
+    const tags = extractTags(body);
+    if (tags.some((tag) => tag.includes(needle))) {
+      results.push({ relPath: entry.relPath, name: entry.name, kind: entry.kind, matchType: 'tag' });
+      continue;
+    }
+
+    const bodyLower = body.toLowerCase();
+    const contentIndex = bodyLower.indexOf(needle);
+    if (contentIndex !== -1) {
+      results.push({
+        relPath: entry.relPath,
+        name: entry.name,
+        kind: entry.kind,
+        matchType: 'content',
+        snippet: buildSnippet(body, contentIndex, needle.length),
+      });
+    }
+  }
+
+  // Tâches et évènements n'ont pas de frontmatter — un filtre par
+  // propriété les exclut entièrement (même règle que desktop).
+  if (trimmedQuery && !propertyId) {
+    results.push(...(await searchTasks(needle)));
+    results.push(...(await searchCalendarEvents(needle)));
+  }
+
+  // Titre d'abord, puis mots-clés, puis contenu, puis propriété seule.
+  const priority: Record<SearchResult['matchType'], number> = { title: 0, tag: 1, content: 2, property: 3 };
+  results.sort((a, b) => priority[a.matchType] - priority[b.matchType]);
+  return options?.limit !== undefined ? results.slice(0, options.limit) : results;
+}
+
 export const webSearchAdapter = {
-  run: async (query: string, options?: { propertyId?: string; propertyValue?: string }): Promise<SearchResult[]> => {
+  run: async (query: string, options?: SearchOptions): Promise<SearchResult[]> => {
+    activeController?.abort();
+    const controller = new AbortController();
+    activeController = controller;
+    try {
+      return await runWebSearch(query, options, controller.signal);
+    } catch (error) {
+      if (error instanceof SearchAbortedError) return [];
+      throw error;
+    } finally {
+      if (activeController === controller) activeController = null;
+    }
+  },
+  cancel: () => {
+    activeController?.abort();
+    activeController = null;
+  },
+  // Noms (dossiers, notes, pièces jointes) pour l'index de la recherche par
+  // lettres — parcours de dossiers seulement, aucun fichier lu.
+  listFiles: async () => {
     const root = await webVaultRegistry.getActiveHandle();
     if (!root) return [];
-    const trimmedQuery = (query ?? '').trim();
-    const propertyId = options?.propertyId;
-    // Ni texte ni filtre : pas de « tout lister » (même règle que desktop).
-    if (!trimmedQuery && !propertyId) return [];
-
-    const needle = trimmedQuery.toLowerCase();
     const entries = await walkAll(root);
-    const results: SearchResult[] = [];
-
-    for (const entry of entries) {
-      // Le filtre par propriété ne concerne que les notes (le frontmatter
-      // n'existe que là) — silencieusement ignoré pour le reste.
-      if (propertyId && entry.kind !== 'markdown') continue;
-
-      let data: Record<string, unknown> = {};
-      let body = '';
-      let hasReadContent = false;
-      const readNoteOnce = async () => {
-        if (hasReadContent) return;
-        hasReadContent = true;
-        try {
-          ({ data, body } = parseFrontmatter(await readFileText(root, entry.relPath)));
-        } catch {
-          // Fichier illisible entre le listage et la lecture — ignoré plutôt
-          // que de faire échouer toute la recherche pour un fichier.
-        }
-      };
-
-      if (propertyId) {
-        await readNoteOnce();
-        const rawValue = data[propertyId];
-        if (rawValue === undefined || rawValue === null || rawValue === '') continue;
-        if (options?.propertyValue) {
-          const serialized = String(rawValue).toLowerCase();
-          if (!serialized.includes(options.propertyValue.toLowerCase())) continue;
-        }
-      }
-
-      if (!trimmedQuery) {
-        // Filtre par propriété seul, sans texte — tout ce qui a passé le
-        // filtre est un résultat.
-        results.push({ relPath: entry.relPath, name: entry.name, kind: entry.kind, matchType: 'property' });
-        continue;
-      }
-
-      const nameIndex = entry.name.toLowerCase().indexOf(needle);
-      if (nameIndex !== -1) {
-        results.push({ relPath: entry.relPath, name: entry.name, kind: entry.kind, matchType: 'title' });
-        continue;
-      }
-
-      if (entry.kind !== 'markdown') continue;
-      await readNoteOnce();
-
-      const tags = extractTags(body);
-      if (tags.some((tag) => tag.includes(needle))) {
-        results.push({ relPath: entry.relPath, name: entry.name, kind: entry.kind, matchType: 'tag' });
-        continue;
-      }
-
-      const bodyLower = body.toLowerCase();
-      const contentIndex = bodyLower.indexOf(needle);
-      if (contentIndex !== -1) {
-        results.push({
-          relPath: entry.relPath,
-          name: entry.name,
-          kind: entry.kind,
-          matchType: 'content',
-          snippet: buildSnippet(body, contentIndex, needle.length),
-        });
-      }
-    }
-
-    // Tâches et évènements n'ont pas de frontmatter — un filtre par
-    // propriété les exclut entièrement (même règle que desktop).
-    if (trimmedQuery && !propertyId) {
-      results.push(...(await searchTasks(needle)));
-      results.push(...(await searchCalendarEvents(needle)));
-    }
-
-    // Titre d'abord, puis mots-clés, puis contenu, puis propriété seule.
-    const priority: Record<SearchResult['matchType'], number> = { title: 0, tag: 1, content: 2, property: 3 };
-    results.sort((a, b) => priority[a.matchType] - priority[b.matchType]);
-    return results;
+    return entries.map((entry) => ({
+      relPath: entry.relPath,
+      name: entry.name,
+      fileName: entry.relPath.split('/').pop() ?? entry.name,
+      kind: entry.kind,
+    }));
   },
 } satisfies SearchBridge;
 

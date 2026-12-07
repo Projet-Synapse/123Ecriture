@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -20,7 +20,9 @@ import {
   splitMatchSegments,
 } from '../../lib/notes/searchResults';
 import { errorMessage } from '../../lib/errorMessage';
+import { nameHitToResult, rangesToSegments, searchNames, type NameHit } from '../../lib/search/nameSearch';
 import { insertSearchOperator, SEARCH_OPERATOR_HINTS } from '../../lib/search/queryParser';
+import { useDebouncedValue, useNameIndex } from '../../lib/search/useNameIndex';
 import { useScrollIntoView } from '../../lib/ui/useScrollIntoView';
 import { isFileResultKind } from '../../lib/ui/fileIcons';
 import type { Theme } from '../../theme';
@@ -30,21 +32,90 @@ import { FileTypeIcon } from './FileIcons';
 //////////////////////////////////////////////////////////////////////////////
 //
 // Champ de recherche en tête du panneau explorateur (plus de boîte qui
-// bloque la vue). Syntaxe façon Obsidian (lib/search/queryParser.ts) :
-// bouton Aa (casse), bouton d'options, opérateurs cliquables, résultats
-// avec nombre de correspondances et extraits surlignés.
+// bloque la vue). DEUX modes :
+//
+//   • « Noms » (par défaut) — recherche par LETTRES sur le nom et le chemin
+//     des fichiers (lib/search/nameSearch.ts) : « drgn » trouve « Dragon ».
+//     Insensible à la casse, aux accents et aux apostrophes. Instantanée :
+//     index des noms en mémoire (tiré de l'arborescence déjà chargée),
+//     débounce court, liste plafonnée (« Afficher plus »), JAMAIS de lecture
+//     du contenu des notes.
+//
+//   • « Contenu » (bouton explicite) — recherche avancée façon Obsidian
+//     (lib/search/queryParser.ts : "phrase", -exclusion, OR, path:, file:,
+//     tag:, line:, section:, [propriété]) dans le texte des notes, avec
+//     extraits surlignés et bouton Aa (casse). Elle tourne HORS du fil de
+//     l'interface (process main sur desktop ; par tranches sur Android),
+//     est ANNULÉE par la frappe suivante ou en quittant le mode, et ses
+//     résultats sont plafonnés.
+//
+// Pourquoi deux modes : avant la v0.5.6, CHAQUE frappe lançait la recherche
+// de contenu sur tout le coffre et affichait tous les résultats d'un coup
+// (voir docs/RECHERCHE.md) — l'application se figeait.
 //
 //////////////////////////////////////////////////////////////////////////////
 
-const SEARCH_DEBOUNCE_MS = 300;
+// Noms : l'index est en mémoire, la recherche prend quelques ms ; un court
+// délai évite seulement de recalculer à chaque lettre d'une frappe rapide.
+const NAME_DEBOUNCE_MS = 60;
+// Contenu : lecture/analyse des notes — on attend la fin de la frappe.
+const CONTENT_DEBOUNCE_MS = 350;
+const CONTENT_MIN_CHARS = 2;
+// Lignes affichées d'emblée, puis par paquets via « Afficher plus ».
+const INITIAL_ROWS = 50;
+const MORE_ROWS = 100;
+// Nombre maximal de résultats de contenu demandés au moteur.
+const CONTENT_RESULT_LIMIT = 300;
+
+type SearchMode = 'names' | 'content';
 
 type Props = {
   theme: Theme;
+  // Arborescence du coffre déjà chargée par l'écran Notes : source de l'index
+  // des noms (aucun accès disque, toujours à jour).
+  tree: readonly VaultTreeNode[];
   onOpenResult: (result: SearchResult) => void;
   onClose: () => void;
   // true dès qu'une requête est en cours (le parent peut masquer l'arbre).
   onHasQueryChange?: (hasQuery: boolean) => void;
 };
+
+type Segment = { text: string; isMatch: boolean };
+
+// Une ligne de résultat, quel que soit le mode.
+type Row = {
+  result: SearchResult;
+  // Mode « Noms » : titre déjà découpé, et dossier parent (sous-titre).
+  titleSegments?: Segment[];
+  folder?: string;
+  folderSegments?: Segment[];
+};
+
+function Highlighted({
+  segments,
+  theme,
+  style,
+  numberOfLines,
+}: {
+  segments: Segment[];
+  theme: Theme;
+  style?: StyleProp<TextStyle>;
+  numberOfLines?: number;
+}) {
+  return (
+    <Text style={style} numberOfLines={numberOfLines}>
+      {segments.map((segment, i) =>
+        segment.isMatch ? (
+          <Text key={i} style={[styles.matched, { backgroundColor: `${theme.accent}33` }]}>
+            {segment.text}
+          </Text>
+        ) : (
+          <Text key={i}>{segment.text}</Text>
+        ),
+      )}
+    </Text>
+  );
+}
 
 function HighlightedText({
   text,
@@ -65,35 +136,61 @@ function HighlightedText({
 }) {
   const parts = needles && needles.length > 0 ? needles : query;
   return (
-    <Text style={style} numberOfLines={numberOfLines}>
-      {splitMatchSegments(text, parts, { caseSensitive }).map((segment, i) =>
-        segment.isMatch ? (
-          <Text key={i} style={[styles.matched, { backgroundColor: `${theme.accent}33` }]}>
-            {segment.text}
-          </Text>
-        ) : (
-          <Text key={i}>{segment.text}</Text>
-        ),
-      )}
-    </Text>
+    <Highlighted
+      segments={splitMatchSegments(text, parts, { caseSensitive })}
+      theme={theme}
+      style={style}
+      numberOfLines={numberOfLines}
+    />
   );
 }
 
-export function ExplorerSearch({ theme, onOpenResult, onClose, onHasQueryChange }: Props) {
+function rowFromNameHit(hit: NameHit): Row {
+  const result = nameHitToResult(hit);
+  const slash = hit.entry.relPath.lastIndexOf('/');
+  const folder = slash === -1 ? '' : hit.entry.relPath.slice(0, slash);
+  return {
+    result,
+    titleSegments: rangesToSegments(hit.entry.name, hit.nameRanges),
+    folder,
+    folderSegments: folder ? rangesToSegments(folder, hit.folderRanges) : undefined,
+  };
+}
+
+export function ExplorerSearch({ theme, tree, onOpenResult, onClose, onHasQueryChange }: Props) {
   const searchBridge = typeof window !== 'undefined' ? window.search : undefined;
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [mode, setMode] = useState<SearchMode>('names');
+  // Résultat de contenu + la requête exacte qui l'a produit : « en cours »
+  // = la requête demandée n'est pas encore celle des résultats (dérivé, pas
+  // de setState synchrone dans l'effet de lancement).
+  const [content, setContent] = useState<{ key: string; results: SearchResult[]; error: string | null }>({
+    key: '',
+    results: [],
+    error: null,
+  });
+  const contentResults = content.results;
+  const error = content.error;
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
+  // Nombre de lignes affichées (réinitialisé à chaque nouvelle requête/mode).
+  const [shown, setShown] = useState({ key: '', count: INITIAL_ROWS });
   const inputRef = useRef<TextInput>(null);
-  const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchSeq = useRef(0);
   const { scrollRef, recordItemLayout, handleListLayout, handleListScroll, ensureVisible } = useScrollIntoView();
-  const hasQuery = Boolean(query.trim());
+  const trimmed = query.trim();
+  const hasQuery = Boolean(trimmed);
+
+  const nameIndex = useNameIndex(tree);
+  const debouncedNameQuery = useDebouncedValue(query, NAME_DEBOUNCE_MS);
+  const debouncedContentQuery = useDebouncedValue(query, CONTENT_DEBOUNCE_MS);
+
+  const contentReady = mode === 'content' && trimmed.length >= CONTENT_MIN_CHARS;
+  const loading = contentReady && content.key !== `${trimmed}|${caseSensitive}`;
+  const rowsKey = `${mode}:${mode === 'names' ? debouncedNameQuery : debouncedContentQuery}:${caseSensitive}`;
+  const shownCount = shown.key === rowsKey ? shown.count : INITIAL_ROWS;
 
   useEffect(() => {
     onHasQueryChange?.(hasQuery);
@@ -104,50 +201,87 @@ export function ExplorerSearch({ theme, onOpenResult, onClose, onHasQueryChange 
     return () => clearTimeout(t);
   }, []);
 
-  useEffect(() => {
-    if (!searchBridge || !hasQuery) {
-      // Invalide une recherche en vol ; l'affichage des résultats est
-      // déjà masqué quand !hasQuery (pas de setState synchrone ici).
+  // Quitter le champ (fermeture, changement de mode) annule toute recherche
+  // de contenu encore en cours côté moteur.
+  useEffect(
+    () => () => {
       searchSeq.current += 1;
+      void searchBridge?.cancel?.();
+    },
+    [searchBridge],
+  );
+
+  //////// Mode « Contenu » : recherche avancée, hors fil UI, annulable ////////
+
+  useEffect(() => {
+    if (!searchBridge || mode !== 'content' || !contentReady || debouncedContentQuery.trim() !== trimmed) {
+      // Requête effacée / mode quitté : invalide et annule la recherche en vol.
+      if (mode !== 'content' || !contentReady) {
+        searchSeq.current += 1;
+        void searchBridge?.cancel?.();
+      }
       return;
     }
-    if (debounceTimer.current) clearTimeout(debounceTimer.current);
-    debounceTimer.current = setTimeout(() => {
-      searchSeq.current += 1;
-      const seq = searchSeq.current;
-      setLoading(true);
-      void searchBridge
-        .run(query, { caseSensitive })
-        .then((found) => {
-          if (seq !== searchSeq.current) return;
-          setResults(found);
-          setError(null);
-        })
-        .catch((err) => {
-          if (seq === searchSeq.current) setError(errorMessage(err));
-        })
-        .finally(() => {
-          if (seq === searchSeq.current) setLoading(false);
-        });
-    }, SEARCH_DEBOUNCE_MS);
-    return () => {
-      if (debounceTimer.current) clearTimeout(debounceTimer.current);
-    };
-  }, [query, caseSensitive, searchBridge, hasQuery]);
+    searchSeq.current += 1;
+    const seq = searchSeq.current;
+    // Les résultats précédents restent affichés pendant la recherche (pas de
+    // clignotement de la liste à chaque frappe).
+    const key = `${debouncedContentQuery.trim()}|${caseSensitive}`;
+    void searchBridge
+      .run(debouncedContentQuery, { caseSensitive, limit: CONTENT_RESULT_LIMIT + 1 })
+      .then((found) => {
+        if (seq === searchSeq.current) setContent({ key, results: found, error: null });
+      })
+      .catch((err) => {
+        if (seq === searchSeq.current) setContent({ key, results: [], error: errorMessage(err) });
+      });
+    // `trimmed` volontairement hors dépendances : on ne lance que sur la valeur retardée.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedContentQuery, caseSensitive, searchBridge, mode, contentReady]);
 
-  const [lastResults, setLastResults] = useState(results);
-  if (lastResults !== results) {
-    setLastResults(results);
+  //////// Lignes affichées ////////////////////////////////////////////////////
+
+  const nameSearch = useMemo(
+    () =>
+      mode === 'names'
+        ? searchNames(nameIndex, debouncedNameQuery, { limit: shownCount })
+        : { hits: [] as NameHit[], total: 0 },
+    [mode, nameIndex, debouncedNameQuery, shownCount],
+  );
+
+  const rows = useMemo<Row[]>(() => {
+    if (!hasQuery) return [];
+    if (mode === 'names') return nameSearch.hits.map(rowFromNameHit);
+    return contentResults.slice(0, Math.min(shownCount, CONTENT_RESULT_LIMIT)).map((result) => ({ result }));
+  }, [hasQuery, mode, nameSearch, contentResults, shownCount]);
+
+  const totalCount = mode === 'names' ? nameSearch.total : Math.min(contentResults.length, CONTENT_RESULT_LIMIT);
+  const contentTruncated = mode === 'content' && contentResults.length > CONTENT_RESULT_LIMIT;
+  const remaining = Math.max(0, totalCount - rows.length);
+
+  const [lastRowsKey, setLastRowsKey] = useState(rowsKey);
+  const rowsSignature = `${rowsKey}:${totalCount}`;
+  if (lastRowsKey !== rowsSignature) {
+    setLastRowsKey(rowsSignature);
     if (selectedIndex !== 0) setSelectedIndex(0);
   }
 
-  const visibleResults = hasQuery ? results : [];
+  const showMore = () => setShown({ key: rowsKey, count: shownCount + MORE_ROWS });
 
   const openResult = (result: SearchResult | undefined) => {
     if (result && isSearchResultOpenable(result.kind)) onOpenResult(result);
   };
 
+  const switchMode = (next: SearchMode) => {
+    setMode(next);
+    setOptionsOpen(false);
+    setSelectedIndex(0);
+    inputRef.current?.focus();
+  };
+
   const insertOperator = (insert: string) => {
+    // Les opérateurs n'existent qu'en recherche dans le contenu.
+    setMode('content');
     setQuery((current) => insertSearchOperator(current, insert));
     setOptionsOpen(false);
     inputRef.current?.focus();
@@ -174,7 +308,7 @@ export function ExplorerSearch({ theme, onOpenResult, onClose, onHasQueryChange 
       if (!inputFocused && !optionsOpen) return;
       if (event.key === 'ArrowDown') {
         event.preventDefault();
-        const next = Math.min(visibleResults.length - 1, selectedIndex + 1);
+        const next = Math.min(rows.length - 1, selectedIndex + 1);
         setSelectedIndex(next);
         ensureVisible(next);
         return;
@@ -188,13 +322,15 @@ export function ExplorerSearch({ theme, onOpenResult, onClose, onHasQueryChange 
       }
       if (event.key === 'Enter') {
         event.preventDefault();
-        openResult(visibleResults[selectedIndex]);
+        // Ctrl/Cmd + Entrée : relance la même requête dans le contenu des notes.
+        if ((event.ctrlKey || event.metaKey) && mode === 'names' && hasQuery) switchMode('content');
+        else openResult(rows[selectedIndex]?.result);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleResults, selectedIndex, optionsOpen, onClose, inputFocused]);
+  }, [rows, selectedIndex, optionsOpen, onClose, inputFocused, mode, hasQuery]);
 
   const showOptions = optionsOpen;
 
@@ -202,6 +338,7 @@ export function ExplorerSearch({ theme, onOpenResult, onClose, onHasQueryChange 
   const fieldBg = theme.background;
   const panelBg = theme.surface;
   const popoverBg = theme.background;
+  const contentMode = mode === 'content';
 
   return (
     <View style={[styles.root, { backgroundColor: panelBg }]}>
@@ -228,8 +365,8 @@ export function ExplorerSearch({ theme, onOpenResult, onClose, onHasQueryChange 
               if (!query.trim()) setOptionsOpen(true);
             }}
             onBlur={() => setInputFocused(false)}
-            onSubmitEditing={() => openResult(visibleResults[selectedIndex])}
-            placeholder="Saisir pour lancer la recherche"
+            onSubmitEditing={() => openResult(rows[selectedIndex]?.result)}
+            placeholder={contentMode ? 'Chercher dans le contenu des notes' : 'Nom du fichier (quelques lettres)'}
             placeholderTextColor={theme.textMuted}
             accessibilityLabel="Recherche dans le coffre"
             style={[
@@ -239,13 +376,23 @@ export function ExplorerSearch({ theme, onOpenResult, onClose, onHasQueryChange 
             ]}
           />
           <Pressable
-            onPress={() => setCaseSensitive((v) => !v)}
-            accessibilityLabel="Respecter la casse"
-            accessibilityState={{ selected: caseSensitive }}
-            style={[styles.iconBtn, caseSensitive && { backgroundColor: `${theme.accent}33` }]}
+            onPress={() => switchMode(contentMode ? 'names' : 'content')}
+            accessibilityLabel="Chercher dans le contenu des notes"
+            accessibilityState={{ selected: contentMode }}
+            style={[styles.modeBtn, contentMode && { backgroundColor: `${theme.accent}33` }]}
           >
-            <Text style={{ color: caseSensitive ? theme.accent : theme.text, fontWeight: '700', fontSize: 13 }}>Aa</Text>
+            <Text style={{ color: contentMode ? theme.accent : theme.text, fontWeight: '600', fontSize: 12 }}>Contenu</Text>
           </Pressable>
+          {contentMode && (
+            <Pressable
+              onPress={() => setCaseSensitive((v) => !v)}
+              accessibilityLabel="Respecter la casse"
+              accessibilityState={{ selected: caseSensitive }}
+              style={[styles.iconBtn, caseSensitive && { backgroundColor: `${theme.accent}33` }]}
+            >
+              <Text style={{ color: caseSensitive ? theme.accent : theme.text, fontWeight: '700', fontSize: 13 }}>Aa</Text>
+            </Pressable>
+          )}
           <Pressable
             onPress={() => setOptionsOpen((o) => !o)}
             accessibilityLabel="Options de recherche"
@@ -281,18 +428,42 @@ export function ExplorerSearch({ theme, onOpenResult, onClose, onHasQueryChange 
             },
           ]}
         >
-          <Text style={[styles.optionsTitle, { color: theme.textMuted }]}>Options de recherche</Text>
-          {SEARCH_OPERATOR_HINTS.map((op) => (
-            <Pressable
-              key={op.token}
-              onPress={() => insertOperator(op.insert)}
-              style={styles.optionRow}
-              accessibilityLabel={`Insérer ${op.token}`}
-            >
-              <Text style={[styles.optionToken, { color: theme.accent }]}>{op.token}</Text>
-              <Text style={[styles.optionHint, { color: theme.textMuted }]}>{op.hint}</Text>
-            </Pressable>
-          ))}
+          {contentMode ? (
+            <>
+              <Text style={[styles.optionsTitle, { color: theme.textMuted }]}>Recherche dans le contenu</Text>
+              {SEARCH_OPERATOR_HINTS.map((op) => (
+                <Pressable
+                  key={op.token}
+                  onPress={() => insertOperator(op.insert)}
+                  style={styles.optionRow}
+                  accessibilityLabel={`Insérer ${op.token}`}
+                >
+                  <Text style={[styles.optionToken, { color: theme.accent }]}>{op.token}</Text>
+                  <Text style={[styles.optionHint, { color: theme.textMuted }]}>{op.hint}</Text>
+                </Pressable>
+              ))}
+              <Pressable onPress={() => switchMode('names')} style={styles.optionRow} accessibilityLabel="Revenir à la recherche par nom">
+                <Text style={[styles.optionToken, { color: theme.accent }]}>Noms</Text>
+                <Text style={[styles.optionHint, { color: theme.textMuted }]}>
+                  retour à la recherche par nom de fichier (instantanée)
+                </Text>
+              </Pressable>
+            </>
+          ) : (
+            <>
+              <Text style={[styles.optionsTitle, { color: theme.textMuted }]}>Recherche par nom</Text>
+              <Text style={[styles.optionHint, { color: theme.textMuted }]}>
+                Tapez quelques lettres du nom ou du dossier : « gdx » trouve « Guide d’expertise ». Casse, accents et
+                apostrophes sont ignorés.
+              </Text>
+              <Pressable onPress={() => switchMode('content')} style={styles.optionRow} accessibilityLabel="Chercher dans le contenu des notes">
+                <Text style={[styles.optionToken, { color: theme.accent }]}>Contenu</Text>
+                <Text style={[styles.optionHint, { color: theme.textMuted }]}>
+                  chercher dans le texte des notes, avec opérateurs (path:, tag:, {'"phrase"'}, -exclusion…)
+                </Text>
+              </Pressable>
+            </>
+          )}
         </View>
       )}
 
@@ -304,46 +475,68 @@ export function ExplorerSearch({ theme, onOpenResult, onClose, onHasQueryChange 
           style={styles.results}
           keyboardShouldPersistTaps="handled"
         >
-          {loading && (
-            <View style={styles.statusRow}>
-              <ActivityIndicator size="small" color={theme.accent} />
-              <Text style={{ color: theme.textMuted }}>Recherche…</Text>
-            </View>
-          )}
-          {!loading && error && <Text style={[styles.error, { color: theme.danger }]}>⚠️ {error}</Text>}
-          {!loading && !error && visibleResults.length === 0 && (
-            <Text style={[styles.muted, { color: theme.textMuted }]}>Aucun résultat.</Text>
-          )}
-          {!loading && !error && visibleResults.length > 0 && (
-            <Text style={[styles.resultCount, { color: theme.textMuted }]}>
-              {visibleResults.length} fichier{visibleResults.length > 1 ? 's' : ''}
+          {contentMode && !contentReady && (
+            <Text style={[styles.muted, { color: theme.textMuted }]}>
+              Tapez au moins {CONTENT_MIN_CHARS} caractères pour chercher dans le contenu.
             </Text>
           )}
-          {!loading &&
-            visibleResults.map((result, index) => {
-              const isOpenable = isSearchResultOpenable(result.kind);
-              const isSelected = index === selectedIndex;
-              const count = result.matchCount ?? 0;
-              return (
-                <Pressable
-                  key={searchResultKey(result)}
-                  onLayout={(event) => recordItemLayout(index, event)}
-                  onPress={isOpenable ? () => onOpenResult(result) : undefined}
-                  style={[
-                    styles.result,
-                    { borderColor: theme.border },
-                    !isOpenable && styles.resultDisabled,
-                    isSelected && { backgroundColor: `${theme.accent}22` },
-                  ]}
-                >
-                  {isFileResultKind(result.kind) ? (
-                    <View style={styles.resultIconBox}>
-                      <FileTypeIcon kind={result.kind} relPath={result.relPath} size={16} />
-                    </View>
+          {contentMode && contentReady && loading && (
+            <View style={styles.statusRow}>
+              <ActivityIndicator size="small" color={theme.accent} />
+              <Text style={{ color: theme.textMuted }}>Recherche dans le contenu…</Text>
+            </View>
+          )}
+          {contentMode && contentReady && error && <Text style={[styles.error, { color: theme.danger }]}>⚠️ {error}</Text>}
+          {(!contentMode || contentReady) && !error && !loading && totalCount === 0 && (
+            <Text style={[styles.muted, { color: theme.textMuted }]}>
+              {contentMode ? 'Aucun résultat.' : 'Aucun nom de fichier ne correspond.'}
+            </Text>
+          )}
+          {(!contentMode || contentReady) && !error && totalCount > 0 && (
+            <Text style={[styles.resultCount, { color: theme.textMuted }]}>
+              {contentTruncated ? `${CONTENT_RESULT_LIMIT}+` : totalCount} fichier{totalCount > 1 ? 's' : ''}
+              {contentTruncated ? ' — précisez la recherche pour affiner' : ''}
+            </Text>
+          )}
+          {!contentMode && trimmed.length >= CONTENT_MIN_CHARS && (
+            <Pressable
+              onPress={() => switchMode('content')}
+              style={styles.switchLink}
+              accessibilityLabel="Chercher dans le contenu des notes"
+            >
+              <Text style={{ color: theme.accent, fontSize: 13 }} numberOfLines={1}>
+                🔎 Chercher « {trimmed} » dans le contenu des notes
+              </Text>
+            </Pressable>
+          )}
+          {rows.map((row, index) => {
+            const { result } = row;
+            const isOpenable = isSearchResultOpenable(result.kind);
+            const isSelected = index === selectedIndex;
+            const count = result.matchCount ?? 0;
+            return (
+              <Pressable
+                key={searchResultKey(result)}
+                onLayout={(event) => recordItemLayout(index, event)}
+                onPress={isOpenable ? () => onOpenResult(result) : undefined}
+                style={[
+                  styles.result,
+                  { borderColor: theme.border },
+                  !isOpenable && styles.resultDisabled,
+                  isSelected && { backgroundColor: `${theme.accent}22` },
+                ]}
+              >
+                {isFileResultKind(result.kind) ? (
+                  <View style={styles.resultIconBox}>
+                    <FileTypeIcon kind={result.kind} relPath={result.relPath} size={16} />
+                  </View>
+                ) : (
+                  <Text style={styles.resultIcon}>{SEARCH_RESULT_ICON[result.kind]}</Text>
+                )}
+                <View style={styles.resultBody}>
+                  {row.titleSegments ? (
+                    <Highlighted segments={row.titleSegments} theme={theme} numberOfLines={1} style={{ color: theme.text }} />
                   ) : (
-                    <Text style={styles.resultIcon}>{SEARCH_RESULT_ICON[result.kind]}</Text>
-                  )}
-                  <View style={styles.resultBody}>
                     <HighlightedText
                       text={result.name}
                       needles={result.needles}
@@ -353,18 +546,28 @@ export function ExplorerSearch({ theme, onOpenResult, onClose, onHasQueryChange 
                       numberOfLines={1}
                       style={{ color: theme.text }}
                     />
-                    {result.snippet ? (
-                      <HighlightedText
-                        text={result.snippet}
-                        needles={result.needles}
-                        query={query}
-                        caseSensitive={caseSensitive}
-                        theme={theme}
-                        numberOfLines={2}
-                        style={[styles.snippet, { color: theme.textMuted }]}
-                      />
-                    ) : null}
-                  </View>
+                  )}
+                  {row.folder && row.folderSegments ? (
+                    <Highlighted
+                      segments={row.folderSegments}
+                      theme={theme}
+                      numberOfLines={1}
+                      style={[styles.folderPath, { color: theme.textMuted }]}
+                    />
+                  ) : null}
+                  {result.snippet ? (
+                    <HighlightedText
+                      text={result.snippet}
+                      needles={result.needles}
+                      query={query}
+                      caseSensitive={caseSensitive}
+                      theme={theme}
+                      numberOfLines={2}
+                      style={[styles.snippet, { color: theme.textMuted }]}
+                    />
+                  ) : null}
+                </View>
+                {contentMode && (
                   <View style={styles.meta}>
                     {count > 0 && result.matchType === 'content' ? (
                       <Text style={[styles.matchType, { color: theme.textMuted }]}>
@@ -376,9 +579,17 @@ export function ExplorerSearch({ theme, onOpenResult, onClose, onHasQueryChange 
                       </Text>
                     )}
                   </View>
-                </Pressable>
-              );
-            })}
+                )}
+              </Pressable>
+            );
+          })}
+          {remaining > 0 && (
+            <Pressable onPress={showMore} style={styles.showMore} accessibilityLabel="Afficher plus de résultats">
+              <Text style={{ color: theme.accent, fontSize: 13 }}>
+                Afficher plus ({remaining} restant{remaining > 1 ? 's' : ''})
+              </Text>
+            </Pressable>
+          )}
         </ScrollView>
       )}
     </View>
@@ -488,6 +699,25 @@ const styles = StyleSheet.create({
   },
   matched: {
     fontWeight: '700',
+  },
+  modeBtn: {
+    minHeight: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+  },
+  switchLink: {
+    paddingVertical: 8,
+    paddingHorizontal: 8,
+  },
+  showMore: {
+    alignItems: 'center',
+    paddingVertical: 10,
+  },
+  folderPath: {
+    fontSize: 11,
+    marginTop: 1,
   },
   error: {
     padding: 8,

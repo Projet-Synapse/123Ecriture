@@ -3287,6 +3287,7 @@ export function NotesScreen({
         {searchOpen && (
           <ExplorerSearch
             theme={theme}
+            tree={tree}
             onOpenResult={(result) => {
               // On laisse la recherche ouverte (comme Obsidian) : l'arbre
               // réapparaît à la fermeture (✕ / Échap / retour).
