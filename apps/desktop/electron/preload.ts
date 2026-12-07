@@ -188,8 +188,10 @@ contextBridge.exposeInMainWorld('occurrences', {
 });
 
 contextBridge.exposeInMainWorld('search', {
-  run: (query: string, options?: { propertyId?: string; propertyValue?: string }) =>
+  run: (query: string, options?: { propertyId?: string; propertyValue?: string; caseSensitive?: boolean; limit?: number }) =>
     ipcRenderer.invoke('vault:search', query, options),
+  cancel: () => ipcRenderer.invoke('vault:search-cancel'),
+  listFiles: () => ipcRenderer.invoke('vault:list-files'),
 });
 
 contextBridge.exposeInMainWorld('taskLists', {

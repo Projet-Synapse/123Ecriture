@@ -84,8 +84,22 @@ function propertyEntries(properties: Record<string, unknown> | undefined): { key
   return out;
 }
 
+// Les #mots-clés d'un document sont demandés à chaque terme de la requête :
+// on ne les extrait (regex sur tout le corps) qu'UNE fois par document.
+const tagsMemo = new WeakMap<SearchDoc, { list: string[]; joined: string }>();
+
+function tagInfo(doc: SearchDoc): { list: string[]; joined: string } {
+  let info = tagsMemo.get(doc);
+  if (!info) {
+    const list = extractTags(doc.body ?? '');
+    info = { list, joined: list.map((t) => `#${t}`).join(' ') };
+    tagsMemo.set(doc, info);
+  }
+  return info;
+}
+
 function tagsOf(doc: SearchDoc): string[] {
-  return extractTags(doc.body ?? '');
+  return tagInfo(doc).list;
 }
 
 type Ctx = {
@@ -110,7 +124,7 @@ function termTargets(ctx: Ctx, field: QueryField): { text: string; where: Search
         { text: doc.name, where: 'title', start: 0 },
       ];
     case 'tag':
-      return [{ text: tagsOf(doc).map((t) => `#${t}`).join(' '), where: 'tag', start: 0 }];
+      return [{ text: tagInfo(doc).joined, where: 'tag', start: 0 }];
     case 'line':
     case 'section':
     case 'content':
@@ -118,7 +132,7 @@ function termTargets(ctx: Ctx, field: QueryField): { text: string; where: Search
         { text: doc.name, where: 'title', start: 0 },
         { text: doc.fileName, where: 'title', start: 0 },
         { text: doc.relPath, where: 'title', start: 0 },
-        { text: tagsOf(doc).map((t) => `#${t}`).join(' '), where: 'tag', start: 0 },
+        { text: tagInfo(doc).joined, where: 'tag', start: 0 },
         ...(doc.body !== undefined ? [{ text: doc.body, where: 'content' as const, start: 0 }] : []),
       ];
   }

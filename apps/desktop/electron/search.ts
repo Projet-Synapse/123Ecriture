@@ -1,263 +1,88 @@
 //////////////////////////////////////////////////////////////////////////////
-//                                🔍 search.ts                                //  
+//                                🔍 search.ts                                //
 //////////////////////////////////////////////////////////////////////////////
 
 import { ipcMain } from 'electron';
-import fs from 'fs/promises';
 import path from 'path';
 
 import { readEvents } from './calendar';
 import { getTaskLists, readTasks } from './tasks';
 import * as vaults from './ponts-desktop/vaults';
-import type { SearchOptions, SearchResult, SearchResultKind, TagGroup, VaultEntryKind } from './types';
-import { normalizeRelPath } from '../../mobile/lib/sync/relPath';
-// Découpe du frontmatter PARTAGÉE avec le renderer (autrefois dupliquée
-// ici : la copie avait divergé — ni BOM, ni espaces après `---`).
-import { parseFrontmatter } from '../../mobile/lib/properties/frontmatter';
-import { matchDocument } from '../../mobile/lib/search/queryMatch';
-import { parseSearchQuery, queryNeedles, queryNeedsContent, type QueryNode } from '../../mobile/lib/search/queryParser';
+import type { SearchOptions, SearchResult, TagGroup } from './types';
+import { listTags, runContentSearch, walkAll } from './searchEngine';
+import { SearchAbortedError } from '../../mobile/lib/search/yieldToEventLoop';
 
-
-// Module "Recherche globale" (voir .claude/References/Sources.md §2,
-// bouton en haut de l'explorateur de fichiers) : parcourt le coffre à la
-// demande à chaque requête, comme occurrences.ts (`walkMdxFiles` +
-// `findNotesContaining`) — pas d'index précalculé, cohérent avec le reste
-// de l'app à cette échelle (coffre personnel, pas un moteur de recherche
-// d'entreprise).
-//
-// Contrairement à walkTree (vault.ts), ce parcours ne filtre PAS par
-// EXTENSION_TO_KIND : la recherche doit aussi trouver les pièces jointes et
-// les dossiers par leur nom, pas seulement les notes/canvas/graphiques.
-
-const NOTE_EXTENSIONS: Record<string, VaultEntryKind> = {
-  '.mdx': 'markdown',
-  '.md': 'markdown',
-  '.canvas': 'canvas',
-  '.chart': 'chart',
-  '.excalidraw': 'excalidraw',
-};
-
+// Handlers IPC de la recherche (le moteur est dans searchEngine.ts, sans
+// dépendance à Electron). Trois canaux :
+//   • vault:search        — recherche DANS LE CONTENU (avancée : opérateurs,
+//                           extraits). Une seule à la fois par fenêtre : une
+//                           nouvelle requête ANNULE la précédente (sinon les
+//                           recherches périmées s'empilent et saturent le
+//                           process main — cause du gel v0.5.5).
+//   • vault:search-cancel — annule la recherche en cours (fermeture du champ,
+//                           changement de mode, requête effacée).
+//   • vault:list-files    — liste des NOMS (dossiers, notes, pièces jointes)
+//                           pour l'index de la recherche par lettres : un
+//                           simple parcours de dossiers, aucun fichier lu.
 
 function getVaultPath(): string | null {
   return vaults.getActiveVaultPath();
 }
 
-type WalkedEntry = {
-  fullPath: string;
-  relPath: string;
-  name: string;
-  isFolder: boolean;
-  kind: SearchResultKind;
-};
+// Une recherche de contenu active par fenêtre (webContents.id).
+const activeSearches = new Map<number, AbortController>();
 
-async function walkAll(dir: string, vaultRoot: string, out: WalkedEntry[] = []): Promise<WalkedEntry[]> {
-  const entries = await fs.readdir(dir, { withFileTypes: true });
-  for (const entry of entries) {
-    // Ignore les fichiers/dossiers cachés (.123ecriture/ config vault,
-    // .git...) — même règle que walkTree/walkMdxFiles.
-    if (entry.name.startsWith('.')) continue;
-    const fullPath = path.join(dir, entry.name);
-    const relPath = normalizeRelPath(path.relative(vaultRoot, fullPath));
-
-    if (entry.isDirectory()) {
-      out.push({ fullPath, relPath, name: entry.name, isFolder: true, kind: 'folder' });
-      await walkAll(fullPath, vaultRoot, out);
-    } else if (entry.isFile()) {
-      const extension = path.extname(entry.name);
-      const noteKind = NOTE_EXTENSIONS[extension];
-      if (noteKind) {
-        out.push({ fullPath, relPath, name: entry.name.slice(0, -extension.length), isFolder: false, kind: noteKind });
-      } else {
-        out.push({ fullPath, relPath, name: entry.name, isFolder: false, kind: 'attachment' });
-      }
-    }
-  }
-  return out;
+function cancelSearch(senderId: number): void {
+  activeSearches.get(senderId)?.abort();
+  activeSearches.delete(senderId);
 }
 
-// Même règle de limite de mot que TAG_PATTERN dans
-// apps/mobile/lib/markdownPlugins.ts (précédé d'un espace/saut de
-// ligne/tabulation ou début de texte), reproduite ici en scan global sur
-// tout le texte plutôt qu'en règle markdown-it ligne par ligne.
-const TAG_PATTERN = /(^|[\s])#([\p{L}\p{N}_-]+)/gu;
-
-function extractTags(text: string): string[] {
-  const tags = new Set<string>();
-  for (const match of text.matchAll(TAG_PATTERN)) {
-    tags.add(match[2].toLowerCase());
-  }
-  return [...tags];
-}
-
-function withPropertyFilter(ast: QueryNode | null, options?: SearchOptions): QueryNode | null {
-  if (!options?.propertyId) return ast;
-  const filter: QueryNode = {
-    type: 'property',
-    name: options.propertyId,
-    value: options.propertyValue?.trim() ? options.propertyValue : null,
-  };
-  return ast ? { type: 'and', children: [filter, ast] } : filter;
-}
-
-async function runSearch(vaultPath: string, query: string, options: SearchOptions | undefined): Promise<SearchResult[]> {
-  const parsed = parseSearchQuery((query ?? '').trim());
-  const ast = withPropertyFilter(parsed.ast, options);
-  if (!ast) return [];
-  const fold = { caseSensitive: Boolean(options?.caseSensitive) };
-  const needles = queryNeedles(ast);
-  const needsContent = queryNeedsContent(ast);
-  const entries = await walkAll(vaultPath, vaultPath);
-  const results: SearchResult[] = [];
-
-  for (const entry of entries) {
-    let data: Record<string, unknown> | undefined;
-    let body: string | undefined;
-    let bodyOffset = 0;
-    if (needsContent && entry.kind === 'markdown') {
-      try {
-        const raw = await fs.readFile(entry.fullPath, 'utf8');
-        try {
-          ({ data, body } = parseFrontmatter(raw));
-        } catch {
-          body = raw;
-        }
-        bodyOffset = body && raw.endsWith(body) ? raw.length - body.length : 0;
-      } catch {
-        // Fichier illisible : on continue avec le seul nom/chemin.
-      }
-    }
-    const fileName = path.basename(entry.fullPath);
-    const hit = matchDocument(
-      {
-        relPath: entry.relPath,
-        name: entry.name,
-        fileName,
-        kind: entry.kind,
-        body,
-        bodyOffset,
-        properties: data,
-      },
-      ast,
-      fold,
+async function searchContent(senderId: number, vaultPath: string, query: string, options?: SearchOptions): Promise<SearchResult[]> {
+  cancelSearch(senderId);
+  const controller = new AbortController();
+  activeSearches.set(senderId, controller);
+  try {
+    getTaskLists(vaultPath);
+    return await runContentSearch(
+      vaultPath,
+      query,
+      options,
+      { tasks: readTasks(vaultPath), events: readEvents(vaultPath) },
+      { signal: controller.signal, limit: options?.limit },
     );
-    if (hit) {
-      results.push({
-        relPath: entry.relPath,
-        name: entry.name,
-        kind: entry.kind,
-        matchType: hit.matchType,
-        snippet: hit.snippet,
-        matchCount: hit.matchCount,
-        offset: hit.offset,
-        needles,
-      });
-    }
+  } catch (error) {
+    // Annulée par une requête plus récente : le renderer l'ignore déjà.
+    if (error instanceof SearchAbortedError) return [];
+    throw error;
+  } finally {
+    if (activeSearches.get(senderId) === controller) activeSearches.delete(senderId);
   }
-
-  getTaskLists(vaultPath);
-  for (const task of readTasks(vaultPath)) {
-    const due = typeof task.dueDate === 'string' ? task.dueDate : null;
-    const dueLabel = due
-      ? (() => {
-          const [year, month, day] = due.split('-').map(Number);
-          const months = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
-          const label = months[month - 1];
-          return label ? `${day} ${label} ${year}` : null;
-        })()
-      : null;
-    const extra = [task.description ?? '', due ?? '', dueLabel ? `Échéance : ${dueLabel}` : ''].filter(Boolean).join('\n');
-    const hit = matchDocument(
-      { relPath: '', name: task.text, fileName: task.text, kind: 'task', body: extra || undefined },
-      ast,
-      fold,
-    );
-    if (hit) {
-      results.push({
-        relPath: '',
-        name: task.text,
-        kind: 'task',
-        matchType: hit.matchType,
-        snippet: hit.snippet,
-        matchCount: hit.matchCount,
-        needles,
-        taskId: task.id,
-        taskListId: task.listId,
-      });
-    }
-  }
-  for (const event of readEvents(vaultPath)) {
-    const notes = event.notes ?? '';
-    const hit = matchDocument(
-      { relPath: '', name: event.title, fileName: event.title, kind: 'calendar-event', body: notes || undefined },
-      ast,
-      fold,
-    );
-    if (hit) {
-      results.push({
-        relPath: '',
-        name: event.title,
-        kind: 'calendar-event',
-        matchType: hit.matchType,
-        snippet: hit.snippet,
-        matchCount: hit.matchCount,
-        needles,
-        eventId: event.id,
-        eventDate: event.date,
-      });
-    }
-  }
-
-  const priority: Record<SearchResult['matchType'], number> = { title: 0, tag: 1, content: 2, property: 3 };
-  results.sort((a, b) => priority[a.matchType] - priority[b.matchType]);
-  return results;
-}
-
-// Vue dédiée aux tags (voir NotesScreen.tsx, bascule Fichiers/Tags) —
-// réutilise le même parcours + la même extraction de tags que la recherche
-// globale ci-dessus (walkAll, parseFrontmatter, TAG_PATTERN via
-// extractTags) plutôt que de dupliquer une seconde fois cette logique, déjà
-// dupliquée une fois volontairement entre ce fichier et
-// apps/mobile/lib/markdownPlugins.ts (voir le commentaire de TAG_PATTERN
-// plus haut) — inutile d'ajouter une TROISIÈME copie côté main process
-// alors qu'un seul module la porte déjà ici. Regroupe par tag (un
-// `#mot-clé` pouvant apparaître dans plusieurs notes), trié
-// alphabétiquement.
-async function listTags(vaultPath: string): Promise<TagGroup[]> {
-  const entries = await walkAll(vaultPath, vaultPath);
-  const notesByTag = new Map<string, { relPath: string; name: string }[]>();
-
-  for (const entry of entries) {
-    if (entry.isFolder || entry.kind !== 'markdown') continue;
-    let content: string;
-    try {
-      content = await fs.readFile(entry.fullPath, 'utf8');
-    } catch {
-      // Fichier illisible entre le listage et la lecture — ignoré plutôt
-      // que de faire échouer tout le chargement pour un seul fichier (même
-      // esprit que runSearch ci-dessus).
-      continue;
-    }
-    const { body } = parseFrontmatter(content);
-    for (const tag of extractTags(body)) {
-      const notes = notesByTag.get(tag) ?? [];
-      notes.push({ relPath: entry.relPath, name: entry.name });
-      notesByTag.set(tag, notes);
-    }
-  }
-
-  return [...notesByTag.entries()]
-    .map(([tag, notes]) => ({ tag, notes }))
-    .sort((a, b) => a.tag.localeCompare(b.tag, 'fr'));
 }
 
 export function registerSearchHandlers(): void {
-  ipcMain.handle('vault:search', async (_event, query: string, options?: SearchOptions) => {
+  ipcMain.handle('vault:search', async (event, query: string, options?: SearchOptions) => {
     const vaultPath = getVaultPath();
     if (!vaultPath) return [];
-    return runSearch(vaultPath, query, options);
+    return searchContent(event.sender.id, vaultPath, query, options);
   });
 
-  ipcMain.handle('vault:list-tags', async () => {
+  ipcMain.handle('vault:search-cancel', (event) => {
+    cancelSearch(event.sender.id);
+  });
+
+  ipcMain.handle('vault:list-files', async () => {
+    const vaultPath = getVaultPath();
+    if (!vaultPath) return [];
+    const entries = await walkAll(vaultPath, vaultPath);
+    return entries.map((entry) => ({
+      relPath: entry.relPath,
+      name: entry.name,
+      fileName: path.basename(entry.fullPath),
+      kind: entry.kind,
+    }));
+  });
+
+  ipcMain.handle('vault:list-tags', async (): Promise<TagGroup[]> => {
     const vaultPath = getVaultPath();
     if (!vaultPath) return [];
     return listTags(vaultPath);

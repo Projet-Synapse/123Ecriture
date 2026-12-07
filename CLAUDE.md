@@ -85,7 +85,7 @@ Every desktop feature follows the same three-file shape:
 2. `apps/desktop/electron/preload.ts` — `contextBridge.exposeInMainWorld('<domain>', { action: (...) => ipcRenderer.invoke('<domain>:action', ...) })`.
 3. `apps/mobile/types/global.d.ts` — ambient `Window.<domain>` bridge type + shared data types, **hand-mirrored** from `apps/desktop/electron/types.ts` (not actually shared — same "no abstraction before a second consumer" reasoning as above). When changing a type on one side (e.g. `PropertyType`), update both files.
 
-Renderer code accesses a bridge as `typeof window !== 'undefined' ? window.<domain> : undefined` and degrades gracefully (not a crash) when it's `undefined` — this is how web/mobile builds without Electron avoid breaking. Existing domains: `vault`, `vaults`, `auth`, `sync`, `tasks`, `calendar`, `properties`, `occurrences`, `preferences`, `contextMenu`, `updater`, `search`.
+Renderer code accesses a bridge as `typeof window !== 'undefined' ? window.<domain> : undefined` and degrades gracefully (not a crash) when it's `undefined` — this is how web/mobile builds without Electron avoid breaking. Existing domains: `vault`, `vaults`, `auth`, `sync`, `tasks`, `calendar`, `properties`, `occurrences`, `preferences`, `contextMenu`, `updater`, `search` (`run`/`cancel`/`listFiles` — recherche dans le contenu, annulable ; la recherche par noms de l'explorateur n'utilise PAS ce pont, voir `docs/RECHERCHE.md`).
 
 ### Vault & file model
 
