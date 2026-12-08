@@ -120,3 +120,11 @@ describe('focus', () => {
     expect(withFocus({ focus: { ids: ['A.md'], depth: 1, mode: 'dim' } }, undefined)).toEqual({});
   });
 });
+
+describe('images sur les nœuds', () => {
+  it('seulement true est conservé', () => {
+    expect(normalizeGraphSettings({ images: true })).toEqual({ images: true });
+    expect(normalizeGraphSettings({ images: false })).toEqual({});
+    expect(normalizeGraphSettings({ images: 'oui' })).toEqual({});
+  });
+});
