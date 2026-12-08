@@ -58,6 +58,9 @@ export type GraphSettings = {
   // Types de liens masqués (lib/graph/graphLinkTypes.ts) : nom de propriété
   // en minuscules, ou « texte » pour les liens du corps.
   hiddenLinkTypes?: string[];
+  // Mise en évidence de la note active (lib/graph/graphHighlight.ts) —
+  // activée par défaut, n'est enregistrée que désactivée (false).
+  highlightActive?: false;
   // VUES nommées (section 7), par identifiant : chacune garde une copie de
   // tous les réglages ci-dessus et des groupes de couleurs.
   views?: Record<string, GraphViewSnapshot>;
@@ -115,6 +118,7 @@ export function normalizeGraphSettings(raw: unknown): GraphSettings {
   const focus = normalizeGraphFocus(rec.focus);
   if (focus) out.focus = focus;
   if (rec.images === true) out.images = true;
+  if (rec.highlightActive === false) out.highlightActive = false;
   const hiddenLinkTypes = normalizeHiddenLinkTypes(rec.hiddenLinkTypes);
   if (hiddenLinkTypes) out.hiddenLinkTypes = hiddenLinkTypes;
   const views = readRecord(rec.views, readView);
