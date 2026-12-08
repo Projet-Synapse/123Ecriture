@@ -31,7 +31,7 @@ describe('hitTestNodes', () => {
 describe('clampMenuPosition', () => {
   it('décalé du point, borné au cadre', () => {
     expect(clampMenuPosition({ x: 50, y: 60 }, { w: 800, h: 600 })).toEqual({ left: 58, top: 68 });
-    expect(clampMenuPosition({ x: 790, y: 590 }, { w: 800, h: 600 })).toEqual({ left: 566, top: 446 });
+    expect(clampMenuPosition({ x: 790, y: 590 }, { w: 800, h: 600 })).toEqual({ left: 566, top: 406 });
     expect(clampMenuPosition({ x: -20, y: -20 }, { w: 800, h: 600 })).toEqual({ left: 4, top: 4 });
     // cadre plus petit que le menu : reste ancré en haut à gauche
     expect(clampMenuPosition({ x: 10, y: 10 }, { w: 100, h: 100 })).toEqual({ left: 4, top: 4 });

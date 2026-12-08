@@ -7,6 +7,7 @@ import {
   DEFAULT_FORCES,
   folderColor,
   runForceLayout,
+  type GraphNode,
 } from './graphModel';
 
 const note = (relPath: string, kind: VaultEntryKind = 'markdown'): VaultTreeNode => ({
@@ -119,5 +120,17 @@ describe('folderColor', () => {
   it('est stable pour un même dossier', () => {
     expect(folderColor('Monde')).toBe(folderColor('Monde'));
     expect(folderColor('')).toMatch(/^#[0-9a-f]{6}$/);
+  });
+});
+
+describe('nœuds épinglés', () => {
+  it('un nœud épinglé ne bouge pas mais agit encore sur les autres', () => {
+    const mk = (id: string, x: number, pinned = false): GraphNode => ({ id, name: id, folder: '', kind: 'markdown', links: 1, x, y: 0, vx: 0, vy: 0, pinned });
+    const nodes = [mk('a', 0, true), mk('b', 10)];
+    runForceLayout(nodes, [{ source: 'a', target: 'b' }], DEFAULT_FORCES, 120);
+    expect(nodes[0].x).toBe(0);
+    expect(nodes[0].y).toBe(0);
+    expect(nodes[1].x).not.toBe(10); // b s'est éloigné/rapproché de a
+    expect(Math.abs(nodes[1].x)).toBeGreaterThan(20);
   });
 });

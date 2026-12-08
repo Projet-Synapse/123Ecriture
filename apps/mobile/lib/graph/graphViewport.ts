@@ -89,3 +89,20 @@ export function wheelZoomFactor(e: { deltaY: number; deltaMode?: number; ctrlKey
   const factor = Math.exp(-pixels * (e.ctrlKey ? 0.01 : 0.0015));
   return Math.min(1.4, Math.max(1 / 1.4, factor));
 }
+
+//////// Conversions monde ⇄ cadre ///////////////////////////////////////////
+
+// Paramètres du dessin de GraphView : un nœud (x, y) est placé en
+// `(x − minX) × scale + ORIGIN.x + pan.x`.
+export type ViewMapping = { minX: number; minY: number; scale: number; pan: Point };
+
+export function worldToScreen(point: Point, m: ViewMapping): Point {
+  return { x: (point.x - m.minX) * m.scale + ORIGIN.x + m.pan.x, y: (point.y - m.minY) * m.scale + ORIGIN.y + m.pan.y };
+}
+
+// Inverse : où dans le graphe se trouve ce point du cadre (déposer un nœud
+// sous le doigt). Échelle nulle ou non finie : le point du cadre tel quel.
+export function screenToWorld(point: Point, m: ViewMapping): Point {
+  if (!Number.isFinite(m.scale) || m.scale <= 0) return { x: point.x, y: point.y };
+  return { x: (point.x - ORIGIN.x - m.pan.x) / m.scale + m.minX, y: (point.y - ORIGIN.y - m.pan.y) / m.scale + m.minY };
+}

@@ -6,6 +6,8 @@ import {
   MIN_ZOOM,
   ORIGIN,
   panBy,
+  screenToWorld,
+  worldToScreen,
   pinchTo,
   touchCenter,
   touchDistance,
@@ -110,5 +112,21 @@ describe('wheelZoomFactor', () => {
     expect(wheelZoomFactor({ deltaY: -80 }) * wheelZoomFactor({ deltaY: 80 })).toBeCloseTo(1, 10);
     expect(wheelZoomFactor({ deltaY: -5, ctrlKey: true })).toBeGreaterThan(wheelZoomFactor({ deltaY: -5 }));
     expect(wheelZoomFactor({ deltaY: -3, deltaMode: 1 })).toBeGreaterThan(wheelZoomFactor({ deltaY: -3 }));
+  });
+});
+
+describe('worldToScreen / screenToWorld', () => {
+  it('sont inverses l’un de l’autre', () => {
+    const m = { minX: -120.5, minY: 33, scale: 2.4, pan: { x: 17, y: -42 } };
+    for (const p of [{ x: 0, y: 0 }, { x: 250.25, y: -90 }, { x: -120.5, y: 33 }]) {
+      const back = screenToWorld(worldToScreen(p, m), m);
+      expect(back.x).toBeCloseTo(p.x, 9);
+      expect(back.y).toBeCloseTo(p.y, 9);
+    }
+  });
+
+  it('échelle invalide : pas de valeur non finie', () => {
+    const r = screenToWorld({ x: 10, y: 20 }, { minX: 0, minY: 0, scale: 0, pan: { x: 0, y: 0 } });
+    expect(r).toEqual({ x: 10, y: 20 });
   });
 });

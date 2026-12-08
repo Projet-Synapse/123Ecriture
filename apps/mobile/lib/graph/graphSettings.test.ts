@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { normalizeGraphSettings, resolveNodeShape, withGlobalShape, withNoteShape } from './graphSettings';
+import { applyPins, normalizeGraphSettings, resolveNodeShape, withGlobalShape, withNoteShape, withPin, withoutPins } from './graphSettings';
 
 describe('normalizeGraphSettings', () => {
   it('lecture tolérante', () => {
@@ -45,5 +45,53 @@ describe('modifications', () => {
     expect(Object.keys(b.noteShapes ?? {})).toEqual(['N.md', 'M.md']);
     expect(a.noteShapes).toEqual({ 'N.md': 'star' });
     expect(withNoteShape(withNoteShape(b, 'N.md', null), 'M.md', null)).toEqual({});
+  });
+});
+
+describe('épingles', () => {
+  it('lecture tolérante : nombres finis seulement, bornés, arrondis au dixième', () => {
+    const s = normalizeGraphSettings({
+      pins: {
+        'A.md': { x: 10.123, y: -5.55 },
+        'B.md': { x: 'a', y: 1 },
+        'C.md': { x: Infinity, y: 1 },
+        'D.md': null,
+        'E.md': { x: 1e9, y: -1e9 },
+        '': { x: 1, y: 1 },
+      },
+    });
+    expect(s.pins).toEqual({ 'A.md': { x: 10.1, y: -5.5 }, 'E.md': { x: 100000, y: -100000 } });
+  });
+
+  it('table vide ou absente : pas de clé', () => {
+    expect(normalizeGraphSettings({ pins: {} })).toEqual({});
+    expect(normalizeGraphSettings({ pins: [] })).toEqual({});
+  });
+
+  it('withPin / withoutPins : immuables, table vide retirée', () => {
+    const base = { shape: 'star' as const };
+    const a = withPin(base, 'N.md', { x: 1, y: 2 });
+    expect(a).toEqual({ shape: 'star', pins: { 'N.md': { x: 1, y: 2 } } });
+    expect(base).toEqual({ shape: 'star' });
+    const b = withPin(a, 'M.md', { x: 3, y: 4 });
+    expect(Object.keys(b.pins ?? {})).toEqual(['N.md', 'M.md']);
+    expect(withPin(withPin(b, 'N.md', null), 'M.md', null)).toEqual({ shape: 'star' });
+    expect(withoutPins(b)).toEqual({ shape: 'star' });
+  });
+
+  it('applyPins fixe les nœuds épinglés, libère les autres, ignore les notes absentes', () => {
+    const nodes = [
+      { id: 'A.md', x: 0, y: 0, vx: 5, vy: 5 },
+      { id: 'B.md', x: 9, y: 9, vx: 0, vy: 0, pinned: true },
+      { id: 'C.md', x: 1, y: 1, vx: 0, vy: 0 },
+    ];
+    const n = applyPins(nodes, { 'A.md': { x: 40, y: 50 }, 'Absente.md': { x: 1, y: 1 } });
+    expect(n).toBe(1);
+    expect(nodes[0]).toMatchObject({ x: 40, y: 50, vx: 0, vy: 0, pinned: true });
+    expect(nodes[1].pinned).toBe(false);
+    expect(nodes[2].pinned).toBeUndefined();
+    expect(nodes[1]).toMatchObject({ x: 9, y: 9 });
+    expect(applyPins(nodes, undefined)).toBe(0);
+    expect(nodes[0].pinned).toBe(false);
   });
 });

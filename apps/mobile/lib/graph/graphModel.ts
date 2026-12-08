@@ -49,6 +49,9 @@ export type GraphNode = {
   y: number;
   vx: number;
   vy: number;
+  // Nœud ÉPINGLÉ : la simulation le laisse où il est (il repousse et tire
+  // toujours les autres, mais ne bouge plus). Voir lib/graph/graphSettings.ts.
+  pinned?: boolean;
 };
 
 export type GraphEdge = { source: string; target: string };
@@ -183,6 +186,11 @@ export function forceStep(
     b.vy -= (dy / dist) * force;
   }
   for (const n of nodes) {
+    if (n.pinned) {
+      n.vx = 0;
+      n.vy = 0;
+      continue;
+    }
     n.vx += -n.x * 0.003 * options.centrale;
     n.vy += -n.y * 0.003 * options.centrale;
     n.x += Math.max(-10, Math.min(10, n.vx * 0.6));

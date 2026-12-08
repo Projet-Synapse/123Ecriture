@@ -39,7 +39,7 @@ export const NODE_MENU_WIDTH = 230;
 export function clampMenuPosition(
   point: { x: number; y: number },
   box: { w: number; h: number },
-  size: { w: number; h: number } = { w: NODE_MENU_WIDTH, h: 150 },
+  size: { w: number; h: number } = { w: NODE_MENU_WIDTH, h: 190 },
 ): { left: number; top: number } {
   const left = Math.max(4, Math.min(point.x + 8, box.w - size.w - 4));
   const top = Math.max(4, Math.min(point.y + 8, box.h - size.h - 4));
