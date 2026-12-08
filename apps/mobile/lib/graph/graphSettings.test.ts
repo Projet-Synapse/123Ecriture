@@ -197,3 +197,10 @@ describe('highlightActive', () => {
     expect(normalizeGraphSettings({ highlightActive: 'non' }).highlightActive).toBeUndefined();
   });
 });
+
+describe('highlightOpen / searchMode', () => {
+  it('lecture tolérante', () => {
+    expect(normalizeGraphSettings({ highlightOpen: false, searchMode: 'highlight' })).toEqual({ highlightOpen: false, searchMode: 'highlight' });
+    expect(normalizeGraphSettings({ highlightOpen: true, searchMode: 'filter' })).toEqual({});
+  });
+});

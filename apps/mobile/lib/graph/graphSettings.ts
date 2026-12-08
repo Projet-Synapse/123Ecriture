@@ -61,6 +61,11 @@ export type GraphSettings = {
   // Mise en évidence de la note active (lib/graph/graphHighlight.ts) —
   // activée par défaut, n'est enregistrée que désactivée (false).
   highlightActive?: false;
+  // Mise en évidence des notes ouvertes (onglets) — même principe.
+  highlightOpen?: false;
+  // Recherche du graphe : « filter » (défaut, masque le reste) ou
+  // « highlight » (surligne les résultats, estompe le reste).
+  searchMode?: 'highlight';
   // VUES nommées (section 7), par identifiant : chacune garde une copie de
   // tous les réglages ci-dessus et des groupes de couleurs.
   views?: Record<string, GraphViewSnapshot>;
@@ -119,6 +124,8 @@ export function normalizeGraphSettings(raw: unknown): GraphSettings {
   if (focus) out.focus = focus;
   if (rec.images === true) out.images = true;
   if (rec.highlightActive === false) out.highlightActive = false;
+  if (rec.highlightOpen === false) out.highlightOpen = false;
+  if (rec.searchMode === 'highlight') out.searchMode = 'highlight';
   const hiddenLinkTypes = normalizeHiddenLinkTypes(rec.hiddenLinkTypes);
   if (hiddenLinkTypes) out.hiddenLinkTypes = hiddenLinkTypes;
   const views = readRecord(rec.views, readView);
