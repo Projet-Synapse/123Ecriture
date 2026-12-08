@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import Svg, { Circle, Line, Text as SvgText } from 'react-native-svg';
 
 import { extractWikiLinks } from '../../lib/graph/linkIndex';
@@ -17,6 +17,18 @@ import {
   type GraphNode,
 } from '../../lib/graph/graphModel';
 import { loadGraphLinks, planGraphReads, type GraphLoadProgress, type GraphReadPlan } from '../../lib/graph/graphLoader';
+import {
+  BUTTON_ZOOM_STEP,
+  panBy,
+  pinchTo,
+  touchCenter,
+  touchDistance,
+  wheelZoomFactor,
+  zoomAtPoint,
+  type PinchStart,
+  type Point,
+  type Viewport,
+} from '../../lib/graph/graphViewport';
 import { SliderField } from '../properties/SliderField';
 import { GraphGroupsEditor } from './GraphGroupsEditor';
 import {
@@ -39,7 +51,8 @@ import type { Theme } from '../../theme';
 // (lib/graph/graphModel.ts) et la lecture des notes (lib/graph/graphLoader.ts)
 // sont des fonctions pures testées ; le composant les orchestre, relance le
 // layout quand les curseurs changent (débouncés) et rend le tout en
-// react-native-svg, avec zoom (molette/boutons), pan au glisser et panneau de
+// react-native-svg, avec zoom (molette sur le curseur, pincement, boutons),
+// déplacement au glisser et panneau de
 // réglages redimensionnable (recherche, filtre orphelins, groupes de
 // couleurs, tailles, 4 forces).
 //
@@ -183,10 +196,6 @@ export function GraphView({ theme, onOpenNote }: Props) {
   );
 
   const recomputeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Glisser en cours (pan du graphe) — espace enfoncé ou bouton milieu ;
-  // simplifié : le glisser direct déplace toujours (le clic sur un NOM
-  // de nœud reste prioritaire car porté par le SvgText, pas par la boîte).
-  const panDragRef = useRef({ active: false, lastX: 0, lastY: 0 });
   // Modèle courant (nœuds de base jamais déplacés + arêtes qui s'ajoutent),
   // simulation par tranches et ses nœuds (copies que la simulation déplace).
   const modelRef = useRef<GraphModel | null>(null);
@@ -346,10 +355,59 @@ export function GraphView({ theme, onOpenNote }: Props) {
   const spanX = Math.max(1, bounds.maxX - bounds.minX);
   const spanY = Math.max(1, bounds.maxY - bounds.minY);
   const fitScale = Math.min((width - (panneau ? panneauEffectif + 40 : 80)) / spanX, (height - 150) / spanY, 3);
-  const [zoom, setZoom] = useState(1);
-  // PAN : décalage du graphe dans son cadre — molette = zoom, glisser =
-  // déplacer, boutons +/- conservés.
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  // VUE (zoom + décalage), calculs dans lib/graph/graphViewport.ts :
+  //   • molette / pavé tactile (PC) : zoom CENTRÉ SUR LE CURSEUR ;
+  //   • pincement à deux doigts (mobile) : zoom autour des doigts + déplacement ;
+  //   • glisser (souris ou un doigt) : déplace le graphe ;
+  //   • boutons − / + (pas ×1,25 au centre du cadre) et ⤢ (recentrer).
+  const [view, setView] = useState<Viewport>({ zoom: 1, pan: { x: 0, y: 0 } });
+  const { zoom, pan } = view;
+  const viewRef = useRef(view);
+  useEffect(() => {
+    viewRef.current = view;
+  });
+  const boxRef = useRef<View | null>(null);
+  const [boxNode, setBoxNode] = useState<View | null>(null);
+  const setBox = useCallback((node: View | null) => {
+    boxRef.current = node;
+    setBoxNode(node);
+  }, []);
+  const boxSize = useRef({ w: 0, h: 0 });
+  const boxOrigin = useRef<Point>({ x: 0, y: 0 });
+  const gesture = useRef<{
+    mode: 'none' | 'pan' | 'pinch';
+    last: Point;
+    start: Point;
+    moved: boolean;
+    pinch: PinchStart | null;
+  }>({ mode: 'none', last: { x: 0, y: 0 }, start: { x: 0, y: 0 }, moved: false, pinch: null });
+  // Un glisser qui finit sur un nom de nœud ne doit pas ouvrir la note.
+  const lastDragEnd = useRef(0);
+  const zoomFromButton = (factor: number) =>
+    setView((v) => zoomAtPoint(v, factor, { x: boxSize.current.w / 2, y: boxSize.current.h / 2 }));
+
+  // Molette (web/desktop) : écouteur NATIF non passif (preventDefault doit
+  // marcher, sinon la page défile en même temps) ; point de zoom = curseur.
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !boxNode) return;
+    const el = boxNode as unknown as HTMLElement;
+    if (typeof el.addEventListener !== 'function') return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      setView((v) => zoomAtPoint(v, wheelZoomFactor(e), { x: e.clientX - rect.left, y: e.clientY - rect.top }));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [boxNode]);
+
+  // Doigts/souris du responder → points de page (la souris n'a pas toujours `touches`).
+  const pointsOf = (e: { nativeEvent: { touches?: readonly { pageX: number; pageY: number }[]; pageX: number; pageY: number } }): Point[] => {
+    const touches = e.nativeEvent.touches;
+    if (touches && touches.length > 0) return Array.from(touches, (t) => ({ x: t.pageX, y: t.pageY }));
+    return [{ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }];
+  };
+  const toBox = (p: Point): Point => ({ x: p.x - boxOrigin.current.x, y: p.y - boxOrigin.current.y });
   const scale = fitScale * zoom;
   const toScreenX = (x: number) => (x - bounds.minX) * scale + 30 + pan.x;
   const toScreenY = (y: number) => (y - bounds.minY) * scale + 40 + pan.y;
@@ -364,12 +422,20 @@ export function GraphView({ theme, onOpenNote }: Props) {
       <View style={{ flex: 1 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 }}>
           <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16, flex: 1 }}>🔗 Vue graphique</Text>
-          <Pressable onPress={() => setZoom((z) => Math.max(0.2, z - 0.2))} accessibilityRole="button" style={[styles.zoomButton, { borderColor: theme.border }]}>
+          <Pressable onPress={() => zoomFromButton(1 / BUTTON_ZOOM_STEP)} accessibilityRole="button" style={[styles.zoomButton, { borderColor: theme.border }]}>
             <Text style={{ color: theme.text }}>−</Text>
           </Pressable>
           <Text style={{ color: theme.textMuted, fontSize: 12, minWidth: 40, textAlign: 'center' }}>{Math.round(zoom * 100)}%</Text>
-          <Pressable onPress={() => setZoom((z) => Math.min(5, z + 0.2))} accessibilityRole="button" style={[styles.zoomButton, { borderColor: theme.border }]}>
+          <Pressable onPress={() => zoomFromButton(BUTTON_ZOOM_STEP)} accessibilityRole="button" style={[styles.zoomButton, { borderColor: theme.border }]}>
             <Text style={{ color: theme.text }}>+</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setView({ zoom: 1, pan: { x: 0, y: 0 } })}
+            accessibilityRole="button"
+            accessibilityLabel="Recentrer le graphe"
+            style={[styles.zoomButton, { borderColor: theme.border }]}
+          >
+            <Text style={{ color: theme.text }}>⤢</Text>
           </Pressable>
           <Pressable onPress={() => setPanneau((v) => !v)} accessibilityRole="button" style={[styles.zoomButton, { borderColor: theme.border }]}>
             <Text style={{ color: theme.text }}>⚙</Text>
@@ -398,28 +464,77 @@ export function GraphView({ theme, onOpenNote }: Props) {
           </View>
         ) : (
           <View
-            style={[styles.graphBox, { backgroundColor: `${theme.border}33`, marginHorizontal: 12 }]}
-            // MOLETTE = zoom, GLISSER = pan. wheel n'est pas une prop RN :
-            // transmis tel quel par react-native-web jusqu'au div (même
-            // échappatoire que draggable dans VaultTreeView).
-            // @ts-expect-error prop web-only (voir commentaire)
-            onWheel={(e: WheelEvent) => {
-              e.preventDefault();
-              setZoom((z) => Math.min(8, Math.max(0.1, z * (e.deltaY < 0 ? 1.12 : 0.89))));
+            ref={setBox}
+            style={[
+              styles.graphBox,
+              { backgroundColor: `${theme.border}33`, marginHorizontal: 12 },
+              // Web : pas de sélection de texte ni de défilement/zoom du
+              // navigateur pendant un geste sur le graphe.
+              Platform.OS === 'web' ? ({ touchAction: 'none', userSelect: 'none', cursor: 'grab' } as object) : null,
+            ]}
+            onLayout={(e) => {
+              boxSize.current = { w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height };
             }}
-            onStartShouldSetResponder={() => panDragRef.current.active}
-            onMoveShouldSetResponder={() => panDragRef.current.active}
+            // Le point de départ est noté en phase de CAPTURE (toujours
+            // appelée) ; le glisser ne « vole » le geste à un nom de nœud
+            // (appui = ouvrir la note) qu'au-delà de 8 px ou à deux doigts.
+            onStartShouldSetResponderCapture={(e) => {
+              gesture.current.start = pointsOf(e)[0];
+              return false;
+            }}
+            onStartShouldSetResponder={() => true}
+            onMoveShouldSetResponderCapture={(e) => {
+              const pts = pointsOf(e);
+              if (pts.length >= 2) return true;
+              const s0 = gesture.current.start;
+              return Math.hypot(pts[0].x - s0.x, pts[0].y - s0.y) > 8;
+            }}
             onResponderGrant={(e) => {
-              panDragRef.current.lastX = e.nativeEvent.pageX;
-              panDragRef.current.lastY = e.nativeEvent.pageY;
+              const pts = pointsOf(e);
+              gesture.current = { mode: 'none', last: pts[0], start: pts[0], moved: false, pinch: null };
+              // Origine du cadre dans l'espace des pageX (zoom autour des doigts).
+              boxRef.current?.measure?.((_x, _y, _w, _h, pageX, pageY) => {
+                boxOrigin.current = { x: pageX, y: pageY };
+              });
             }}
             onResponderMove={(e) => {
-              if (!panDragRef.current.active) return;
-              const dx = e.nativeEvent.pageX - panDragRef.current.lastX;
-              const dy = e.nativeEvent.pageY - panDragRef.current.lastY;
-              panDragRef.current.lastX = e.nativeEvent.pageX;
-              panDragRef.current.lastY = e.nativeEvent.pageY;
-              setPan((p) => ({ x: p.x + dx, y: p.y + dy }));
+              const g = gesture.current;
+              const pts = pointsOf(e);
+              if (pts.length >= 2) {
+                const center = touchCenter(pts[0], pts[1]);
+                const distance = touchDistance(pts[0], pts[1]);
+                if (g.mode !== 'pinch' || !g.pinch) {
+                  g.mode = 'pinch';
+                  g.pinch = { view: viewRef.current, distance, center: toBox(center) };
+                } else {
+                  setView(pinchTo(g.pinch, { distance, center: toBox(center) }));
+                }
+                g.moved = true;
+                return;
+              }
+              if (g.mode === 'pinch') {
+                // Un doigt levé : on continue en déplacement, sans saut.
+                g.mode = 'pan';
+                g.pinch = null;
+                g.last = pts[0];
+                return;
+              }
+              g.mode = 'pan';
+              const dx = pts[0].x - g.last.x;
+              const dy = pts[0].y - g.last.y;
+              g.last = pts[0];
+              if (Math.hypot(pts[0].x - g.start.x, pts[0].y - g.start.y) > 4) g.moved = true;
+              setView((v) => panBy(v, dx, dy));
+            }}
+            onResponderRelease={() => {
+              if (gesture.current.moved) lastDragEnd.current = Date.now();
+              gesture.current.mode = 'none';
+              gesture.current.pinch = null;
+            }}
+            onResponderTerminate={() => {
+              if (gesture.current.moved) lastDragEnd.current = Date.now();
+              gesture.current.mode = 'none';
+              gesture.current.pinch = null;
             }}
           >
             <Svg width="100%" height="100%">
@@ -460,7 +575,10 @@ export function GraphView({ theme, onOpenNote }: Props) {
                         y={toScreenY(n.y) + 4}
                         fill={theme.text}
                         fontSize={11}
-                        onPress={() => onOpenNote(n.id)}
+                        onPress={() => {
+                          if (Date.now() - lastDragEnd.current < 250) return;
+                          onOpenNote(n.id);
+                        }}
                       >
                         {n.name}
                       </SvgText>
