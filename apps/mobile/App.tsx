@@ -14,6 +14,7 @@ import { TasksScreen } from './components/screens/TasksScreen';
 import { toIsoDate } from './lib/calendar/calendarDates';
 import { ToastHost } from './components/ToastHost';
 import { UpdateGate } from './components/UpdateGate';
+import { VaultTreeLoader } from './components/vault/VaultTreeLoader';
 import { AuthProvider } from './lib/sync/AuthContext';
 import { SyncStatusProvider } from './lib/sync/SyncStatusContext';
 import { VaultsProvider } from './lib/sync/VaultsContext';
@@ -43,6 +44,9 @@ import { notify } from './lib/notify/notify';
 //     fois. Trois champs PARALLÈLES (note/tâche/évènement) ; les créations
 //     "Nouvelle tâche"/"Nouvel évènement" passent par des COMPTEURS/tokens,
 //     pour re-déclencher l'effet même quand on est déjà sur l'écran cible.
+//   • VaultTreeLoader (monté sous SyncStatusProvider) charge l'arborescence
+//     du coffre UNE fois pour toute l'app : NotesScreen est démonté à
+//     chaque changement de section, l'arbre, lui, reste en mémoire.
 //   • notesActionsRef est une REF (pas un state) : elle ne doit pas
 //     déclencher de re-render de Root, seule CommandPalette la lit.
 //   • RootErrorBoundary entoure tout : en release, une exception React ne
@@ -303,6 +307,10 @@ export default function App() {
               d'un coffre actif pour savoir s'il y a quoi que ce soit à
               synchroniser (voir SyncStatusContext.tsx). */}
           <SyncStatusProvider>
+            {/* Arborescence du coffre : chargée une fois et tenue à jour au
+                niveau de l'app, quel que soit l'écran affiché (voir
+                VaultTreeLoader.tsx). */}
+            <VaultTreeLoader />
             <RootErrorBoundary>
               <Root />
             </RootErrorBoundary>
