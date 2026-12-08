@@ -15,6 +15,7 @@
 
 import { isFolderMarker } from './folderMarker';
 import { IMAGE_EXTENSIONS } from '../files/imageFormats';
+import { normalizeConflictResolution, type ConflictResolution } from './conflictResolution';
 
 export type SyncFileCategory =
   | 'markdown'
@@ -41,6 +42,9 @@ export type SyncSettings = {
   // relié un coffre (dialogue de fusion) ou confirmé la reprise.
   lastSeenVersion: string | null;
   pausedAfterUpdate: boolean;
+  // « Résolution des conflits » (conflictResolution.ts) : fusion automatique
+  // (défaut) ou fichier de conflit visible à côté de la note.
+  conflictResolution: ConflictResolution;
 };
 
 export const DEFAULT_SYNC_SETTINGS: SyncSettings = {
@@ -61,6 +65,7 @@ export const DEFAULT_SYNC_SETTINGS: SyncSettings = {
   linkPreference: {},
   lastSeenVersion: null,
   pausedAfterUpdate: false,
+  conflictResolution: 'merge',
 };
 
 export const SYNC_CATEGORY_LABELS: Record<SyncFileCategory, string> = {
@@ -114,6 +119,7 @@ export function normalizeSyncSettings(raw: unknown): SyncSettings {
     linkPreference: { ...(r.linkPreference ?? {}) },
     lastSeenVersion: typeof r.lastSeenVersion === 'string' ? r.lastSeenVersion : null,
     pausedAfterUpdate: r.pausedAfterUpdate === true,
+    conflictResolution: normalizeConflictResolution(r.conflictResolution),
   };
 }
 

@@ -421,6 +421,23 @@ totalement la plateforme sur laquelle ils tournent.
 > à la fois (`getActiveVaultPath()`), inchangés au-delà de ce point de
 > couture.
 
+> **Écart pragmatique (v0.5.6, arborescence en mémoire)** : l'arborescence du
+> coffre n'est plus un `useState` de `NotesScreen` mais un magasin partagé
+> au niveau de l'app (`apps/mobile/lib/notes/vaultTreeStore.ts`). Cause du
+> défaut corrigé : `App.tsx` ne monte qu'UN écran à la fois, donc changer de
+> section démontait `NotesScreen` — l'arbre repartait de `[]` et d'un scan
+> complet du disque, avec « Aucune note pour l'instant » affiché pendant ce
+> temps. Désormais : `VaultTreeLoader` (monté dans `App.tsx`) charge l'arbre
+> une fois et le tient à jour (focus fenêtre, fin du parcours natif, cycle de
+> synchro qui a changé des fichiers locaux) ; `NotesScreen` lit le magasin à
+> l'affichage. Au démarrage desktop/web, le **snapshot de la dernière
+> session** (localStorage, clé `123ecriture.vaultTree.v1:<chemin>`) s'affiche
+> tout de suite puis est réconcilié ; sur Android, le cache d'index de
+> VaultFs joue ce rôle. Le snapshot n'est jamais une vérité (état
+> `snapshot`) : restauration des onglets et ouverture par défaut attendent
+> l'arbre réel (`ensureReady`). Le magasin est en lecture seule vis-à-vis du
+> coffre : il ne touche ni à la synchro ni aux suppressions.
+
 > **Écart corrigé (v0.1.9)** : le process principal Electron était resté en
 > JavaScript brut (`.js`) depuis la Phase 1, seul point non-TypeScript de
 > tout le monorepo (le renderer, `apps/mobile`, l'était déjà entièrement).
