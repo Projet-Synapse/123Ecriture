@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyPins, normalizeGraphSettings, resolveNodeShape, withGlobalShape, withNoteShape, withFilter, withFocus, withPin, withoutPins } from './graphSettings';
+import { applyPins, normalizeGraphSettings, resolveNodeShape, withGlobalShape, withNoteShape, withFilter, withFocus, withLinkTypeHidden, withPin, withoutPins } from './graphSettings';
 
 describe('normalizeGraphSettings', () => {
   it('lecture tolérante', () => {
@@ -126,5 +126,14 @@ describe('images sur les nœuds', () => {
     expect(normalizeGraphSettings({ images: true })).toEqual({ images: true });
     expect(normalizeGraphSettings({ images: false })).toEqual({});
     expect(normalizeGraphSettings({ images: 'oui' })).toEqual({});
+  });
+});
+
+describe('types de liens masqués', () => {
+  it('ajout, retrait, table vide retirée', () => {
+    const a = withLinkTypeHidden({}, 'Ami', true);
+    expect(a).toEqual({ hiddenLinkTypes: ['ami'] });
+    expect(normalizeGraphSettings(a)).toEqual(a);
+    expect(withLinkTypeHidden(a, 'ami', false)).toEqual({});
   });
 });

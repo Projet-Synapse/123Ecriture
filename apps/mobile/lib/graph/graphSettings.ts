@@ -23,11 +23,13 @@
 //   3. Épingles
 //   4. Filtre
 //   5. Focus
+//   6. Types de liens masqués
 //
 //////////////////////////////////////////////////////////////////////////////
 
 import { normalizeGraphFilter, type GraphFilter } from './graphFacets';
 import { normalizeGraphFocus, type GraphFocus } from './graphFocus';
+import { normalizeHiddenLinkTypes } from './graphLinkTypes';
 import { isNodeShape, DEFAULT_NODE_SHAPE, type NodeShape } from './graphShapes';
 import { isLinkSizeFunction, isNodeSizeFunction, type LinkSizeFunction, type NodeSizeFunction } from './graphStats';
 
@@ -51,6 +53,9 @@ export type GraphSettings = {
   focus?: GraphFocus;
   // Images sur les nœuds (lib/graph/graphImages.ts) — désactivé par défaut.
   images?: boolean;
+  // Types de liens masqués (lib/graph/graphLinkTypes.ts) : nom de propriété
+  // en minuscules, ou « texte » pour les liens du corps.
+  hiddenLinkTypes?: string[];
 };
 
 export type GraphPin = { x: number; y: number };
@@ -101,6 +106,8 @@ export function normalizeGraphSettings(raw: unknown): GraphSettings {
   const focus = normalizeGraphFocus(rec.focus);
   if (focus) out.focus = focus;
   if (rec.images === true) out.images = true;
+  const hiddenLinkTypes = normalizeHiddenLinkTypes(rec.hiddenLinkTypes);
+  if (hiddenLinkTypes) out.hiddenLinkTypes = hiddenLinkTypes;
   return out;
 }
 
@@ -195,5 +202,19 @@ export function withFocus(settings: GraphSettings, focus: GraphFocus | undefined
   const clean = normalizeGraphFocus(focus);
   if (clean) next.focus = clean;
   else delete next.focus;
+  return next;
+}
+
+//////// 6. Types de liens masqués ///////////////////////////////////////
+
+export function withLinkTypeHidden(settings: GraphSettings, type: string, hidden: boolean): GraphSettings {
+  const current = new Set(settings.hiddenLinkTypes ?? []);
+  const t = type.trim().toLowerCase();
+  if (hidden) current.add(t);
+  else current.delete(t);
+  const next: GraphSettings = { ...settings };
+  const list = normalizeHiddenLinkTypes([...current]);
+  if (list) next.hiddenLinkTypes = list;
+  else delete next.hiddenLinkTypes;
   return next;
 }
