@@ -49,6 +49,8 @@ export type GraphSettings = {
   linkSize?: LinkSizeFunction;
   // Mode focus (lib/graph/graphFocus.ts) : notes choisies, profondeur, rendu.
   focus?: GraphFocus;
+  // Images sur les nœuds (lib/graph/graphImages.ts) — désactivé par défaut.
+  images?: boolean;
 };
 
 export type GraphPin = { x: number; y: number };
@@ -98,6 +100,7 @@ export function normalizeGraphSettings(raw: unknown): GraphSettings {
   if (isLinkSizeFunction(rec.linkSize) && rec.linkSize !== 'uniform') out.linkSize = rec.linkSize;
   const focus = normalizeGraphFocus(rec.focus);
   if (focus) out.focus = focus;
+  if (rec.images === true) out.images = true;
   return out;
 }
 

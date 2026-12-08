@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from 'react-native';
-import Svg, { Line, Text as SvgText } from 'react-native-svg';
+import Svg, { Circle, ClipPath, Defs, Image as SvgImage, Line, Text as SvgText } from 'react-native-svg';
 
 import { extractWikiLinks } from '../../lib/graph/linkIndex';
 import {
@@ -63,6 +63,7 @@ import {
   type Directed,
 } from '../../lib/graph/graphStats';
 import { focusNeighborhood, toggleFocusNote, type GraphFocus } from '../../lib/graph/graphFocus';
+import { createImageCache, noteImageRef, type NoteImageRef } from '../../lib/graph/graphImages';
 import { SliderField } from '../properties/SliderField';
 import { ChoiceChips } from './graph/ChoiceChips';
 import { GraphFilterEditor } from './graph/GraphFilterEditor';
@@ -142,6 +143,12 @@ import type { Theme } from '../../theme';
 //     et leurs voisins jusqu'à 1–3 liens restent nets, le reste est estompé
 //     ou masqué ; bandeau au-dessus du graphe pour régler la profondeur et
 //     sortir (✕, ou Échap sur PC). Persisté dans graphSettings.focus.
+//   • IMAGES SUR LES NŒUDS (option, désactivée par défaut) : propriété
+//     `image`/`cover` ou première image intégrée (lib/graph/graphImages.ts),
+//     miniature ronde cerclée de la couleur du nœud. Léger : au plus
+//     MAX_NODE_IMAGES images, lues 3 par 3 APRÈS les liens, cache borné
+//     partagé entre ouvertures du graphe (par coffre), images trop lourdes
+//     ignorées.
 //   • La simulation est bornée (itérations, refroidissement, pas borné) et
 //     avance par tranches : jamais de boucle infinie ni de gel de l'écran.
 //
@@ -163,6 +170,24 @@ type Props = {
   theme: Theme;
   onOpenNote: (relPath: string) => void;
 };
+
+// Images des nœuds : cache de module (garde les images d'une ouverture du
+// graphe à l'autre), propre à un coffre.
+export const MAX_NODE_IMAGES = 80;
+const IMAGE_READ_CONCURRENCY = 3;
+let nodeImageCache: { vaultKey: string; cache: ReturnType<typeof createImageCache> } | null = null;
+function imageCacheFor(vaultKey: string) {
+  if (!nodeImageCache || nodeImageCache.vaultKey !== vaultKey) {
+    nodeImageCache = {
+      vaultKey,
+      cache: createImageCache(async (target) => {
+        const vault = typeof window === 'undefined' ? undefined : window.vault;
+        return vault ? vault.readAttachmentDataUrl(target) : null;
+      }),
+    };
+  }
+  return nodeImageCache.cache;
+}
 
 export function GraphView({ theme, onOpenNote }: Props) {
   const [nodes, setNodes] = useState<GraphNode[]>([]);
@@ -269,6 +294,9 @@ export function GraphView({ theme, onOpenNote }: Props) {
   // Formes lues dans la propriété `forme`/`shape` du frontmatter : connues à
   // la fin de la lecture des notes. Menu d'un nœud : null = fermé.
   const [facets, setFacets] = useState<ReadonlyMap<string, NoteFacets>>(() => new Map());
+  const [imageRefs, setImageRefs] = useState<ReadonlyMap<string, NoteImageRef>>(() => new Map());
+  const [imageUrls, setImageUrls] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const vaultKeyRef = useRef('');
   const propShapes = useMemo(() => {
     const out = new Map<string, NodeShape>();
     for (const [id, f] of facets) {
@@ -375,12 +403,14 @@ export function GraphView({ theme, onOpenNote }: Props) {
       setLoadError(null);
       setProgress(null);
       setFacets(new Map());
+      setImageRefs(new Map());
       fileSizesRef.current = new Map();
       setNodeMenu(null);
       try {
         const vault = typeof window === 'undefined' ? undefined : window.vault;
         if (!vault) throw new Error('Le coffre n’est pas disponible sur cet appareil.');
         const tree = await vault.listTree();
+        vaultKeyRef.current = (await vault.getCurrentPath().catch(() => null)) ?? '';
         if (signal.aborted) return;
 
         // 1. LES NŒUDS TOUT DE SUITE : une note = un nœud, sans lire un seul
@@ -406,13 +436,19 @@ export function GraphView({ theme, onOpenNote }: Props) {
         // 2. LES LIENS PAR LOTS, au fil des lectures.
         const contents: Record<string, string> = {};
         const facetsFound = new Map<string, NoteFacets>();
+        const imageRefsFound = new Map<string, NoteImageRef>();
         let facetsDirty = false;
         const final = await loadGraphLinks(model, plan, {
           readNote: (relPath) => vault.readNote(relPath),
           onContent: (relPath, content) => {
             contents[relPath] = content;
             // Tags, propriétés (filtre) et propriété `forme` : une seule analyse.
-            facetsFound.set(relPath, extractNoteFacets(content, /\.(md|markdown)$/i.test(relPath)));
+            const noteFacets = extractNoteFacets(content, /\.(md|markdown)$/i.test(relPath));
+            facetsFound.set(relPath, noteFacets);
+            if (/\.(md|markdown)$/i.test(relPath)) {
+              const ref = noteImageRef(noteFacets.data, content);
+              if (ref) imageRefsFound.set(relPath, ref);
+            }
             facetsDirty = true;
             fileSizesRef.current.set(relPath, content.length);
           },
@@ -433,6 +469,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
             if (facetsDirty) {
               facetsDirty = false;
               setFacets(new Map(facetsFound));
+        setImageRefs(new Map(imageRefsFound));
         setLinkStats((prev) => ({ directed: model.directed, version: prev.version + 1 }));
               setLinkStats((prev) => ({ directed: model.directed, version: prev.version + 1 }));
             }
@@ -476,6 +513,32 @@ export function GraphView({ theme, onOpenNote }: Props) {
   // Dérivés mémoïsés : un nouveau rendu (changement de préférences à la
   // validation d'un groupe, zoom…) ne refiltre ni ne recalcule les bornes
   // des centaines de nœuds si rien de pertinent n'a bougé.
+  // Images des nœuds : lues seulement quand l'option est active, après la
+  // lecture des liens (imageRefs n'est publié qu'à la fin), 3 par 3.
+  const imagesOn = graphSettings.images === true;
+  useEffect(() => {
+    if (!imagesOn || imageRefs.size === 0) return;
+    let cancelled = false;
+    const cache = imageCacheFor(vaultKeyRef.current);
+    const queue = [...imageRefs].slice(0, MAX_NODE_IMAGES);
+    const found = new Map<string, string>();
+    const worker = async () => {
+      for (let item = queue.shift(); item && !cancelled; item = queue.shift()) {
+        const [id, ref] = item;
+        const url = ref.kind === 'url' ? ref.url : await cache.get(ref.target);
+        if (cancelled) return;
+        if (url) {
+          found.set(id, url);
+          setImageUrls(new Map(found));
+        }
+      }
+    };
+    for (let i = 0; i < IMAGE_READ_CONCURRENCY; i++) void worker();
+    return () => {
+      cancelled = true;
+    };
+  }, [imagesOn, imageRefs]);
+
   const graphFilter = graphSettings.filter;
   const focus = graphSettings.focus;
   const focusDist = useMemo(() => (focus ? focusNeighborhood(focus.ids, edges, focus.depth) : null), [focus, edges]);
@@ -889,7 +952,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
                   />
                 );
               })}
-              {visibles.map((n) => {
+              {visibles.map((n, index) => {
                 const r = radiusOf(n);
                 const isMatch = q && (n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q));
                 const dimmed = focusDist !== null && !focusDist.has(n.id);
@@ -897,14 +960,45 @@ export function GraphView({ theme, onOpenNote }: Props) {
                 const showLabel = inFocus || (!dimmed && (zoom >= textThreshold || Boolean(isMatch) || n.links >= 5));
                 return (
                   <Fragment key={n.id}>
-                    <GraphNodeShape
-                      shape={shapeOf(n.id)}
-                      cx={toScreenX(n.x)}
-                      cy={toScreenY(n.y)}
-                      r={r}
-                      fill={colorByPath.get(n.id) ?? folderColor(n.folder)}
-                      opacity={dimmed ? 0.15 : 1}
-                    />
+                    {imagesOn && imageUrls.get(n.id) ? (
+                      // Miniature ronde (rayon au moins 8 px pour être lisible),
+                      // cerclée de la couleur du nœud.
+                      <>
+                        <Defs>
+                          <ClipPath id={`gimg-${index}`}>
+                            <Circle cx={toScreenX(n.x)} cy={toScreenY(n.y)} r={Math.max(r, 8)} />
+                          </ClipPath>
+                        </Defs>
+                        <SvgImage
+                          href={imageUrls.get(n.id) ?? ''}
+                          x={toScreenX(n.x) - Math.max(r, 8)}
+                          y={toScreenY(n.y) - Math.max(r, 8)}
+                          width={Math.max(r, 8) * 2}
+                          height={Math.max(r, 8) * 2}
+                          preserveAspectRatio="xMidYMid slice"
+                          clipPath={`url(#gimg-${index})`}
+                          opacity={dimmed ? 0.15 : 1}
+                        />
+                        <Circle
+                          cx={toScreenX(n.x)}
+                          cy={toScreenY(n.y)}
+                          r={Math.max(r, 8)}
+                          fill="none"
+                          stroke={colorByPath.get(n.id) ?? folderColor(n.folder)}
+                          strokeWidth={2}
+                          opacity={dimmed ? 0.15 : 1}
+                        />
+                      </>
+                    ) : (
+                      <GraphNodeShape
+                        shape={shapeOf(n.id)}
+                        cx={toScreenX(n.x)}
+                        cy={toScreenY(n.y)}
+                        r={r}
+                        fill={colorByPath.get(n.id) ?? folderColor(n.folder)}
+                        opacity={dimmed ? 0.15 : 1}
+                      />
+                    )}
                     {graphSettings.pins?.[n.id] && (
                       <SvgText x={toScreenX(n.x) + r * 0.5} y={toScreenY(n.y) - r * 0.5} fontSize={10}>
                         📌
@@ -1120,6 +1214,20 @@ export function GraphView({ theme, onOpenNote }: Props) {
               </Pressable>
             )}
           </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Images sur les nœuds</Text>
+            <Switch
+              value={imagesOn}
+              onValueChange={(on) => void updateGraphSettings((cur) => ({ ...cur, images: on }))}
+              trackColor={{ false: theme.border, true: theme.accent }}
+              accessibilityLabel="Images sur les nœuds"
+            />
+          </View>
+          {imagesOn && (
+            <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+              Propriété « image » ou « cover », sinon première image de la note ({imageUrls.size} affichée{imageUrls.size > 1 ? 's' : ''}, {MAX_NODE_IMAGES} au plus).
+            </Text>
+          )}
           <View style={{ gap: 6 }}>
             <Text style={{ color: theme.textMuted, fontSize: 12 }}>Forme des nœuds</Text>
             <ShapePicker
