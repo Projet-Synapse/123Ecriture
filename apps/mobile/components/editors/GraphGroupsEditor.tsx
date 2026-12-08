@@ -21,16 +21,17 @@ import type { Theme } from '../../theme';
 //
 // Invariants du fichier :
 //   • Le champ de requête garde SON texte en local et ne le propage qu'après
-//     une pause de frappe (350 ms) ou à la sortie du champ : chaque
+//     une pause de frappe (500 ms), à Entrée ou à la sortie du champ : chaque
 //     propagation écrit les préférences (et les répliquent dans le coffre) et
-//     ré-évalue le groupe — pas à chaque touche.
+//     ré-évalue le groupe — pas à chaque touche. L'évaluation elle-même se
+//     fait hors du rendu, par tranches (GraphView + fillGroupMatchCache).
 //   • Le texte local n'est écrasé par la valeur reçue que si elle vient
 //     d'AILLEURS (synchro, autre appareil), jamais par l'écho de sa propre
 //     propagation (sinon la frappe en cours serait rognée).
 //
 //////////////////////////////////////////////////////////////////////////////
 
-const COMMIT_DELAY_MS = 350;
+const COMMIT_DELAY_MS = 500;
 
 function GroupRow({
   group,
@@ -94,6 +95,7 @@ function GroupRow({
             timer.current = setTimeout(() => commit(text), COMMIT_DELAY_MS);
           }}
           onBlur={() => commit(draft)}
+          onSubmitEditing={() => commit(draft)}
           placeholder="Entrer une requête…"
           placeholderTextColor={theme.textMuted}
           autoCapitalize="none"

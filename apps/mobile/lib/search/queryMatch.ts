@@ -11,6 +11,8 @@ import type { QueryField, QueryNode } from './queryParser';
 import {
   buildSnippet,
   extractTags,
+  findFolded,
+  foldForSearch,
   locateAllNeedles,
   locateNeedle,
   type FoldOptions,
@@ -284,4 +286,91 @@ export function matchDocument(
 
 export function hitFromMatch(hit: MatchHit, needles: string[]): MatchHit {
   return { ...hit, needles };
+}
+
+//////// Correspondance « oui / non » (sans positions) ///////////////////////
+
+// Pour qui n'a besoin que de savoir SI un fichier correspond (groupes de
+// couleurs de la vue graphique) : même verdict que `matchDocument(...) !== null`
+// (test d'équivalence dans queryMatch.test.ts), mais sans lister toutes les
+// occurrences ni fabriquer d'extrait — et en s'arrêtant dès que le résultat
+// est connu (ET : au premier échec ; OU : au premier succès ; terme : à la
+// première occurrence). Une lettre isolée dans un coffre de plusieurs
+// centaines de notes coûtait sinon des centaines de milliers de positions
+// construites à chaque pause de frappe (gel de l'interface).
+
+function termMatches(ctx: Ctx, value: string, field: QueryField): boolean {
+  if (!value) return false;
+  if ((field === 'line' || field === 'section') && !ctx.window) {
+    return groupMatches(ctx, field, { type: 'term', value, phrase: false, field: 'content' });
+  }
+  if (field === 'tag') {
+    const needle = value.startsWith('#') ? value.slice(1) : value;
+    return tagsOf(ctx.doc).some((t) => locateNeedle(t, needle, ctx.options) !== null);
+  }
+  const folded = foldForSearch(value, ctx.options);
+  if (!folded) return false;
+  const { doc, window } = ctx;
+  if (window) {
+    if (field === 'path' || field === 'file') return false;
+    return findFolded(window.text, folded, ctx.options) !== null;
+  }
+  switch (field) {
+    case 'path':
+      return findFolded(doc.relPath, folded, ctx.options) !== null;
+    case 'file':
+      return (
+        findFolded(doc.fileName, folded, ctx.options) !== null || findFolded(doc.name, folded, ctx.options) !== null
+      );
+    case 'line':
+    case 'section':
+    case 'content':
+      // line / section / content : titres d'abord (bon marché), puis le corps,
+      // puis les #mots-clés (extraction par expression régulière sur le corps).
+      return (
+        findFolded(doc.name, folded, ctx.options) !== null ||
+        findFolded(doc.fileName, folded, ctx.options) !== null ||
+        findFolded(doc.relPath, folded, ctx.options) !== null ||
+        (doc.body !== undefined && findFolded(doc.body, folded, ctx.options) !== null) ||
+        findFolded(tagInfo(doc).joined, folded, ctx.options) !== null
+      );
+  }
+}
+
+function groupMatches(ctx: Ctx, field: 'line' | 'section', child: QueryNode): boolean {
+  const body = ctx.doc.body;
+  if (body === undefined) return false;
+  const windows = field === 'line' ? lineWindows(body) : sectionWindows(body);
+  for (const window of windows) {
+    if (nodeMatches({ ...ctx, window }, child)) return true;
+  }
+  return false;
+}
+
+function propertyMatches(ctx: Ctx, name: string, value: string | null): boolean {
+  const keyHit = propertyEntries(ctx.doc.properties).filter((e) => locateNeedle(e.key, name, ctx.options));
+  if (keyHit.length === 0) return false;
+  if (value === null) return true;
+  return keyHit.some((e) => locateNeedle(e.value, value, ctx.options) !== null);
+}
+
+function nodeMatches(ctx: Ctx, node: QueryNode): boolean {
+  switch (node.type) {
+    case 'and':
+      return node.children.every((c) => nodeMatches(ctx, c));
+    case 'or':
+      return node.children.some((c) => nodeMatches(ctx, c));
+    case 'not':
+      return !nodeMatches(ctx, node.child);
+    case 'term':
+      return termMatches(ctx, node.value, node.field);
+    case 'group':
+      return groupMatches(ctx, node.field, node.child);
+    case 'property':
+      return propertyMatches(ctx, node.name, node.value);
+  }
+}
+
+export function documentMatches(doc: SearchDoc, ast: QueryNode, options?: FoldOptions): boolean {
+  return nodeMatches({ doc, options: options ?? {} }, ast);
 }

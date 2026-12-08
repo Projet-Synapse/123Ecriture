@@ -29,8 +29,9 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { parseFrontmatter } from '../properties/frontmatter';
-import { matchDocument, type SearchDoc } from '../search/queryMatch';
+import { documentMatches, type SearchDoc } from '../search/queryMatch';
 import { parseSearchQuery, queryNeedsContent, type QueryNode } from '../search/queryParser';
+import { createSlicer, type SliceControl } from '../search/yieldToEventLoop';
 
 //////// 1. Le modèle (type, normalisation, couleurs) //////////////////////
 
@@ -170,19 +171,67 @@ export function computeGroupMatches(
     if (!compiled) return null;
     const matched = new Set<string>();
     for (const entry of entries) {
-      const doc = compiled.needsContent
-        ? docOf(entry)
-        : { relPath: entry.relPath, name: entry.name, fileName: entry.fileName, kind: entry.kind };
-      let ok = false;
-      try {
-        ok = matchDocument(doc, compiled.ast) !== null;
-      } catch {
-        ok = false;
-      }
-      if (ok) matched.add(entry.relPath);
+      if (entryMatches(entry, compiled, docOf)) matched.add(entry.relPath);
     }
     return matched;
   });
+}
+
+// Verdict « oui / non » (sans positions ni extraits : voir documentMatches).
+function entryMatches(
+  entry: GraphGroupEntry,
+  compiled: NonNullable<CompiledGroupQuery>,
+  docOf: (entry: GraphGroupEntry) => SearchDoc,
+): boolean {
+  const doc = compiled.needsContent
+    ? docOf(entry)
+    : { relPath: entry.relPath, name: entry.name, fileName: entry.fileName, kind: entry.kind };
+  try {
+    return documentMatches(doc, compiled.ast);
+  } catch {
+    return false;
+  }
+}
+
+// Ensembles reconnus par TEXTE de requête (clé = requête telle que saisie).
+// Valable pour UN jeu de fichiers/contenus : à vider quand ils changent.
+export type GroupMatchCache = Map<string, Set<string> | null>;
+
+// Version de la vue graphique : n'évalue QUE les requêtes absentes du cache
+// (changer un groupe ne ré-évalue pas les autres, ni la couleur/le rang d'un
+// groupe), par TRANCHES de quelques ms avec rendu de la main entre deux
+// (createSlicer) — la frappe et le rendu restent fluides même sur plusieurs
+// centaines de longues notes, et `control.signal` abandonne un calcul périmé
+// (la frappe a continué). `onQueryDone` est appelé à chaque requête terminée,
+// pour colorer sans attendre les suivantes. En fin de calcul, le cache est
+// purgé des requêtes qui ne sont plus utilisées (mémoire bornée).
+export async function fillGroupMatchCache(
+  entries: readonly GraphGroupEntry[],
+  queries: readonly string[],
+  docOf: (entry: GraphGroupEntry) => SearchDoc,
+  cache: GroupMatchCache,
+  control?: SliceControl,
+  onQueryDone?: () => void,
+): Promise<void> {
+  const tick = createSlicer(control);
+  for (const query of new Set(queries)) {
+    if (cache.has(query)) continue;
+    const compiled = compileGroupQuery(query);
+    if (!compiled) {
+      cache.set(query, null);
+      onQueryDone?.();
+      continue;
+    }
+    const matched = new Set<string>();
+    for (const entry of entries) {
+      await tick();
+      if (entryMatches(entry, compiled, docOf)) matched.add(entry.relPath);
+    }
+    cache.set(query, matched);
+    onQueryDone?.();
+  }
+  const used = new Set(queries);
+  for (const key of [...cache.keys()]) if (!used.has(key)) cache.delete(key);
 }
 
 // Rang du premier groupe qui reconnaît UNE note (−1 = aucun), pour qui n'a
@@ -199,15 +248,7 @@ export function classifyGraphEntry(
   const docOf = createGraphDocResolver(content === undefined ? {} : { [entry.relPath]: content });
   for (let i = 0; i < compiled.length; i += 1) {
     const query = compiled[i];
-    if (!query) continue;
-    const doc = query.needsContent
-      ? docOf(entry)
-      : { relPath: entry.relPath, name: entry.name, fileName: entry.fileName, kind: entry.kind };
-    try {
-      if (matchDocument(doc, query.ast) !== null) return i;
-    } catch {
-      // Requête qui fait lever le moteur : ne reconnaît rien.
-    }
+    if (query && entryMatches(entry, query, docOf)) return i;
   }
   return -1;
 }
