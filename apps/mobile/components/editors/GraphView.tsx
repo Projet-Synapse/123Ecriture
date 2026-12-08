@@ -49,7 +49,20 @@ import {
   noteMatchesFilter,
   type NoteFacets,
 } from '../../lib/graph/graphFacets';
+import {
+  LINK_SIZE_FUNCTIONS,
+  LINK_SIZE_LABELS,
+  NODE_SIZE_FUNCTIONS,
+  NODE_SIZE_LABELS,
+  computeNodeMetric,
+  linkFactor,
+  normalizeMetric,
+  pairCount,
+  radiusFromNorm,
+  type Directed,
+} from '../../lib/graph/graphStats';
 import { SliderField } from '../properties/SliderField';
+import { ChoiceChips } from './graph/ChoiceChips';
 import { GraphFilterEditor } from './graph/GraphFilterEditor';
 import { GraphNodeMenu } from './graph/GraphNodeMenu';
 import { GraphNodeShape } from './graph/GraphNodeShape';
@@ -117,6 +130,12 @@ import type { Theme } from '../../theme';
 //     avec les liens ; le filtre s'évalue en mémoire (pas de requête, pas de
 //     relecture) et se combine (ET) avec la recherche et les orphelins ; les
 //     groupes colorent ce qui reste. Persisté dans graphSettings.filter.
+//   • TAILLES STATISTIQUES (lib/graph/graphStats.ts) : rayon selon les
+//     voisins (historique, par défaut), les liens entrants/sortants, PageRank,
+//     l'intermédiarité, la taille du fichier ou la date ; épaisseur d'un lien
+//     selon le nombre de liens entre les deux notes. Calcul asynchrone par
+//     tranches, débouncé, relancé seulement quand les liens ou la fonction
+//     changent ; échelle bornée.
 //   • La simulation est bornée (itérations, refroidissement, pas borné) et
 //     avance par tranches : jamais de boucle infinie ni de gel de l'écran.
 //
@@ -253,7 +272,42 @@ export function GraphView({ theme, onOpenNote }: Props) {
     return out;
   }, [facets]);
   const facetIndex = useMemo(() => collectFacetIndex(facets.values()), [facets]);
+  // Liens orientés et leur nombre (modèle), republiés à chaque lot lu : la
+  // version change, le calcul des tailles statistiques se relance.
+  const [linkStats, setLinkStats] = useState<{ directed: Directed; version: number }>(() => ({ directed: new Map(), version: 0 }));
+  const fileSizesRef = useRef(new Map<string, number>());
+  const [metricNorm, setMetricNorm] = useState<ReadonlyMap<string, number> | null>(null);
   const [nodeMenu, setNodeMenu] = useState<{ id: string; left: number; top: number } | null>(null);
+
+  // Tailles statistiques : calcul débouncé (les lots de liens arrivent toutes
+  // les ~150 ms pendant la lecture), par tranches, abandonné si périmé.
+  const nodeSizeFn = graphSettings.nodeSize ?? 'degree';
+  const linkSizeFn = graphSettings.linkSize ?? 'uniform';
+  useEffect(() => {
+    if (nodeSizeFn === 'degree') return;
+    const control = new AbortController();
+    const timer = setTimeout(() => {
+      const model = modelRef.current;
+      if (!model) return;
+      const modifiedAt = new Map<string, number>();
+      for (const n of model.nodes) if (typeof n.modifiedAt === 'number') modifiedAt.set(n.id, n.modifiedAt);
+      computeNodeMetric(
+        nodeSizeFn,
+        { ids: model.nodes.map((n) => n.id), directed: linkStats.directed, fileSize: fileSizesRef.current, modifiedAt },
+        { signal: control.signal },
+      ).then(
+        (values) => setMetricNorm(normalizeMetric(values)),
+        (error: unknown) => {
+          if (error instanceof Error && error.name === 'AbortError') return;
+          console.error('[graphe] calcul des tailles impossible :', error);
+        },
+      );
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      control.abort();
+    };
+  }, [nodeSizeFn, linkStats]);
 
   const recomputeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Modèle courant (nœuds de base jamais déplacés + arêtes qui s'ajoutent),
@@ -315,6 +369,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
       setLoadError(null);
       setProgress(null);
       setFacets(new Map());
+      fileSizesRef.current = new Map();
       setNodeMenu(null);
       try {
         const vault = typeof window === 'undefined' ? undefined : window.vault;
@@ -353,6 +408,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
             // Tags, propriétés (filtre) et propriété `forme` : une seule analyse.
             facetsFound.set(relPath, extractNoteFacets(content, /\.(md|markdown)$/i.test(relPath)));
             facetsDirty = true;
+            fileSizesRef.current.set(relPath, content.length);
           },
           signal,
           onFlush: ({ edges: added, progress: p, final: isFinal }) => {
@@ -371,6 +427,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
             if (facetsDirty) {
               facetsDirty = false;
               setFacets(new Map(facetsFound));
+        setLinkStats((prev) => ({ directed: model.directed, version: prev.version + 1 }));
+              setLinkStats((prev) => ({ directed: model.directed, version: prev.version + 1 }));
             }
             setProgress({ ...p, truncated: plan.truncated, finished: isFinal });
           },
@@ -576,7 +634,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
   const scale = (frozen?.fit ?? fitScale) * zoom;
   const toScreenX = (x: number) => (x - mapMinX) * scale + 30 + pan.x;
   const toScreenY = (y: number) => (y - mapMinY) * scale + 40 + pan.y;
-  const radiusOf = (n: GraphNode) => (3 + Math.min(9, n.links * 0.9)) * (0.5 + nodeScale);
+  const radiusOf = (n: GraphNode) =>
+    (nodeSizeFn === 'degree' || !metricNorm ? 3 + Math.min(9, n.links * 0.9) : radiusFromNorm(metricNorm.get(n.id))) * (0.5 + nodeScale);
   const shapeOf = (id: string): NodeShape =>
     resolveNodeShape({
       note: graphSettings.noteShapes?.[id],
@@ -768,7 +827,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
                     x2={toScreenX(b.x)}
                     y2={toScreenY(b.y)}
                     stroke="#c98a9a"
-                    strokeWidth={linkWidth}
+                    strokeWidth={linkWidth * linkFactor(linkSizeFn, pairCount(linkStats.directed, e.source, e.target))}
                     opacity={0.55}
                   />
                 );
@@ -988,6 +1047,26 @@ export function GraphView({ theme, onOpenNote }: Props) {
             <Text style={{ color: theme.textMuted, fontSize: 11 }}>
               Réglable par groupe, par note (clic droit ou appui long sur un nœud) ou avec la propriété « forme ».
             </Text>
+          </View>
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: theme.textMuted, fontSize: 12 }}>Taille des nœuds selon</Text>
+            <ChoiceChips
+              options={NODE_SIZE_FUNCTIONS}
+              labels={NODE_SIZE_LABELS}
+              value={nodeSizeFn}
+              onChange={(fn) => void updateGraphSettings((cur) => ({ ...cur, nodeSize: fn }))}
+              theme={theme}
+              label="Taille des nœuds selon"
+            />
+            <Text style={{ color: theme.textMuted, fontSize: 12 }}>Épaisseur des liens selon</Text>
+            <ChoiceChips
+              options={LINK_SIZE_FUNCTIONS}
+              labels={LINK_SIZE_LABELS}
+              value={linkSizeFn}
+              onChange={(fn) => void updateGraphSettings((cur) => ({ ...cur, linkSize: fn }))}
+              theme={theme}
+              label="Épaisseur des liens selon"
+            />
           </View>
           <SliderField
             label="Taille des nœuds"
