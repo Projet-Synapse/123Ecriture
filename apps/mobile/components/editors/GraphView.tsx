@@ -469,8 +469,6 @@ export function GraphView({ theme, onOpenNote }: Props) {
             if (facetsDirty) {
               facetsDirty = false;
               setFacets(new Map(facetsFound));
-        setImageRefs(new Map(imageRefsFound));
-        setLinkStats((prev) => ({ directed: model.directed, version: prev.version + 1 }));
               setLinkStats((prev) => ({ directed: model.directed, version: prev.version + 1 }));
             }
             setProgress({ ...p, truncated: plan.truncated, finished: isFinal });
@@ -480,6 +478,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
         // 3. Contenus complets : les groupes qui interrogent le texte se calculent.
         setGroupSource({ docOf: createGraphDocResolver(contents), entries: nodeEntries });
         setFacets(new Map(facetsFound));
+        setImageRefs(new Map(imageRefsFound));
         setProgress({ ...final, truncated: plan.truncated, finished: true });
       } catch (error) {
         if (signal.aborted) return;
