@@ -52,6 +52,8 @@ export type GraphNode = {
   // Nœud ÉPINGLÉ : la simulation le laisse où il est (il repousse et tire
   // toujours les autres, mais ne bouge plus). Voir lib/graph/graphSettings.ts.
   pinned?: boolean;
+  // Date de modification du fichier (arborescence), si connue.
+  modifiedAt?: number;
 };
 
 export type GraphEdge = { source: string; target: string };
@@ -69,6 +71,10 @@ export type GraphModel = {
   // Ajoute les liens `[[...]]` trouvés dans le contenu d'UNE note ; renvoie
   // les arêtes réellement nouvelles (déjà dédoublonnées).
   addLinks: (relPath: string, content: string) => GraphEdge[];
+  // Liens ORIENTÉS et leur nombre d'occurrences : source → (cible → n).
+  // Sert aux tailles statistiques (liens entrants/sortants, PageRank,
+  // épaisseur selon le nombre de liens entre deux notes).
+  directed: Map<string, Map<string, number>>;
 };
 
 export function createGraphModel(tree: VaultTreeNode[], random: () => number = Math.random): GraphModel {
@@ -94,6 +100,7 @@ export function createGraphModel(tree: VaultTreeNode[], random: () => number = M
         y: random() * 400 - 200,
         vx: 0,
         vy: 0,
+        ...(typeof item.modifiedAt === 'number' ? { modifiedAt: item.modifiedAt } : {}),
       };
       nodes.push(node);
       byId.set(node.id, node);
@@ -105,6 +112,7 @@ export function createGraphModel(tree: VaultTreeNode[], random: () => number = M
 
   const edges: GraphEdge[] = [];
   const seen = new Set<string>();
+  const directed = new Map<string, Map<string, number>>();
 
   const addLinks = (relPath: string, content: string): GraphEdge[] => {
     const source = byId.get(relPath);
@@ -113,6 +121,9 @@ export function createGraphModel(tree: VaultTreeNode[], random: () => number = M
     for (const link of extractWikiLinks(content)) {
       const target = byName.get(link.toLowerCase());
       if (!target || target === relPath) continue;
+      const out = directed.get(relPath) ?? new Map<string, number>();
+      out.set(target, (out.get(target) ?? 0) + 1);
+      directed.set(relPath, out);
       const key = [relPath, target].sort().join('→');
       if (seen.has(key)) continue;
       seen.add(key);
@@ -126,7 +137,7 @@ export function createGraphModel(tree: VaultTreeNode[], random: () => number = M
     return added;
   };
 
-  return { nodes, edges, addLinks };
+  return { nodes, edges, addLinks, directed };
 }
 
 // Construction d'un coup (tous les contenus déjà lus) — même résultat que

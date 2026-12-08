@@ -105,3 +105,11 @@ describe('filtre', () => {
     expect(withFilter(s, undefined)).toEqual({});
   });
 });
+
+describe('tailles statistiques', () => {
+  it('valeurs connues conservées, défauts et inconnues retirés', () => {
+    expect(normalizeGraphSettings({ nodeSize: 'pagerank', linkSize: 'count' })).toEqual({ nodeSize: 'pagerank', linkSize: 'count' });
+    expect(normalizeGraphSettings({ nodeSize: 'degree', linkSize: 'uniform' })).toEqual({});
+    expect(normalizeGraphSettings({ nodeSize: 'zzz', linkSize: 3 })).toEqual({});
+  });
+});

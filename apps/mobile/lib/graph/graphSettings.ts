@@ -27,6 +27,7 @@
 
 import { normalizeGraphFilter, type GraphFilter } from './graphFacets';
 import { isNodeShape, DEFAULT_NODE_SHAPE, type NodeShape } from './graphShapes';
+import { isLinkSizeFunction, isNodeSizeFunction, type LinkSizeFunction, type NodeSizeFunction } from './graphStats';
 
 //////// 1. Le modèle et sa normalisation ///////////////////////////////////
 
@@ -40,6 +41,10 @@ export type GraphSettings = {
   pins?: Record<string, GraphPin>;
   // Filtre « tags et propriétés » (lib/graph/graphFacets.ts).
   filter?: GraphFilter;
+  // Taille des nœuds / épaisseur des liens selon une fonction statistique
+  // (lib/graph/graphStats.ts). Absent = « voisins » / « uniforme ».
+  nodeSize?: NodeSizeFunction;
+  linkSize?: LinkSizeFunction;
 };
 
 export type GraphPin = { x: number; y: number };
@@ -85,6 +90,8 @@ export function normalizeGraphSettings(raw: unknown): GraphSettings {
   if (pins) out.pins = pins;
   const filter = normalizeGraphFilter(rec.filter);
   if (filter) out.filter = filter;
+  if (isNodeSizeFunction(rec.nodeSize) && rec.nodeSize !== 'degree') out.nodeSize = rec.nodeSize;
+  if (isLinkSizeFunction(rec.linkSize) && rec.linkSize !== 'uniform') out.linkSize = rec.linkSize;
   return out;
 }
 
