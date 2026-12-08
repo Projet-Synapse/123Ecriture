@@ -20,6 +20,7 @@
 // SOMMAIRE :
 //   1. Le modèle et sa normalisation
 //   2. Formes : priorité et modification
+//   3. Épingles
 //
 //////////////////////////////////////////////////////////////////////////////
 
@@ -32,7 +33,12 @@ export type GraphSettings = {
   shape?: NodeShape;
   // Forme choisie pour UNE note (menu du nœud), par chemin relatif.
   noteShapes?: Record<string, NodeShape>;
+  // Nœuds ÉPINGLÉS : position (repère du graphe) où ils restent fixes, par
+  // chemin de note. Écrite au dépôt du nœud, jamais pendant le glissement.
+  pins?: Record<string, GraphPin>;
 };
+
+export type GraphPin = { x: number; y: number };
 
 // Plafond de sécurité (un fichier corrompu ne fait pas exploser la mémoire).
 export const MAX_GRAPH_SETTINGS_ENTRIES = 5000;
@@ -51,6 +57,19 @@ function readRecord<T>(raw: unknown, accept: (value: unknown) => T | null): Reco
   return count > 0 ? out : undefined;
 }
 
+// Position d'épingle : deux nombres finis, bornés (un fichier corrompu ne
+// doit pas envoyer un nœud à l'infini et écraser l'échelle du graphe),
+// arrondis au dixième (preferences.json reste compact).
+export const MAX_PIN_COORDINATE = 100000;
+
+function readPin(value: unknown): GraphPin | null {
+  if (!value || typeof value !== 'object') return null;
+  const { x, y } = value as Record<string, unknown>;
+  if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const clamp = (n: number) => Math.round(Math.max(-MAX_PIN_COORDINATE, Math.min(MAX_PIN_COORDINATE, n)) * 10) / 10;
+  return { x: clamp(x), y: clamp(y) };
+}
+
 export function normalizeGraphSettings(raw: unknown): GraphSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const rec = raw as Record<string, unknown>;
@@ -58,6 +77,8 @@ export function normalizeGraphSettings(raw: unknown): GraphSettings {
   if (isNodeShape(rec.shape) && rec.shape !== DEFAULT_NODE_SHAPE) out.shape = rec.shape;
   const noteShapes = readRecord(rec.noteShapes, (v) => (isNodeShape(v) ? v : null));
   if (noteShapes) out.noteShapes = noteShapes;
+  const pins = readRecord(rec.pins, readPin);
+  if (pins) out.pins = pins;
   return out;
 }
 
@@ -91,4 +112,46 @@ export function withNoteShape(settings: GraphSettings, relPath: string, shape: N
   if (Object.keys(table).length === 0) delete next.noteShapes;
   else next.noteShapes = table;
   return next;
+}
+
+//////// 3. Épingles ///////////////////////////////////////////////////////
+
+// `pin` null = désépingle la note.
+export function withPin(settings: GraphSettings, relPath: string, pin: GraphPin | null): GraphSettings {
+  const table = { ...(settings.pins ?? {}) };
+  if (pin === null) delete table[relPath];
+  else table[relPath] = pin;
+  const next: GraphSettings = { ...settings };
+  if (Object.keys(table).length === 0) delete next.pins;
+  else next.pins = table;
+  return next;
+}
+
+// « Tout désépingler » : retire aussi les épingles de notes qui n'existent
+// plus (ou pas encore sur cet appareil).
+export function withoutPins(settings: GraphSettings): GraphSettings {
+  const next: GraphSettings = { ...settings };
+  delete next.pins;
+  return next;
+}
+
+// Applique les épingles à des nœuds de simulation (copies) : position fixée
+// et `pinned`, ou `pinned` retiré. Les épingles de notes absentes sont
+// ignorées (note pas encore synchronisée ici : l'épingle est conservée).
+export function applyPins(nodes: { id: string; x: number; y: number; vx: number; vy: number; pinned?: boolean }[], pins: Readonly<Record<string, GraphPin>> | undefined): number {
+  let applied = 0;
+  for (const n of nodes) {
+    const pin = pins?.[n.id];
+    if (pin) {
+      n.x = pin.x;
+      n.y = pin.y;
+      n.vx = 0;
+      n.vy = 0;
+      n.pinned = true;
+      applied += 1;
+    } else if (n.pinned) {
+      n.pinned = false;
+    }
+  }
+  return applied;
 }

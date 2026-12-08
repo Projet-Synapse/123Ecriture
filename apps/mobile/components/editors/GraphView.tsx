@@ -27,10 +27,19 @@ import {
   zoomAtPoint,
   type PinchStart,
   type Point,
+  screenToWorld,
   type Viewport,
 } from '../../lib/graph/graphViewport';
 import { clampMenuPosition, hitTestNodes } from '../../lib/graph/graphHit';
-import { normalizeGraphSettings, resolveNodeShape, withGlobalShape, withNoteShape } from '../../lib/graph/graphSettings';
+import {
+  applyPins,
+  normalizeGraphSettings,
+  resolveNodeShape,
+  withGlobalShape,
+  withNoteShape,
+  withPin,
+  withoutPins,
+} from '../../lib/graph/graphSettings';
 import { DEFAULT_NODE_SHAPE, shapeFromProperties, type NodeShape } from '../../lib/graph/graphShapes';
 import { parseFrontmatter } from '../../lib/properties/frontmatter';
 import { SliderField } from '../properties/SliderField';
@@ -88,6 +97,13 @@ import type { Theme } from '../../theme';
 //     forme globale > cercle. Le menu du nœud s'ouvre par clic droit (PC) ou
 //     appui long (mobile) : la visée se fait par proximité en coordonnées
 //     d'écran (lib/graph/graphHit.ts), identique sur web et sur natif.
+//   • ÉPINGLES : glisser un nœud l'épingle là où on le lâche ; double-clic ou
+//     menu du nœud pour (dés)épingler ; « Tout désépingler » dans le
+//     panneau. Un nœud épinglé reste fixe dans la simulation (il repousse et
+//     tire encore les autres). Positions dans preferences.graphSettings.pins
+//     (repère du graphe, indépendant de l'écran), écrites au DÉPÔT seulement.
+//     Pendant un glissement, le cadrage automatique est GELÉ (sinon la vue se
+//     recadre sous le doigt à mesure que le nœud s'éloigne).
 //   • La simulation est bornée (itérations, refroidissement, pas borné) et
 //     avance par tranches : jamais de boucle infinie ni de gel de l'écran.
 //
@@ -154,6 +170,10 @@ export function GraphView({ theme, onOpenNote }: Props) {
   // recalculent seulement quand le TEXTE d'une requête change.
   const { preferences, setGraphGroups, updateGraphSettings } = usePreferences();
   const graphSettings = useMemo(() => normalizeGraphSettings(preferences.graphSettings), [preferences.graphSettings]);
+  const pinsRef = useRef(graphSettings.pins);
+  useEffect(() => {
+    pinsRef.current = graphSettings.pins;
+  });
   const groups = useMemo(() => normalizeGraphGroups(preferences.graphGroups), [preferences.graphGroups]);
   const [showLegend, setShowLegend] = useState(true);
   const [groupSource, setGroupSource] = useState<{
@@ -251,9 +271,19 @@ export function GraphView({ theme, onOpenNote }: Props) {
     const model = modelRef.current;
     if (!model) return;
     simNodesRef.current = model.nodes.map((n) => ({ ...n }));
+    applyPins(simNodesRef.current, pinsRef.current);
     simRef.current = createForceSimulation(simNodesRef.current, () => model.edges, options);
     kick();
   };
+
+  // Épingles modifiées (ici ou par un autre appareil, via la synchro) : les
+  // nœuds de la simulation suivent et le reste se réorganise.
+  useEffect(() => {
+    if (simNodesRef.current.length === 0) return;
+    applyPins(simNodesRef.current, graphSettings.pins);
+    simRef.current?.reheat();
+    kick();
+  }, [graphSettings.pins]);
 
   useEffect(() => {
     const control = new AbortController();
@@ -405,12 +435,19 @@ export function GraphView({ theme, onOpenNote }: Props) {
   const boxSize = useRef({ w: 0, h: 0 });
   const boxOrigin = useRef<Point>({ x: 0, y: 0 });
   const gesture = useRef<{
-    mode: 'none' | 'pan' | 'pinch';
+    mode: 'none' | 'pan' | 'pinch' | 'node';
     last: Point;
     start: Point;
     moved: boolean;
     pinch: PinchStart | null;
-  }>({ mode: 'none', last: { x: 0, y: 0 }, start: { x: 0, y: 0 }, moved: false, pinch: null });
+    // Nœud saisi (glissement) : cherché UNE fois, au premier vrai mouvement.
+    dragChecked: boolean;
+    dragId: string | null;
+    dragWorld: Point | null;
+  }>({ mode: 'none', last: { x: 0, y: 0 }, start: { x: 0, y: 0 }, moved: false, pinch: null, dragChecked: false, dragId: null, dragWorld: null });
+  // Cadrage gelé pendant le glissement d'un nœud (voir l'en-tête du fichier).
+  const [frozen, setFrozen] = useState<{ minX: number; minY: number; fit: number } | null>(null);
+  const frozenRef = useRef<{ minX: number; minY: number; fit: number } | null>(null);
   // Un glisser qui finit sur un nom de nœud ne doit pas ouvrir la note.
   const lastDragEnd = useRef(0);
   // Nœuds en coordonnées d'écran (remplis après chaque rendu), pour viser un
@@ -422,6 +459,21 @@ export function GraphView({ theme, onOpenNote }: Props) {
     setNodeMenu({ id, ...clampMenuPosition(point, boxSize.current) });
     return true;
   }, []);
+  // (Dés)épingler : un nœud libre est épinglé à sa position ACTUELLE.
+  const setPinned = useCallback(
+    (id: string, pinned: boolean) => {
+      const sim = simNodesRef.current.find((n) => n.id === id);
+      void updateGraphSettings((cur) => withPin(cur, id, pinned && sim ? { x: sim.x, y: sim.y } : null));
+    },
+    [updateGraphSettings],
+  );
+  const togglePinAt = useCallback(
+    (point: Point) => {
+      const id = hitTestNodes(hitNodesRef.current, point, 4);
+      if (id) setPinned(id, !pinsRef.current?.[id]);
+    },
+    [setPinned],
+  );
   const zoomFromButton = (factor: number) =>
     setView((v) => zoomAtPoint(v, factor, { x: boxSize.current.w / 2, y: boxSize.current.h / 2 }));
 
@@ -443,13 +495,49 @@ export function GraphView({ theme, onOpenNote }: Props) {
       const rect = el.getBoundingClientRect();
       openNodeMenuAt({ x: e.clientX - rect.left, y: e.clientY - rect.top });
     };
+    // Double-clic sur un nœud : (dés)épingle à sa position actuelle.
+    const onDoubleClick = (e: MouseEvent) => {
+      const rect = el.getBoundingClientRect();
+      togglePinAt({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+    };
     el.addEventListener('wheel', onWheel, { passive: false });
     el.addEventListener('contextmenu', onContextMenu);
+    el.addEventListener('dblclick', onDoubleClick);
     return () => {
+      el.removeEventListener('dblclick', onDoubleClick);
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('contextmenu', onContextMenu);
     };
-  }, [boxNode, openNodeMenuAt]);
+  }, [boxNode, openNodeMenuAt, togglePinAt]);
+
+  // Appui long (mobile) : ouvre le menu si le doigt n'a pas bougé.
+  const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelLongPress = () => {
+    if (longPressTimer.current) clearTimeout(longPressTimer.current);
+    longPressTimer.current = null;
+  };
+  useEffect(() => cancelLongPress, []);
+
+  // Fin d'un geste : un nœud glissé est ÉPINGLÉ là où il a été lâché (une
+  // seule écriture des préférences, pas une par mouvement).
+  const endGesture = () => {
+    cancelLongPress();
+    const g = gesture.current;
+    if (g.moved) lastDragEnd.current = Date.now();
+    if (g.mode === 'node' && g.dragId && g.dragWorld) {
+      const id = g.dragId;
+      const world = g.dragWorld;
+      void updateGraphSettings((cur) => withPin(cur, id, { x: world.x, y: world.y }));
+    }
+    if (g.mode === 'node') {
+      frozenRef.current = null;
+      setFrozen(null);
+    }
+    g.mode = 'none';
+    g.pinch = null;
+    g.dragId = null;
+    g.dragWorld = null;
+  };
 
   // Doigts/souris du responder → points de page (la souris n'a pas toujours `touches`).
   const pointsOf = (e: { nativeEvent: { touches?: readonly { pageX: number; pageY: number }[]; pageX: number; pageY: number } }): Point[] => {
@@ -458,9 +546,11 @@ export function GraphView({ theme, onOpenNote }: Props) {
     return [{ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }];
   };
   const toBox = (p: Point): Point => ({ x: p.x - boxOrigin.current.x, y: p.y - boxOrigin.current.y });
-  const scale = fitScale * zoom;
-  const toScreenX = (x: number) => (x - bounds.minX) * scale + 30 + pan.x;
-  const toScreenY = (y: number) => (y - bounds.minY) * scale + 40 + pan.y;
+  const mapMinX = frozen?.minX ?? bounds.minX;
+  const mapMinY = frozen?.minY ?? bounds.minY;
+  const scale = (frozen?.fit ?? fitScale) * zoom;
+  const toScreenX = (x: number) => (x - mapMinX) * scale + 30 + pan.x;
+  const toScreenY = (y: number) => (y - mapMinY) * scale + 40 + pan.y;
   const radiusOf = (n: GraphNode) => (3 + Math.min(9, n.links * 0.9)) * (0.5 + nodeScale);
   const shapeOf = (id: string): NodeShape =>
     resolveNodeShape({
@@ -473,13 +563,6 @@ export function GraphView({ theme, onOpenNote }: Props) {
   useEffect(() => {
     hitNodesRef.current = visibles.map((n) => ({ id: n.id, x: toScreenX(n.x), y: toScreenY(n.y), r: radiusOf(n) }));
   });
-  // Appui long (mobile) : ouvre le menu si le doigt n'a pas bougé.
-  const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const cancelLongPress = () => {
-    if (longPressTimer.current) clearTimeout(longPressTimer.current);
-    longPressTimer.current = null;
-  };
-  useEffect(() => cancelLongPress, []);
 
   return (
     // onLayout : largeur RÉELLE du conteneur, dans le MÊME espace de
@@ -560,7 +643,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
             }}
             onResponderGrant={(e) => {
               const pts = pointsOf(e);
-              gesture.current = { mode: 'none', last: pts[0], start: pts[0], moved: false, pinch: null };
+              gesture.current = { mode: 'none', last: pts[0], start: pts[0], moved: false, pinch: null, dragChecked: false, dragId: null, dragWorld: null };
               // Origine du cadre dans l'espace des pageX (zoom autour des doigts).
               boxRef.current?.measure?.((_x, _y, _w, _h, pageX, pageY) => {
                 boxOrigin.current = { x: pageX, y: pageY };
@@ -599,6 +682,41 @@ export function GraphView({ theme, onOpenNote }: Props) {
                 g.last = pts[0];
                 return;
               }
+              // Premier vrai mouvement d'un doigt : un nœud sous le doigt
+              // est SAISI (glissé puis épinglé), sinon on déplace la vue.
+              if (g.mode === 'none' && !g.dragChecked) {
+                g.dragChecked = true;
+                const id = hitTestNodes(hitNodesRef.current, toBox(g.start), 6);
+                if (id) {
+                  g.mode = 'node';
+                  g.dragId = id;
+                  cancelLongPress();
+                  const f = { minX: mapMinX, minY: mapMinY, fit: frozen?.fit ?? fitScale };
+                  frozenRef.current = f;
+                  setFrozen(f);
+                  setNodeMenu(null);
+                }
+              }
+              if (g.mode === 'node' && g.dragId && frozenRef.current) {
+                g.moved = true;
+                g.last = pts[0];
+                const f = frozenRef.current;
+                const v = viewRef.current;
+                const world = screenToWorld(toBox(pts[0]), { minX: f.minX, minY: f.minY, scale: f.fit * v.zoom, pan: v.pan });
+                g.dragWorld = world;
+                const sim = simNodesRef.current.find((n) => n.id === g.dragId);
+                if (sim) {
+                  sim.x = world.x;
+                  sim.y = world.y;
+                  sim.vx = 0;
+                  sim.vy = 0;
+                  sim.pinned = true;
+                  setNodes(simNodesRef.current.map((n) => ({ ...n })));
+                  simRef.current?.reheat();
+                  kick();
+                }
+                return;
+              }
               g.mode = 'pan';
               const dx = pts[0].x - g.last.x;
               const dy = pts[0].y - g.last.y;
@@ -609,18 +727,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
               }
               setView((v) => panBy(v, dx, dy));
             }}
-            onResponderRelease={() => {
-              cancelLongPress();
-              if (gesture.current.moved) lastDragEnd.current = Date.now();
-              gesture.current.mode = 'none';
-              gesture.current.pinch = null;
-            }}
-            onResponderTerminate={() => {
-              cancelLongPress();
-              if (gesture.current.moved) lastDragEnd.current = Date.now();
-              gesture.current.mode = 'none';
-              gesture.current.pinch = null;
-            }}
+            onResponderRelease={() => endGesture()}
+            onResponderTerminate={() => endGesture()}
           >
             <Svg width="100%" height="100%">
               {edgesVisibles.map((e, i) => {
@@ -653,6 +761,11 @@ export function GraphView({ theme, onOpenNote }: Props) {
                       r={r}
                       fill={colorByPath.get(n.id) ?? folderColor(n.folder)}
                     />
+                    {graphSettings.pins?.[n.id] && (
+                      <SvgText x={toScreenX(n.x) + r * 0.5} y={toScreenY(n.y) - r * 0.5} fontSize={10}>
+                        📌
+                      </SvgText>
+                    )}
                     {showLabel && (
                       <SvgText
                         x={toScreenX(n.x) + r + 4}
@@ -687,6 +800,17 @@ export function GraphView({ theme, onOpenNote }: Props) {
                   accessibilityRole="button"
                 >
                   <Text style={{ color: theme.accent, fontSize: 13 }}>Ouvrir la note</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    setPinned(nodeMenu.id, !graphSettings.pins?.[nodeMenu.id]);
+                    setNodeMenu(null);
+                  }}
+                  accessibilityRole="button"
+                >
+                  <Text style={{ color: theme.accent, fontSize: 13 }}>
+                    {graphSettings.pins?.[nodeMenu.id] ? '📌 Désépingler ce nœud' : '📌 Épingler ce nœud ici'}
+                  </Text>
                 </Pressable>
                 <Text style={{ color: theme.textMuted, fontSize: 11 }}>Forme de ce nœud</Text>
                 <ShapePicker
@@ -804,6 +928,23 @@ export function GraphView({ theme, onOpenNote }: Props) {
           )}
 
           <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Réglages</Text>
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+              Nœuds épinglés : {Object.keys(graphSettings.pins ?? {}).length}
+            </Text>
+            <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+              Glisser un nœud l’épingle là où vous le lâchez ; double-clic ou menu du nœud pour épingler / désépingler.
+            </Text>
+            {Object.keys(graphSettings.pins ?? {}).length > 0 && (
+              <Pressable
+                onPress={() => void updateGraphSettings((cur) => withoutPins(cur))}
+                accessibilityRole="button"
+                style={{ alignSelf: 'flex-start', borderRadius: 8, borderWidth: 1, borderColor: theme.border, paddingVertical: 6, paddingHorizontal: 12 }}
+              >
+                <Text style={{ color: theme.text, fontSize: 13 }}>Tout désépingler</Text>
+              </Pressable>
+            )}
+          </View>
           <View style={{ gap: 6 }}>
             <Text style={{ color: theme.textMuted, fontSize: 12 }}>Forme des nœuds</Text>
             <ShapePicker
