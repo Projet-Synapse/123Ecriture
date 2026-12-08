@@ -37,12 +37,20 @@ import {
   resolveNodeShape,
   withGlobalShape,
   withNoteShape,
+  withFilter,
   withPin,
   withoutPins,
 } from '../../lib/graph/graphSettings';
 import { DEFAULT_NODE_SHAPE, shapeFromProperties, type NodeShape } from '../../lib/graph/graphShapes';
-import { parseFrontmatter } from '../../lib/properties/frontmatter';
+import {
+  collectFacetIndex,
+  extractNoteFacets,
+  isFilterActive,
+  noteMatchesFilter,
+  type NoteFacets,
+} from '../../lib/graph/graphFacets';
 import { SliderField } from '../properties/SliderField';
+import { GraphFilterEditor } from './graph/GraphFilterEditor';
 import { GraphNodeMenu } from './graph/GraphNodeMenu';
 import { GraphNodeShape } from './graph/GraphNodeShape';
 import { ShapePicker } from './graph/ShapePicker';
@@ -104,6 +112,11 @@ import type { Theme } from '../../theme';
 //     (repère du graphe, indépendant de l'écran), écrites au DÉPÔT seulement.
 //     Pendant un glissement, le cadrage automatique est GELÉ (sinon la vue se
 //     recadre sous le doigt à mesure que le nœud s'éloigne).
+//   • FILTRE « tags et propriétés » (lib/graph/graphFacets.ts) : les facettes
+//     de chaque note sont extraites UNE fois à sa lecture et publiées par lots
+//     avec les liens ; le filtre s'évalue en mémoire (pas de requête, pas de
+//     relecture) et se combine (ET) avec la recherche et les orphelins ; les
+//     groupes colorent ce qui reste. Persisté dans graphSettings.filter.
 //   • La simulation est bornée (itérations, refroidissement, pas borné) et
 //     avance par tranches : jamais de boucle infinie ni de gel de l'écran.
 //
@@ -230,7 +243,16 @@ export function GraphView({ theme, onOpenNote }: Props) {
 
   // Formes lues dans la propriété `forme`/`shape` du frontmatter : connues à
   // la fin de la lecture des notes. Menu d'un nœud : null = fermé.
-  const [propShapes, setPropShapes] = useState<ReadonlyMap<string, NodeShape>>(() => new Map());
+  const [facets, setFacets] = useState<ReadonlyMap<string, NoteFacets>>(() => new Map());
+  const propShapes = useMemo(() => {
+    const out = new Map<string, NodeShape>();
+    for (const [id, f] of facets) {
+      const shape = shapeFromProperties(f.data);
+      if (shape) out.set(id, shape);
+    }
+    return out;
+  }, [facets]);
+  const facetIndex = useMemo(() => collectFacetIndex(facets.values()), [facets]);
   const [nodeMenu, setNodeMenu] = useState<{ id: string; left: number; top: number } | null>(null);
 
   const recomputeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -292,7 +314,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
       setPhase('listing');
       setLoadError(null);
       setProgress(null);
-      setPropShapes(new Map());
+      setFacets(new Map());
       setNodeMenu(null);
       try {
         const vault = typeof window === 'undefined' ? undefined : window.vault;
@@ -322,19 +344,15 @@ export function GraphView({ theme, onOpenNote }: Props) {
 
         // 2. LES LIENS PAR LOTS, au fil des lectures.
         const contents: Record<string, string> = {};
-        const shapesFound = new Map<string, NodeShape>();
+        const facetsFound = new Map<string, NoteFacets>();
+        let facetsDirty = false;
         const final = await loadGraphLinks(model, plan, {
           readNote: (relPath) => vault.readNote(relPath),
           onContent: (relPath, content) => {
             contents[relPath] = content;
-            if (/\.(md|markdown)$/i.test(relPath) && /^---/.test(content)) {
-              try {
-                const shape = shapeFromProperties(parseFrontmatter(content).data);
-                if (shape) shapesFound.set(relPath, shape);
-              } catch {
-                // frontmatter illisible : pas de forme propre à la note
-              }
-            }
+            // Tags, propriétés (filtre) et propriété `forme` : une seule analyse.
+            facetsFound.set(relPath, extractNoteFacets(content, /\.(md|markdown)$/i.test(relPath)));
+            facetsDirty = true;
           },
           signal,
           onFlush: ({ edges: added, progress: p, final: isFinal }) => {
@@ -350,13 +368,17 @@ export function GraphView({ theme, onOpenNote }: Props) {
               simRef.current?.reheat();
               kick();
             }
+            if (facetsDirty) {
+              facetsDirty = false;
+              setFacets(new Map(facetsFound));
+            }
             setProgress({ ...p, truncated: plan.truncated, finished: isFinal });
           },
         });
         if (signal.aborted) return;
         // 3. Contenus complets : les groupes qui interrogent le texte se calculent.
         setGroupSource({ docOf: createGraphDocResolver(contents), entries: nodeEntries });
-        setPropShapes(shapesFound);
+        setFacets(new Map(facetsFound));
         setProgress({ ...final, truncated: plan.truncated, finished: true });
       } catch (error) {
         if (signal.aborted) return;
@@ -390,12 +412,15 @@ export function GraphView({ theme, onOpenNote }: Props) {
   // Dérivés mémoïsés : un nouveau rendu (changement de préférences à la
   // validation d'un groupe, zoom…) ne refiltre ni ne recalcule les bornes
   // des centaines de nœuds si rien de pertinent n'a bougé.
+  const graphFilter = graphSettings.filter;
+  const filterOn = isFilterActive(graphFilter);
   const { visibles, visibleById, edgesVisibles, bounds } = useMemo(() => {
     const orphelinIds = new Set(nodes.filter((n) => n.links === 0).map((n) => n.id));
     const shown = nodes.filter(
       (n) =>
         (showOrphans || !orphelinIds.has(n.id)) &&
-        (!q || n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q)),
+        (!q || n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q)) &&
+        (!filterOn || noteMatchesFilter(facets.get(n.id), graphFilter)),
     );
     const byId = new Map(shown.map((n) => [n.id, n]));
     const shownEdges = edges.filter((e) => byId.has(e.source) && byId.has(e.target));
@@ -411,7 +436,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
     }
     const box = shown.length === 0 ? { minX: -100, minY: -100, maxX: 100, maxY: 100 } : { minX, minY, maxX, maxY };
     return { visibles: shown, visibleById: byId, edgesVisibles: shownEdges, bounds: box };
-  }, [nodes, edges, showOrphans, q]);
+  }, [nodes, edges, showOrphans, q, filterOn, facets, graphFilter]);
   const spanX = Math.max(1, bounds.maxX - bounds.minX);
   const spanY = Math.max(1, bounds.maxY - bounds.minY);
   const fitScale = Math.min((width - (panneau ? panneauEffectif + 40 : 80)) / spanX, (height - 150) / spanY, 3);
@@ -839,7 +864,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
           </View>
         )}
         <Text style={{ color: theme.textMuted, fontSize: 11, paddingHorizontal: 14, paddingVertical: 6 }}>
-          {visibles.length} fichiers · {edgesVisibles.length} liens{q ? ` · filtré « ${recherche} »` : ''}
+          {visibles.length} fichiers · {edgesVisibles.length} liens{q ? ` · filtré « ${recherche} »` : ''}{filterOn ? ' · filtre tags/propriétés actif' : ''}
           {progress && !progress.finished ? ` · liens lus : ${progress.done}/${progress.total}…` : ''}
           {progress?.finished && progress.truncated ? ` · liens lus sur les ${progress.total} premières notes` : ''}
           {progress?.finished && progress.failed > 0
@@ -918,6 +943,13 @@ export function GraphView({ theme, onOpenNote }: Props) {
             <Text style={{ color: theme.text, fontSize: 13 }}>Orphelins (sans lien)</Text>
             <Switch value={showOrphans} onValueChange={setShowOrphans} trackColor={{ false: theme.border, true: theme.accent }} />
           </View>
+          <GraphFilterEditor
+            filter={graphFilter}
+            index={facetIndex}
+            matching={visibles.length}
+            onChange={(next) => void updateGraphSettings((cur) => withFilter(cur, next))}
+            theme={theme}
+          />
 
           <GraphGroupsEditor groups={groups} counts={groupCounts} onChange={(next) => void setGraphGroups(next)} theme={theme} />
           {groups.length > 0 && (
