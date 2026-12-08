@@ -3,6 +3,20 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWi
 import Svg, { Circle, Line, Text as SvgText } from 'react-native-svg';
 
 import { extractWikiLinks } from '../../lib/graph/linkIndex';
+import {
+  DEFAULT_FORCES,
+  buildGraph,
+  createForceSimulation,
+  createGraphModel,
+  folderColor,
+  runForceLayout,
+  type ForceOptions,
+  type ForceSimulation,
+  type GraphEdge,
+  type GraphModel,
+  type GraphNode,
+} from '../../lib/graph/graphModel';
+import { loadGraphLinks, planGraphReads, type GraphLoadProgress, type GraphReadPlan } from '../../lib/graph/graphLoader';
 import { SliderField } from '../properties/SliderField';
 import { GraphGroupsEditor } from './GraphGroupsEditor';
 import {
@@ -21,179 +35,50 @@ import type { Theme } from '../../theme';
 //
 // Graphe de liens façon Obsidian : nœuds = notes (couleur par dossier,
 // rayon selon le nombre de liens), arêtes = [[liens internes]], clic sur
-// un nom = ouvrir la note. La construction (buildGraph) et la simulation
-// de forces (runForceLayout) sont des fonctions pures exportées et
-// testées ; le composant charge le coffre (lectures en parallèle par
-// paquets), relance le layout quand les curseurs changent (débouncés) et
-// rend le tout en react-native-svg, avec zoom (molette/boutons), pan au
-// glisser et panneau de réglages redimensionnable (recherche, filtre
-// orphelins, groupes de couleurs, tailles, 4 forces).
+// un nom = ouvrir la note. Le modèle et la simulation de forces
+// (lib/graph/graphModel.ts) et la lecture des notes (lib/graph/graphLoader.ts)
+// sont des fonctions pures testées ; le composant les orchestre, relance le
+// layout quand les curseurs changent (débouncés) et rend le tout en
+// react-native-svg, avec zoom (molette/boutons), pan au glisser et panneau de
+// réglages redimensionnable (recherche, filtre orphelins, groupes de
+// couleurs, tailles, 4 forces).
 //
 // Invariants du fichier :
+//   • AUCUN écran de chargement bloquant : les nœuds apparaissent dès que
+//     l'arborescence est lue (sans ouvrir une seule note), les liens
+//     s'ajoutent par lots pendant que la simulation tourne (progression dans
+//     le pied de page), et un échec s'affiche avec « Réessayer ». Sur
+//     Android, lire 500 notes via SAF prend des minutes : l'ancien
+//     « tout lire puis tout afficher » restait sur « Construction du
+//     graphe… » sans fin visible.
 //   • L'index des liens est DOUBLE (nom avec et sans extension) : un lien
 //     `[[Note]]` et un lien `[[Note.md]]` retrouvent la même note.
-//   • Les lectures de contenu sont limitées à 500 notes et concurrentes à
-//     12 : sur le pont SAF Android, une lecture ≈ une ouverture de document.
+//   • Les lectures de contenu sont limitées à 500 notes (Markdown d'abord),
+//     concurrentes à 12, chacune bornée dans le temps.
 //   • Le layout repart TOUJOURS d'une copie fraîche des positions de base
-//     (baseNodesRef) — les curseurs relancent une simulation, ils ne
-//     l'ajustent pas à chaud.
+//     (modelRef.nodes, jamais déplacés) — les curseurs relancent une
+//     simulation, ils ne l'ajustent pas à chaud. Chaque lot de liens
+//     réchauffe la simulation en cours au lieu de la relancer.
 //   • Les GROUPES (couleur par requête, lib/graph/graphGroups.ts) se
 //     calculent à part de la simulation : ils ne dépendent que des fichiers
 //     chargés (`entries`) et des requêtes, jamais des positions — bouger un
 //     curseur de force ou changer la couleur d'un groupe ne ré-évalue rien.
-//   • Le layout est purement synchrone et borné (iterations, refroidissement,
-//     pas borné) : jamais de boucle infinie sur un graphe dégénéré.
+//   • La simulation est bornée (itérations, refroidissement, pas borné) et
+//     avance par tranches : jamais de boucle infinie ni de gel de l'écran.
 //
 // SOMMAIRE :
-//   1. Construction du graphe (liens, index, dédoublonnage)
-//   2. Simulation de forces et couleur des dossiers
-//   3. État du composant et chargement du coffre
-//   4. Dérivés, zoom/pan et rendu (svg, poignée, panneau)
+//   1. État du composant et chargement progressif du coffre
+//   2. Dérivés, zoom/pan et rendu (svg, poignée, panneau)
 //
 //////////////////////////////////////////////////////////////////////////////
 
-//////// 1. Construction du graphe (liens, index, dédoublonnage) ///////////
+// Modèle, simulation et couleur des dossiers : lib/graph/graphModel.ts (pur,
+// testé) ; lecture progressive des notes : lib/graph/graphLoader.ts. Noms
+// re-exportés ici pour les importeurs historiques.
+export { buildGraph, extractWikiLinks, folderColor, runForceLayout };
+export type { ForceOptions, GraphEdge, GraphNode };
 
-export type GraphNode = {
-  id: string;
-  name: string;
-  folder: string;
-  kind: VaultEntryKind;
-  links: number;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-};
-
-export type GraphEdge = { source: string; target: string };
-
-// Lecture des [[liens]] partagée avec les outils graphe d'Ellie (lib/graph/linkIndex.ts).
-export { extractWikiLinks };
-
-export function buildGraph(
-  tree: VaultTreeNode[],
-  contents: Record<string, string>,
-): { nodes: GraphNode[]; edges: GraphEdge[] } {
-  const nodes: GraphNode[] = [];
-  const byName = new Map<string, string>();
-
-  // Affichage et liens s'appuient sur le nom SANS extension (« Note » et
-  // non « Note.md ») — mais certains liens l'écrivent explicitement
-  // (« [[Note.md]] ») : les DEUX formes sont indexées pour que les
-  // `[[liens internes]]` soient retrouvés dans tous les cas.
-  const baseNameOf = (name: string): string => {
-    const dot = name.lastIndexOf('.');
-    return dot > 0 ? name.slice(0, dot) : name;
-  };
-
-  const walk = (items: VaultTreeNode[]) => {
-    for (const item of items) {
-      if (item.type === 'folder') {
-        walk(item.children ?? []);
-      } else {
-        const parentFolder = item.relPath.includes('/') ? item.relPath.slice(0, item.relPath.lastIndexOf('/')) : '';
-        const baseName = baseNameOf(item.name);
-        nodes.push({
-          id: item.relPath,
-          name: baseName,
-          folder: parentFolder,
-          kind: item.kind,
-          links: 0,
-          x: Math.random() * 600 - 300,
-          y: Math.random() * 400 - 200,
-          vx: 0,
-          vy: 0,
-        });
-        byName.set(baseName.toLowerCase(), item.relPath);
-        byName.set(item.name.toLowerCase(), item.relPath);
-      }
-    }
-  };
-  walk(tree);
-
-  const edges: GraphEdge[] = [];
-  const seen = new Set<string>();
-  for (const node of nodes) {
-    const content = contents[node.id];
-    if (!content) continue;
-    for (const link of extractWikiLinks(content)) {
-      const target = byName.get(link.toLowerCase());
-      if (!target || target === node.id) continue;
-      const key = [node.id, target].sort().join('→');
-      if (seen.has(key)) continue;
-      seen.add(key);
-      edges.push({ source: node.id, target });
-    }
-  }
-  for (const e of edges) {
-    const s = nodes.find((n) => n.id === e.source);
-    const t = nodes.find((n) => n.id === e.target);
-    if (s) s.links++;
-    if (t) t.links++;
-  }
-  return { nodes, edges };
-}
-
-//////// 2. Simulation de forces et couleur des dossiers ///////////////////
-
-export type ForceOptions = { centrale: number; repulsion: number; liaison: number; distance: number };
-
-export function runForceLayout(
-  nodes: GraphNode[],
-  edges: GraphEdge[],
-  options: ForceOptions,
-  iterations = 250,
-): void {
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  for (let iter = 0; iter < iterations; iter++) {
-    const cooling = 1 - iter / iterations;
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        const a = nodes[i];
-        const b = nodes[j];
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = Math.max(1, Math.hypot(dx, dy));
-        const force = (options.repulsion * 60 * cooling) / (dist * dist);
-        a.vx -= (dx / dist) * force;
-        a.vy -= (dy / dist) * force;
-        b.vx += (dx / dist) * force;
-        b.vy += (dy / dist) * force;
-      }
-    }
-    for (const e of edges) {
-      const a = byId.get(e.source);
-      const b = byId.get(e.target);
-      if (!a || !b) continue;
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const dist = Math.max(1, Math.hypot(dx, dy));
-      const force = (dist - options.distance) * options.liaison * 0.1 * cooling;
-      a.vx += (dx / dist) * force;
-      a.vy += (dy / dist) * force;
-      b.vx -= (dx / dist) * force;
-      b.vy -= (dy / dist) * force;
-    }
-    for (const n of nodes) {
-      n.vx += -n.x * 0.003 * options.centrale;
-      n.vy += -n.y * 0.003 * options.centrale;
-      n.x += Math.max(-10, Math.min(10, n.vx * 0.6));
-      n.y += Math.max(-10, Math.min(10, n.vy * 0.6));
-      n.vx *= 0.85;
-      n.vy *= 0.85;
-    }
-  }
-}
-
-const FOLDER_PALETTE = ['#b3306d', '#c9437f', '#d95f8c', '#a52a5f', '#8f2350', '#e0709b'];
-export function folderColor(folder: string): string {
-  let hash = 0;
-  for (let i = 0; i < folder.length; i++) hash = ((hash << 5) - hash + folder.charCodeAt(i)) | 0;
-  return FOLDER_PALETTE[Math.abs(hash) % FOLDER_PALETTE.length];
-}
-
-//////// 3. État du composant et chargement du coffre //////////////////////
+//////// 1. État du composant et chargement progressif du coffre //////////////////////
 
 type Props = {
   theme: Theme;
@@ -203,7 +88,14 @@ type Props = {
 export function GraphView({ theme, onOpenNote }: Props) {
   const [nodes, setNodes] = useState<GraphNode[]>([]);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Phase de chargement : `listing` = lecture de l'ARBORESCENCE seulement
+  // (les nœuds apparaissent dès qu'elle revient) ; les liens arrivent ensuite
+  // par lots, sans écran bloquant (`progress`). `error` = échec VISIBLE,
+  // avec « Réessayer ».
+  const [phase, setPhase] = useState<'listing' | 'ready' | 'error'>('listing');
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [progress, setProgress] = useState<(GraphLoadProgress & { truncated: boolean; total: number; finished: boolean }) | null>(null);
   const [recherche, setRecherche] = useState('');
   const { width, height } = useWindowDimensions();
   // Sur téléphone, le panneau de réglages démarre REPLIÉ (à 300 px il
@@ -222,17 +114,14 @@ export function GraphView({ theme, onOpenNote }: Props) {
   const panneauCap = rowWidth > 0 ? Math.round(rowWidth * 0.5) : Math.round(width * 0.5);
   const [panneauWidth, setPanneauWidth] = useState<number | null>(null);
   const panneauEffectif = Math.min(panneauWidth ?? Math.min(300, panneauCap), panneauCap);
-  // [diag-poignee-graphe] TEMPORAIRE
-  useEffect(() => {
-    console.error('[diag-graphe] état', JSON.stringify({ panneauWidth, panneauEffectif, panneauCap, rowWidth, windowWidth: width }));
-  }, [panneauWidth, panneauEffectif, panneauCap, rowWidth, width]);
 
   const [nodeScale, setNodeScale] = useState(0.63);
   const [linkWidth, setLinkWidth] = useState(2.5);
   const [textThreshold, setTextThreshold] = useState(0.2);
   const [showOrphans, setShowOrphans] = useState(true);
   const [forcesOpen, setForcesOpen] = useState(true);
-  const [forces, setForces] = useState<ForceOptions>({ centrale: 1, repulsion: 16, liaison: 0.43, distance: 80 });
+  const [forces, setForces] = useState<ForceOptions>(DEFAULT_FORCES);
+  const forcesRef = useRef<ForceOptions>(DEFAULT_FORCES);
 
   // Groupes de couleurs : persistés dans les préférences (donc répliqués
   // dans le coffre et synchronisés). `groupSource` (fichiers + lecteur de contenu) est figé
@@ -260,25 +149,34 @@ export function GraphView({ theme, onOpenNote }: Props) {
     if (matchCacheRef.current?.source !== groupSource) matchCacheRef.current = { source: groupSource, cache: new Map() };
     const cache = matchCacheRef.current.cache;
     const control = new AbortController();
-    const publish = () => setMatchState({ source: groupSource, byQuery: new Map(cache) });
+    // Pendant le calcul, on garde les résultats DÉJÀ connus (pas de
+    // clignotement des couleurs quand le jeu de contenus change à la fin de
+    // la lecture) ; à la fin, seules les requêtes encore utilisées restent.
+    const publish = (complete: boolean) =>
+      setMatchState((prev) => ({
+        source: groupSource,
+        byQuery: complete ? new Map(cache) : new Map([...(prev?.byQuery ?? []), ...cache]),
+      }));
     fillGroupMatchCache(
       groupSource.entries,
       JSON.parse(queriesKey) as string[],
       groupSource.docOf,
       cache,
       { signal: control.signal },
-      publish,
-    ).then(publish, (error: unknown) => {
-      if (error instanceof Error && error.name === 'AbortError') return;
-      console.error('[graphe] calcul des groupes impossible :', error);
-    });
+      () => publish(false),
+    ).then(
+      () => publish(true),
+      (error: unknown) => {
+        if (error instanceof Error && error.name === 'AbortError') return;
+        console.error('[graphe] calcul des groupes impossible :', error);
+      },
+    );
     return () => control.abort();
   }, [groupSource, queriesKey]);
   const groupMatches = useMemo(() => {
-    // Résultats d'un AUTRE jeu de fichiers (coffre rechargé) : ignorés.
-    const byQuery = matchState && matchState.source === groupSource ? matchState.byQuery : null;
+    const byQuery = matchState?.byQuery ?? null;
     return groups.map((g) => byQuery?.get(g.query) ?? null);
-  }, [groups, matchState, groupSource]);
+  }, [groups, matchState]);
   const { colorByPath, counts: groupCounts } = useMemo(
     () => resolveGroupColors(entries.map((e) => e.relPath), groups, groupMatches),
     [entries, groups, groupMatches],
@@ -289,77 +187,134 @@ export function GraphView({ theme, onOpenNote }: Props) {
   // simplifié : le glisser direct déplace toujours (le clic sur un NOM
   // de nœud reste prioritaire car porté par le SvgText, pas par la boîte).
   const panDragRef = useRef({ active: false, lastX: 0, lastY: 0 });
-  const baseNodesRef = useRef<GraphNode[] | null>(null);
+  // Modèle courant (nœuds de base jamais déplacés + arêtes qui s'ajoutent),
+  // simulation par tranches et ses nœuds (copies que la simulation déplace).
+  const modelRef = useRef<GraphModel | null>(null);
+  const simRef = useRef<ForceSimulation | null>(null);
+  const simNodesRef = useRef<GraphNode[]>([]);
+  const pumpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastPublish = useRef(0);
   // Glisser de la poignée du panneau de réglages — x de prise + largeur de
   // départ (voir onResponderGrant plus bas).
   const resizeDrag = useRef<{ startX: number; startWidth: number } | null>(null);
 
+  // Simulation : avance par tranches de ~10 ms toutes les ~30 ms (la saisie
+  // et le dessin passent entre deux), publie les positions au plus toutes
+  // les 100 ms, s'arrête une fois refroidie.
+  const pump = useRef<() => void>(() => undefined);
   useEffect(() => {
+    pump.current = () => {
+      pumpTimer.current = null;
+      const sim = simRef.current;
+      if (!sim) return;
+      const done = sim.step(10);
+      const nowMs = Date.now();
+      if (done || nowMs - lastPublish.current >= 100) {
+        lastPublish.current = nowMs;
+        setNodes(simNodesRef.current.map((n) => ({ ...n })));
+      }
+      if (!done) pumpTimer.current = setTimeout(() => pump.current(), 30);
+    };
+  }, []);
+  const kick = () => {
+    if (!pumpTimer.current) pumpTimer.current = setTimeout(() => pump.current(), 0);
+  };
+  // Repart d'une copie FRAÎCHE des positions de base (liens à jour).
+  const restartSimulation = (options: ForceOptions) => {
+    const model = modelRef.current;
+    if (!model) return;
+    simNodesRef.current = model.nodes.map((n) => ({ ...n }));
+    simRef.current = createForceSimulation(simNodesRef.current, () => model.edges, options);
+    kick();
+  };
+
+  useEffect(() => {
+    const control = new AbortController();
+    const { signal } = control;
     const load = async () => {
-      // Le garde est DANS le try : un retour anticipé (pas de pont vault
-      // au montage) ne doit pas court-circuiter le finally, sinon
-      // « Construction du graphe… » reste à l'écran pour toujours.
+      setPhase('listing');
+      setLoadError(null);
+      setProgress(null);
       try {
         const vault = typeof window === 'undefined' ? undefined : window.vault;
-        if (!vault) return;
+        if (!vault) throw new Error('Le coffre n’est pas disponible sur cet appareil.');
         const tree = await vault.listTree();
-        const notes: { relPath: string }[] = [];
-        const walk = (items: VaultTreeNode[]) => {
-          for (const n of items) {
-            if (n.type === 'note') notes.push({ relPath: n.relPath });
-            if (n.type === 'folder' && n.children) walk(n.children);
-          }
-        };
-        walk(tree);
+        if (signal.aborted) return;
+
+        // 1. LES NŒUDS TOUT DE SUITE : une note = un nœud, sans lire un seul
+        //    fichier. La simulation démarre aussitôt.
+        const model = createGraphModel(tree);
+        modelRef.current = model;
+        const plan: GraphReadPlan = planGraphReads(tree);
+        const nodeEntries = model.nodes.map((n) => ({
+          relPath: n.id,
+          name: n.name,
+          fileName: n.id.slice(n.id.lastIndexOf('/') + 1),
+          kind: n.kind,
+        }));
+        // Groupes : requêtes sur le chemin/nom utilisables dès maintenant ;
+        // celles qui lisent le contenu sont recalculées à la fin de la lecture.
+        setGroupSource({ docOf: createGraphDocResolver({}), entries: nodeEntries });
+        setNodes(model.nodes.map((n) => ({ ...n })));
+        setEdges([]);
+        setPhase('ready');
+        setProgress({ done: 0, total: plan.notes.length, failed: 0, truncated: plan.truncated, finished: plan.notes.length === 0 });
+        restartSimulation(forcesRef.current);
+
+        // 2. LES LIENS PAR LOTS, au fil des lectures.
         const contents: Record<string, string> = {};
-        // Lectures en parallèle à concurrence fixe : sur le coffre natif
-        // Android (SAF), une lecture = une ouverture de document (~0,4 s) —
-        // en séquentiel, 200+ notes figeaient l'écran 1 à 2 minutes. Un
-        // pool de 12 divise le temps par ~10 sans saturer le pont SAF.
-        const queue = notes.slice(0, 500);
-        await Promise.all(
-          Array.from({ length: Math.min(12, queue.length) }, async () => {
-            for (let next = queue.shift(); next; next = queue.shift()) {
-              try {
-                contents[next.relPath] = await vault.readNote(next.relPath);
-              } catch {
-                contents[next.relPath] = '';
-              }
+        const final = await loadGraphLinks(model, plan, {
+          readNote: (relPath) => vault.readNote(relPath),
+          onContent: (relPath, content) => {
+            contents[relPath] = content;
+          },
+          signal,
+          onFlush: ({ edges: added, progress: p, final: isFinal }) => {
+            if (signal.aborted) return;
+            if (added.length > 0) {
+              // Degrés à jour (taille des nœuds, orphelins), nouvelles arêtes,
+              // et la simulation se réchauffe : les notes liées se rapprochent.
+              model.nodes.forEach((n, i) => {
+                const sim = simNodesRef.current[i];
+                if (sim) sim.links = n.links;
+              });
+              setEdges([...model.edges]);
+              simRef.current?.reheat();
+              kick();
             }
-          }),
-        );
-        const graph = buildGraph(tree, contents);
-        setGroupSource({
-          docOf: createGraphDocResolver(contents),
-          entries: graph.nodes.map((n) => ({
-            relPath: n.id,
-            name: n.name,
-            fileName: n.id.slice(n.id.lastIndexOf('/') + 1),
-            kind: n.kind,
-          })),
+            setProgress({ ...p, truncated: plan.truncated, finished: isFinal });
+          },
         });
-        baseNodesRef.current = graph.nodes;
-        runForceLayout(graph.nodes, graph.edges, { centrale: 1, repulsion: 16, liaison: 0.43, distance: 80 });
-        setNodes(graph.nodes);
-        setEdges(graph.edges);
-      } finally {
-        setLoading(false);
+        if (signal.aborted) return;
+        // 3. Contenus complets : les groupes qui interrogent le texte se calculent.
+        setGroupSource({ docOf: createGraphDocResolver(contents), entries: nodeEntries });
+        setProgress({ ...final, truncated: plan.truncated, finished: true });
+      } catch (error) {
+        if (signal.aborted) return;
+        console.error('[graphe] chargement impossible :', error);
+        setLoadError(error instanceof Error ? error.message : String(error));
+        setPhase('error');
       }
     };
     void load();
-  }, []);
+    return () => {
+      control.abort();
+      if (recomputeTimer.current) clearTimeout(recomputeTimer.current);
+      if (pumpTimer.current) clearTimeout(pumpTimer.current);
+      pumpTimer.current = null;
+      simRef.current = null;
+    };
+    // restartSimulation/kick ne lisent que des refs et des setters stables.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reloadKey]);
 
-//////// 4. Dérivés, zoom/pan et rendu (svg, poignée, panneau) /////////////
+//////// 2. Dérivés, zoom/pan et rendu (svg, poignée, panneau) /////////////
 
   const recompute = (next: ForceOptions) => {
+    forcesRef.current = next;
     setForces(next);
     if (recomputeTimer.current) clearTimeout(recomputeTimer.current);
-    recomputeTimer.current = setTimeout(() => {
-      if (!baseNodesRef.current) return;
-      const fresh = baseNodesRef.current.map((n) => ({ ...n }));
-      runForceLayout(fresh, edges, next);
-      setNodes(fresh);
-    }, 300);
+    recomputeTimer.current = setTimeout(() => restartSimulation(next), 300);
   };
 
   const q = recherche.trim().toLowerCase();
@@ -421,9 +376,25 @@ export function GraphView({ theme, onOpenNote }: Props) {
           </Pressable>
         </View>
 
-        {loading ? (
+        {phase === 'listing' ? (
           <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-            <Text style={{ color: theme.textMuted }}>Construction du graphe…</Text>
+            <Text style={{ color: theme.textMuted }}>Lecture du coffre…</Text>
+          </View>
+        ) : phase === 'error' ? (
+          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 }}>
+            <Text style={{ color: theme.text, textAlign: 'center' }}>Impossible de construire le graphe.</Text>
+            <Text style={{ color: theme.textMuted, fontSize: 12, textAlign: 'center' }}>{loadError}</Text>
+            <Pressable
+              onPress={() => setReloadKey((k) => k + 1)}
+              accessibilityRole="button"
+              style={{ backgroundColor: theme.accent, borderRadius: 8, paddingVertical: 8, paddingHorizontal: 16 }}
+            >
+              <Text style={{ color: '#ffffff', fontWeight: '600' }}>Réessayer</Text>
+            </Pressable>
+          </View>
+        ) : nodes.length === 0 ? (
+          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={{ color: theme.textMuted }}>Aucune note dans ce coffre.</Text>
           </View>
         ) : (
           <View
@@ -516,6 +487,11 @@ export function GraphView({ theme, onOpenNote }: Props) {
         )}
         <Text style={{ color: theme.textMuted, fontSize: 11, paddingHorizontal: 14, paddingVertical: 6 }}>
           {visibles.length} fichiers · {edgesVisibles.length} liens{q ? ` · filtré « ${recherche} »` : ''}
+          {progress && !progress.finished ? ` · liens lus : ${progress.done}/${progress.total}…` : ''}
+          {progress?.finished && progress.truncated ? ` · liens lus sur les ${progress.total} premières notes` : ''}
+          {progress?.finished && progress.failed > 0
+            ? ` · ${progress.failed} note${progress.failed > 1 ? 's' : ''} illisible${progress.failed > 1 ? 's' : ''}`
+            : ''}
         </Text>
       </View>
 
@@ -536,8 +512,6 @@ export function GraphView({ theme, onOpenNote }: Props) {
           onStartShouldSetResponder={() => true}
           onMoveShouldSetResponder={() => true}
           onResponderGrant={(e) => {
-            // [diag-poignee-graphe] TEMPORAIRE
-            console.error('[diag-graphe] grant', JSON.stringify({ pageX: e.nativeEvent.pageX, startWidth: panneauEffectif, cap: panneauCap, rowWidth }));
             resizeDrag.current = { startX: e.nativeEvent.pageX, startWidth: panneauEffectif };
           }}
           onResponderMove={(e) => {
@@ -548,7 +522,6 @@ export function GraphView({ theme, onOpenNote }: Props) {
             // Bornes : [min(200, cap), cap] — la borne haute est le plafond
             // d'écran, la basse ne doit JAMAIS dépasser la haute.
             const next = drag.startWidth + (drag.startX - e.nativeEvent.pageX);
-            console.error('[diag-graphe] move', JSON.stringify({ pageX: e.nativeEvent.pageX, next }));
             setPanneauWidth(Math.max(Math.min(200, panneauCap), Math.min(next, panneauCap)));
           }}
           onResponderRelease={() => {
