@@ -39,6 +39,7 @@ import {
   withNoteShape,
   withFilter,
   withFocus,
+  withLinkTypeHidden,
   withPin,
   withoutPins,
 } from '../../lib/graph/graphSettings';
@@ -64,6 +65,7 @@ import {
 } from '../../lib/graph/graphStats';
 import { focusNeighborhood, toggleFocusNote, type GraphFocus } from '../../lib/graph/graphFocus';
 import { createImageCache, noteImageRef, type NoteImageRef } from '../../lib/graph/graphImages';
+import { addTypedLinks, isEdgeVisible, pairKey, TEXT_LINK_TYPE, typedLinks } from '../../lib/graph/graphLinkTypes';
 import { SliderField } from '../properties/SliderField';
 import { ChoiceChips } from './graph/ChoiceChips';
 import { GraphFilterEditor } from './graph/GraphFilterEditor';
@@ -149,6 +151,11 @@ import type { Theme } from '../../theme';
 //     MAX_NODE_IMAGES images, lues 3 par 3 APRÈS les liens, cache borné
 //     partagé entre ouvertures du graphe (par coffre), images trop lourdes
 //     ignorées.
+//   • TYPES DE LIENS (lib/graph/graphLinkTypes.ts) : un lien porté par une
+//     propriété (`parent: [[X]]`) a pour type le nom de la propriété, un
+//     lien du texte le type « texte ». Cases à cocher pour masquer des
+//     types ; un lien n'est caché que si tous ses types le sont. Affichage
+//     seulement (la simulation garde tous les liens).
 //   • La simulation est bornée (itérations, refroidissement, pas borné) et
 //     avance par tranches : jamais de boucle infinie ni de gel de l'écran.
 //
@@ -297,6 +304,11 @@ export function GraphView({ theme, onOpenNote }: Props) {
   const [imageRefs, setImageRefs] = useState<ReadonlyMap<string, NoteImageRef>>(() => new Map());
   const [imageUrls, setImageUrls] = useState<ReadonlyMap<string, string>>(() => new Map());
   const vaultKeyRef = useRef('');
+  // Types des liens : arête → types, et nombre de liens par type.
+  const [linkTypes, setLinkTypes] = useState<{ table: ReadonlyMap<string, ReadonlySet<string>>; counts: ReadonlyMap<string, number> }>(() => ({
+    table: new Map(),
+    counts: new Map(),
+  }));
   const propShapes = useMemo(() => {
     const out = new Map<string, NodeShape>();
     for (const [id, f] of facets) {
@@ -404,6 +416,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
       setProgress(null);
       setFacets(new Map());
       setImageRefs(new Map());
+      setLinkTypes({ table: new Map(), counts: new Map() });
       fileSizesRef.current = new Map();
       setNodeMenu(null);
       try {
@@ -437,6 +450,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
         const contents: Record<string, string> = {};
         const facetsFound = new Map<string, NoteFacets>();
         const imageRefsFound = new Map<string, NoteImageRef>();
+        const typeTable = new Map<string, Set<string>>();
+        const typeCounts = new Map<string, number>();
         let facetsDirty = false;
         const final = await loadGraphLinks(model, plan, {
           readNote: (relPath) => vault.readNote(relPath),
@@ -446,6 +461,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
             const noteFacets = extractNoteFacets(content, /\.(md|markdown)$/i.test(relPath));
             facetsFound.set(relPath, noteFacets);
             if (/\.(md|markdown)$/i.test(relPath)) {
+              addTypedLinks(typeTable, typeCounts, relPath, typedLinks(content), model.resolve);
               const ref = noteImageRef(noteFacets.data, content);
               if (ref) imageRefsFound.set(relPath, ref);
             }
@@ -469,6 +485,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
             if (facetsDirty) {
               facetsDirty = false;
               setFacets(new Map(facetsFound));
+              setLinkTypes({ table: new Map(typeTable), counts: new Map(typeCounts) });
               setLinkStats((prev) => ({ directed: model.directed, version: prev.version + 1 }));
             }
             setProgress({ ...p, truncated: plan.truncated, finished: isFinal });
@@ -538,6 +555,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
     };
   }, [imagesOn, imageRefs]);
 
+  const hiddenTypes = useMemo(() => new Set(graphSettings.hiddenLinkTypes ?? []), [graphSettings.hiddenLinkTypes]);
   const graphFilter = graphSettings.filter;
   const focus = graphSettings.focus;
   const focusDist = useMemo(() => (focus ? focusNeighborhood(focus.ids, edges, focus.depth) : null), [focus, edges]);
@@ -554,7 +572,9 @@ export function GraphView({ theme, onOpenNote }: Props) {
         (!hideOutOfFocus || Boolean(focusDist?.has(n.id))),
     );
     const byId = new Map(shown.map((n) => [n.id, n]));
-    const shownEdges = edges.filter((e) => byId.has(e.source) && byId.has(e.target));
+    const shownEdges = edges.filter(
+      (e) => byId.has(e.source) && byId.has(e.target) && isEdgeVisible(linkTypes.table.get(pairKey(e.source, e.target)), hiddenTypes),
+    );
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -567,7 +587,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
     }
     const box = shown.length === 0 ? { minX: -100, minY: -100, maxX: 100, maxY: 100 } : { minX, minY, maxX, maxY };
     return { visibles: shown, visibleById: byId, edgesVisibles: shownEdges, bounds: box };
-  }, [nodes, edges, showOrphans, q, filterOn, facets, graphFilter, hideOutOfFocus, focusDist]);
+  }, [nodes, edges, showOrphans, q, filterOn, facets, graphFilter, hideOutOfFocus, focusDist, linkTypes, hiddenTypes]);
   const spanX = Math.max(1, bounds.maxX - bounds.minX);
   const spanY = Math.max(1, bounds.maxY - bounds.minY);
   const fitScale = Math.min((width - (panneau ? panneauEffectif + 40 : 80)) / spanX, (height - 150) / spanY, 3);
@@ -1179,6 +1199,26 @@ export function GraphView({ theme, onOpenNote }: Props) {
             <Text style={{ color: theme.text, fontSize: 13 }}>Orphelins (sans lien)</Text>
             <Switch value={showOrphans} onValueChange={setShowOrphans} trackColor={{ false: theme.border, true: theme.accent }} />
           </View>
+          {linkTypes.counts.size > 0 && (
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Types de liens</Text>
+              {[...linkTypes.counts]
+                .sort((a, b) => (a[0] === TEXT_LINK_TYPE ? -1 : b[0] === TEXT_LINK_TYPE ? 1 : b[1] - a[1] || a[0].localeCompare(b[0])))
+                .map(([type, count]) => (
+                  <View key={type} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Text style={{ color: theme.text, fontSize: 13, flex: 1 }} numberOfLines={1}>
+                      {type === TEXT_LINK_TYPE ? 'Liens du texte' : `Propriété « ${type} »`} · {count}
+                    </Text>
+                    <Switch
+                      value={!hiddenTypes.has(type)}
+                      onValueChange={(on) => void updateGraphSettings((cur) => withLinkTypeHidden(cur, type, !on))}
+                      trackColor={{ false: theme.border, true: theme.accent }}
+                      accessibilityLabel={`Afficher les liens de type ${type}`}
+                    />
+                  </View>
+                ))}
+            </View>
+          )}
           <GraphFilterEditor
             filter={graphFilter}
             index={facetIndex}

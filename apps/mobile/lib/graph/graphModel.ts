@@ -75,6 +75,8 @@ export type GraphModel = {
   // Sert aux tailles statistiques (liens entrants/sortants, PageRank,
   // épaisseur selon le nombre de liens entre deux notes).
   directed: Map<string, Map<string, number>>;
+  // Note visée par une cible `[[...]]` (nom avec ou sans extension), ou null.
+  resolve: (rawTarget: string) => string | null;
 };
 
 export function createGraphModel(tree: VaultTreeNode[], random: () => number = Math.random): GraphModel {
@@ -137,7 +139,8 @@ export function createGraphModel(tree: VaultTreeNode[], random: () => number = M
     return added;
   };
 
-  return { nodes, edges, addLinks, directed };
+  const resolve = (rawTarget: string) => byName.get(rawTarget.trim().toLowerCase()) ?? null;
+  return { nodes, edges, addLinks, directed, resolve };
 }
 
 // Construction d'un coup (tous les contenus déjà lus) — même résultat que
