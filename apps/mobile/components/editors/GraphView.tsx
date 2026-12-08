@@ -72,7 +72,7 @@ import { GraphFilterEditor } from './graph/GraphFilterEditor';
 import { GraphNodeMenu } from './graph/GraphNodeMenu';
 import { GraphNodeShape } from './graph/GraphNodeShape';
 import { buildGraphSvg, exportFileName } from '../../lib/graph/graphExport';
-import { baseLook, nodeLook, type NodeLook } from '../../lib/graph/graphHighlight';
+import { baseLook, nodeLook, nodeOpacity, type NodeLook } from '../../lib/graph/graphHighlight';
 import { GraphViewsEditor } from './graph/GraphViewsEditor';
 import { ShapePicker } from './graph/ShapePicker';
 import { GraphGroupsEditor } from './GraphGroupsEditor';
@@ -166,6 +166,10 @@ import type { Theme } from '../../theme';
 //     (vault.getLastOpened) est agrandie, couleur d'accent, cerclée, nom
 //     toujours affiché en gras ; désactivable (« Mettre en évidence la note
 //     active »). Même apparence à l'export et pour le clic (rayon).
+//   • RECHERCHE ET NOTES OUVERTES reflétées (même module) : recherche en
+//     mode « Surligner » (résultats cerclés d'ambre, le reste estompé, rien
+//     n'est masqué) ou « Filtrer » (comme avant) ; notes ouvertes en onglet
+//     (vault.getOpenTabs) cerclées de la couleur d'accent, désactivable.
 //   • VUES nommées (lib/graph/graphSettings.ts §7, GraphViewsEditor) :
 //     chaque vue garde une copie des réglages ci-dessus et des groupes ;
 //     la choisir remplace les réglages courants (les épingles et le focus
@@ -215,6 +219,9 @@ function imageCacheFor(vaultKey: string) {
 const PNG_EXPORT = Platform.OS === 'web' && typeof document !== 'undefined';
 const PNG_SCALE = 2;
 
+const SEARCH_MODES = ['filter', 'highlight'] as const;
+const SEARCH_MODE_LABELS: Record<(typeof SEARCH_MODES)[number], string> = { filter: 'Filtrer', highlight: 'Surligner' };
+
 function svgToPngBase64(svg: string, width: number, height: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const img = new window.Image();
@@ -253,13 +260,21 @@ export function GraphView({ theme, onOpenNote }: Props) {
   // relue à chaque ouverture du graphe — l'écran des notes et le graphe ne
   // sont jamais montés ensemble.
   const [activePath, setActivePath] = useState<string | null>(null);
+  // Notes OUVERTES (onglets de l'éditeur, persistés par coffre) — idem.
+  const [openPaths, setOpenPaths] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     const vault = typeof window === 'undefined' ? undefined : window.vault;
-    if (!vault?.getLastOpened) return;
+    if (!vault) return;
     let cancelled = false;
-    vault.getLastOpened().then(
+    vault.getLastOpened?.().then(
       (relPath) => {
         if (!cancelled) setActivePath(relPath);
+      },
+      () => undefined,
+    );
+    vault.getOpenTabs?.().then(
+      (relPaths) => {
+        if (!cancelled) setOpenPaths(new Set(relPaths));
       },
       () => undefined,
     );
@@ -585,6 +600,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
   };
 
   const q = recherche.trim().toLowerCase();
+  // Recherche « surligner » (lib/graph/graphHighlight.ts) : ne masque rien.
+  const searchHighlight = graphSettings.searchMode === 'highlight';
   // Dérivés mémoïsés : un nouveau rendu (changement de préférences à la
   // validation d'un groupe, zoom…) ne refiltre ni ne recalcule les bornes
   // des centaines de nœuds si rien de pertinent n'a bougé.
@@ -626,7 +643,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
     const shown = nodes.filter(
       (n) =>
         (showOrphans || !orphelinIds.has(n.id)) &&
-        (!q || n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q)) &&
+        (!q || searchHighlight || n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q)) &&
         (!filterOn || noteMatchesFilter(facets.get(n.id), graphFilter)) &&
         (!hideOutOfFocus || Boolean(focusDist?.has(n.id))),
     );
@@ -646,7 +663,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
     }
     const box = shown.length === 0 ? { minX: -100, minY: -100, maxX: 100, maxY: 100 } : { minX, minY, maxX, maxY };
     return { visibles: shown, visibleById: byId, edgesVisibles: shownEdges, bounds: box };
-  }, [nodes, edges, showOrphans, q, filterOn, facets, graphFilter, hideOutOfFocus, focusDist, linkTypes, hiddenTypes]);
+  }, [nodes, edges, showOrphans, q, searchHighlight, filterOn, facets, graphFilter, hideOutOfFocus, focusDist, linkTypes, hiddenTypes]);
   const spanX = Math.max(1, bounds.maxX - bounds.minX);
   const spanY = Math.max(1, bounds.maxY - bounds.minY);
   const fitScale = Math.min((width - (panneau ? panneauEffectif + 40 : 80)) / spanX, (height - 150) / spanY, 3);
@@ -810,8 +827,22 @@ export function GraphView({ theme, onOpenNote }: Props) {
   // Apparence finale d'un nœud (taille, couleur, contour) : base + mise en
   // évidence de la note active (lib/graph/graphHighlight.ts).
   const highlightActive = graphSettings.highlightActive !== false;
+  const highlightOpen = graphSettings.highlightOpen !== false;
+  const searchHits = q ? visibles.filter((n) => n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q)).length : 0;
   const lookOf = (n: GraphNode): NodeLook =>
-    nodeLook(n.id, baseLook(radiusOf(n), colorByPath.get(n.id) ?? folderColor(n.folder)), { activePath, highlightActive }, { accent: theme.accent, text: theme.text });
+    nodeLook(
+      n.id,
+      baseLook(radiusOf(n), colorByPath.get(n.id) ?? folderColor(n.folder)),
+      {
+        activePath,
+        highlightActive,
+        openPaths,
+        highlightOpen,
+        searching: searchHighlight && q.length > 0,
+        searchHit: Boolean(q) && (n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q)),
+      },
+      { accent: theme.accent, text: theme.text },
+    );
 
   // EXPORT (lib/graph/graphExport.ts) : tout le graphe visible, à l'échelle
   // « ajustée » (zoom 1, sans déplacement), mêmes formes, couleurs, tailles,
@@ -854,7 +885,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
           fill: look.fill,
           stroke: look.stroke,
           strokeWidth: look.strokeWidth,
-          opacity: dimmed ? 0.15 : 1,
+          opacity: nodeOpacity(dimmed, look),
           label: showLabel ? n.name : undefined,
           bold: inFocus || look.bold,
           pinned: Boolean(graphSettings.pins?.[n.id]),
@@ -1124,7 +1155,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
                           height={Math.max(r, 8) * 2}
                           preserveAspectRatio="xMidYMid slice"
                           clipPath={`url(#gimg-${index})`}
-                          opacity={dimmed ? 0.15 : 1}
+                          opacity={nodeOpacity(dimmed, look)}
                         />
                         <Circle
                           cx={toScreenX(n.x)}
@@ -1133,7 +1164,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
                           fill="none"
                           stroke={look.stroke ?? colorByPath.get(n.id) ?? folderColor(n.folder)}
                           strokeWidth={look.strokeWidth ?? 2}
-                          opacity={dimmed ? 0.15 : 1}
+                          opacity={nodeOpacity(dimmed, look)}
                         />
                       </>
                     ) : (
@@ -1145,7 +1176,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
                         fill={look.fill}
                         stroke={look.stroke}
                         strokeWidth={look.strokeWidth}
-                        opacity={dimmed ? 0.15 : 1}
+                        opacity={nodeOpacity(dimmed, look)}
                       />
                     )}
                     {graphSettings.pins?.[n.id] && (
@@ -1250,7 +1281,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
           </View>
         )}
         <Text style={{ color: theme.textMuted, fontSize: 11, paddingHorizontal: 14, paddingVertical: 6 }}>
-          {visibles.length} fichiers · {edgesVisibles.length} liens{q ? ` · filtré « ${recherche} »` : ''}{filterOn ? ' · filtre tags/propriétés actif' : ''}
+          {visibles.length} fichiers · {edgesVisibles.length} liens{q ? (searchHighlight ? ` · « ${recherche} » surligné (${searchHits})` : ` · filtré « ${recherche} »`) : ''}{filterOn ? ' · filtre tags/propriétés actif' : ''}
           {progress && !progress.finished ? ` · liens lus : ${progress.done}/${progress.total}…` : ''}
           {progress?.finished && progress.truncated ? ` · liens lus sur les ${progress.total} premières notes` : ''}
           {progress?.finished && progress.failed > 0
@@ -1321,6 +1352,21 @@ export function GraphView({ theme, onOpenNote }: Props) {
               placeholder="Rechercher…"
               placeholderTextColor={theme.textMuted}
               style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+            />
+            <ChoiceChips
+              options={SEARCH_MODES}
+              labels={SEARCH_MODE_LABELS}
+              value={searchHighlight ? 'highlight' : 'filter'}
+              onChange={(mode) =>
+                void updateGraphSettings((cur) => {
+                  const next = { ...cur };
+                  if (mode === 'highlight') next.searchMode = 'highlight';
+                  else delete next.searchMode;
+                  return next;
+                })
+              }
+              theme={theme}
+              label="Recherche"
             />
           </View>
 
@@ -1423,6 +1469,22 @@ export function GraphView({ theme, onOpenNote }: Props) {
               }
               trackColor={{ false: theme.border, true: theme.accent }}
               accessibilityLabel="Mettre en évidence la note active"
+            />
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Mettre en évidence les notes ouvertes{openPaths.size > 0 ? ` (${openPaths.size})` : ''}</Text>
+            <Switch
+              value={highlightOpen}
+              onValueChange={(on) =>
+                void updateGraphSettings((cur) => {
+                  const next = { ...cur };
+                  if (on) delete next.highlightOpen;
+                  else next.highlightOpen = false;
+                  return next;
+                })
+              }
+              trackColor={{ false: theme.border, true: theme.accent }}
+              accessibilityLabel="Mettre en évidence les notes ouvertes"
             />
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
