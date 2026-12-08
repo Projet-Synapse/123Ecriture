@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyPins, normalizeGraphSettings, resolveNodeShape, withGlobalShape, withNoteShape, withFilter, withFocus, withLinkTypeHidden, withPin, withoutPins } from './graphSettings';
+import { applyPins, applyView, captureView, isActiveViewModified, newViewId, normalizeGraphSettings, resolveNodeShape, withGlobalShape, withNoteShape, withFilter, withFocus, withLinkTypeHidden, withPin, withoutPins, withSavedView, type GraphSettings } from './graphSettings';
 
 describe('normalizeGraphSettings', () => {
   it('lecture tolérante', () => {
@@ -135,5 +135,57 @@ describe('types de liens masqués', () => {
     expect(a).toEqual({ hiddenLinkTypes: ['ami'] });
     expect(normalizeGraphSettings(a)).toEqual(a);
     expect(withLinkTypeHidden(a, 'ami', false)).toEqual({});
+  });
+});
+
+describe('vues nommées', () => {
+  const groups = [{ id: 'g1', query: 'tag:#a', color: '#ff0000' }];
+  const base: GraphSettings = { shape: 'square', nodeSize: 'pagerank', pins: { 'a.md': { x: 1, y: 2 } }, focus: { ids: ['a.md'], depth: 2, mode: 'hide' } };
+
+  it('enregistre une vue (réglages + groupes) et la rend active', () => {
+    const s = withSavedView(base, 'v1', captureView(base, groups, '  Personnages '));
+    expect(s.activeView).toBe('v1');
+    expect(s.views?.v1.name).toBe('Personnages');
+    expect(s.views?.v1.settings.shape).toBe('square');
+    expect(s.views?.v1.settings.pins).toEqual({ 'a.md': { x: 1, y: 2 } });
+    expect(s.views?.v1.groups).toEqual(groups);
+    expect(s.views?.v1.settings.views).toBeUndefined();
+    expect(isActiveViewModified(s, groups)).toBe(false);
+  });
+
+  it('bascule d\'une vue à l\'autre sans perdre les autres', () => {
+    let s = withSavedView(base, 'v1', captureView(base, groups, 'Un'));
+    const other: GraphSettings = { ...s, shape: 'star', nodeSize: undefined, pins: undefined };
+    s = withSavedView(other, 'v2', captureView(other, [], 'Deux'));
+    const back = applyView(s, 'v1');
+    expect(back?.shape).toBe('square');
+    expect(back?.pins).toEqual({ 'a.md': { x: 1, y: 2 } });
+    expect(back?.activeView).toBe('v1');
+    expect(Object.keys(back?.views ?? {})).toEqual(['v1', 'v2']);
+    const two = applyView(s, 'v2');
+    expect(two?.shape).toBe('star');
+    expect(two?.pins).toBeUndefined();
+    expect(applyView(s, 'nope')).toBeNull();
+  });
+
+  it('détecte une modification de la vue active', () => {
+    const s = withSavedView(base, 'v1', captureView(base, groups, 'Un'));
+    expect(isActiveViewModified({ ...s, shape: 'star' }, groups)).toBe(true);
+    expect(isActiveViewModified(s, [])).toBe(true);
+  });
+
+  it('supprime une vue et la désactive', () => {
+    const s = withSavedView(withSavedView(base, 'v1', captureView(base, groups, 'Un')), 'v1', null);
+    expect(s.views).toBeUndefined();
+    expect(s.activeView).toBeUndefined();
+  });
+
+  it('lecture tolérante et identifiants uniques', () => {
+    const s = normalizeGraphSettings({ views: { a: { name: '', settings: {} }, b: { name: 'B', settings: { shape: 'nope', views: { x: {} } }, groups: 'x' } }, activeView: 'a' });
+    expect(Object.keys(s.views ?? {})).toEqual(['b']);
+    expect(s.views?.b.settings).toEqual({});
+    expect(s.views?.b.groups).toEqual([]);
+    expect(s.activeView).toBeUndefined();
+    expect(newViewId({ views: { [`v${(10).toString(36)}`]: { name: 'x', settings: {}, groups: [] } } }, 10)).toBe('va-2');
   });
 });

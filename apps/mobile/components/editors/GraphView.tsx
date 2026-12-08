@@ -71,6 +71,7 @@ import { ChoiceChips } from './graph/ChoiceChips';
 import { GraphFilterEditor } from './graph/GraphFilterEditor';
 import { GraphNodeMenu } from './graph/GraphNodeMenu';
 import { GraphNodeShape } from './graph/GraphNodeShape';
+import { GraphViewsEditor } from './graph/GraphViewsEditor';
 import { ShapePicker } from './graph/ShapePicker';
 import { GraphGroupsEditor } from './GraphGroupsEditor';
 import {
@@ -156,6 +157,10 @@ import type { Theme } from '../../theme';
 //     lien du texte le type « texte ». Cases à cocher pour masquer des
 //     types ; un lien n'est caché que si tous ses types le sont. Affichage
 //     seulement (la simulation garde tous les liens).
+//   • VUES nommées (lib/graph/graphSettings.ts §7, GraphViewsEditor) :
+//     chaque vue garde une copie des réglages ci-dessus et des groupes ;
+//     la choisir remplace les réglages courants (les épingles et le focus
+//     se réappliquent via les mêmes effets que d'habitude).
 //   • La simulation est bornée (itérations, refroidissement, pas borné) et
 //     avance par tranches : jamais de boucle infinie ni de gel de l'écran.
 //
@@ -1193,6 +1198,14 @@ export function GraphView({ theme, onOpenNote }: Props) {
               style={[styles.input, { color: theme.text, borderColor: theme.border }]}
             />
           </View>
+
+          <GraphViewsEditor
+            settings={graphSettings}
+            groups={groups}
+            onUpdateSettings={(update) => void updateGraphSettings(update)}
+            onSetGroups={(next) => void setGraphGroups(next)}
+            theme={theme}
+          />
 
           <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Filtres</Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>

@@ -24,11 +24,13 @@
 //   4. Filtre
 //   5. Focus
 //   6. Types de liens masqués
+//   7. Vues nommées
 //
 //////////////////////////////////////////////////////////////////////////////
 
 import { normalizeGraphFilter, type GraphFilter } from './graphFacets';
 import { normalizeGraphFocus, type GraphFocus } from './graphFocus';
+import { normalizeGraphGroups, type GraphGroup } from './graphGroups';
 import { normalizeHiddenLinkTypes } from './graphLinkTypes';
 import { isNodeShape, DEFAULT_NODE_SHAPE, type NodeShape } from './graphShapes';
 import { isLinkSizeFunction, isNodeSizeFunction, type LinkSizeFunction, type NodeSizeFunction } from './graphStats';
@@ -56,7 +58,14 @@ export type GraphSettings = {
   // Types de liens masqués (lib/graph/graphLinkTypes.ts) : nom de propriété
   // en minuscules, ou « texte » pour les liens du corps.
   hiddenLinkTypes?: string[];
+  // VUES nommées (section 7), par identifiant : chacune garde une copie de
+  // tous les réglages ci-dessus et des groupes de couleurs.
+  views?: Record<string, GraphViewSnapshot>;
+  // Vue choisie en dernier (absente = aucune).
+  activeView?: string;
 };
+
+export type GraphViewSnapshot = { name: string; settings: GraphSettings; groups: GraphGroup[] };
 
 export type GraphPin = { x: number; y: number };
 
@@ -108,6 +117,12 @@ export function normalizeGraphSettings(raw: unknown): GraphSettings {
   if (rec.images === true) out.images = true;
   const hiddenLinkTypes = normalizeHiddenLinkTypes(rec.hiddenLinkTypes);
   if (hiddenLinkTypes) out.hiddenLinkTypes = hiddenLinkTypes;
+  const views = readRecord(rec.views, readView);
+  if (views) {
+    const kept = Object.entries(views).slice(0, MAX_GRAPH_VIEWS);
+    out.views = Object.fromEntries(kept);
+    if (typeof rec.activeView === 'string' && out.views[rec.activeView]) out.activeView = rec.activeView;
+  }
   return out;
 }
 
@@ -217,4 +232,94 @@ export function withLinkTypeHidden(settings: GraphSettings, type: string, hidden
   if (list) next.hiddenLinkTypes = list;
   else delete next.hiddenLinkTypes;
   return next;
+}
+
+//////// 7. Vues nommées /////////////////////////////////////////////////
+//
+// Une vue = un nom + une copie des réglages (filtre, formes, tailles, focus,
+// épingles, types de liens, images…) + les groupes de couleurs. Choisir une
+// vue remplace les réglages courants par sa copie (les autres vues sont
+// conservées) ; « Mettre à jour » réécrit la copie avec l'état courant.
+
+export const MAX_GRAPH_VIEWS = 50;
+export const MAX_VIEW_NAME_LENGTH = 60;
+
+// Contenu d'une vue : les réglages SANS les vues elles-mêmes (pas
+// d'imbrication).
+function viewContent(settings: GraphSettings): GraphSettings {
+  const next: GraphSettings = { ...settings };
+  delete next.views;
+  delete next.activeView;
+  return next;
+}
+
+function readView(value: unknown): GraphViewSnapshot | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const rec = value as Record<string, unknown>;
+  const name = typeof rec.name === 'string' ? rec.name.trim().slice(0, MAX_VIEW_NAME_LENGTH) : '';
+  if (!name) return null;
+  return { name, settings: viewContent(normalizeGraphSettings(rec.settings)), groups: normalizeGraphGroups(rec.groups) };
+}
+
+export function captureView(settings: GraphSettings, groups: readonly GraphGroup[], name: string): GraphViewSnapshot {
+  return {
+    name: name.trim().slice(0, MAX_VIEW_NAME_LENGTH) || 'Vue',
+    settings: viewContent(normalizeGraphSettings(settings)),
+    groups: normalizeGraphGroups(groups),
+  };
+}
+
+// Identifiant court, unique parmi les vues existantes.
+export function newViewId(settings: GraphSettings, now: number = Date.now()): string {
+  const base = `v${now.toString(36)}`;
+  let id = base;
+  for (let i = 2; settings.views?.[id]; i += 1) id = `${base}-${i}`;
+  return id;
+}
+
+// Enregistre (ou remplace) la vue `id` et la rend active ; `view` null la
+// supprime (et la désactive si c'était la vue active). Refuse silencieusement
+// au-delà de MAX_GRAPH_VIEWS.
+export function withSavedView(settings: GraphSettings, id: string, view: GraphViewSnapshot | null): GraphSettings {
+  const table = { ...(settings.views ?? {}) };
+  const next: GraphSettings = { ...settings };
+  if (view === null) {
+    delete table[id];
+    if (next.activeView === id) delete next.activeView;
+  } else {
+    if (!table[id] && Object.keys(table).length >= MAX_GRAPH_VIEWS) return settings;
+    table[id] = view;
+    next.activeView = id;
+  }
+  if (Object.keys(table).length === 0) delete next.views;
+  else next.views = table;
+  return next;
+}
+
+// Réglages obtenus en choisissant la vue `id` (null si elle n'existe pas).
+// Les groupes de la vue sont à appliquer à part (champ `graphGroups`).
+export function applyView(settings: GraphSettings, id: string): GraphSettings | null {
+  const view = settings.views?.[id];
+  if (!view) return null;
+  const next: GraphSettings = { ...viewContent(view.settings), views: settings.views, activeView: id };
+  return next;
+}
+
+function stable(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stable(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+// L'état courant diffère-t-il de la vue active ? (affiche « modifiée »)
+export function isActiveViewModified(settings: GraphSettings, groups: readonly GraphGroup[]): boolean {
+  const view = settings.activeView ? settings.views?.[settings.activeView] : undefined;
+  if (!view) return false;
+  const current = captureView(settings, groups, view.name);
+  return stable(current.settings) !== stable(view.settings) || stable(current.groups) !== stable(view.groups);
 }
