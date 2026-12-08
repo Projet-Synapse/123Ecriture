@@ -10,6 +10,7 @@ import {
   type GraphGroup,
 } from '../../lib/graph/graphGroups';
 import type { Theme } from '../../theme';
+import { ShapePicker } from './graph/ShapePicker';
 
 // ✒️ 123ECRITURE — components/editors/GraphGroupsEditor.tsx — section « Groupes » de la vue graphique
 //////////////////////////////////////////////////////////////////////////////
@@ -48,7 +49,7 @@ function GroupRow({
   total: number;
   count: number;
   theme: Theme;
-  onChange: (patch: Partial<Pick<GraphGroup, 'query' | 'color'>>) => void;
+  onChange: (patch: Partial<Pick<GraphGroup, 'query' | 'color' | 'shape'>>) => void;
   onRemove: () => void;
   onMove: (delta: number) => void;
 }) {
@@ -120,6 +121,16 @@ function GroupRow({
         >
           <Text style={{ color: theme.textMuted, fontSize: 14 }}>✕</Text>
         </Pressable>
+      </View>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 2 }}>
+        <Text style={{ color: theme.textMuted, fontSize: 11 }}>Forme</Text>
+        <ShapePicker
+          value={group.shape ?? null}
+          onChange={(shape) => onChange({ shape: shape ?? undefined })}
+          theme={theme}
+          label={`Forme du groupe ${index + 1}`}
+          defaultLabel="Défaut"
+        />
       </View>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 2 }}>
         <Pressable

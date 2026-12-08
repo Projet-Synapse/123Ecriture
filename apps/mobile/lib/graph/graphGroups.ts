@@ -29,13 +29,16 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { parseFrontmatter } from '../properties/frontmatter';
+import { isNodeShape, type NodeShape } from './graphShapes';
 import { documentMatches, type SearchDoc } from '../search/queryMatch';
 import { parseSearchQuery, queryNeedsContent, type QueryNode } from '../search/queryParser';
 import { createSlicer, type SliceControl } from '../search/yieldToEventLoop';
 
 //////// 1. Le modèle (type, normalisation, couleurs) //////////////////////
 
-export type GraphGroup = { id: string; query: string; color: string };
+// `shape` : forme des nœuds du groupe (lib/graph/graphShapes.ts) ; absente =
+// celle des réglages globaux du graphe.
+export type GraphGroup = { id: string; query: string; color: string; shape?: NodeShape };
 
 export const MAX_GRAPH_GROUPS = 30;
 
@@ -74,7 +77,7 @@ export function normalizeGraphGroups(raw: unknown): GraphGroup[] {
     let id = typeof rec.id === 'string' && rec.id ? rec.id : '';
     if (!id || ids.has(id)) id = newId(ids);
     ids.add(id);
-    out.push({ id, query, color });
+    out.push(isNodeShape(rec.shape) ? { id, query, color, shape: rec.shape } : { id, query, color });
   }
   return out;
 }
@@ -263,21 +266,25 @@ export function resolveGroupIndex(relPath: string, matches: readonly (Set<string
   return -1;
 }
 
-// Couleur de chaque nœud reconnu (les autres sont absents de la table) et
+// Couleur (et forme, si le groupe en a une) de chaque nœud reconnu (les autres sont absents de la table) et
 // effectif par groupe (nœuds dont CE groupe est le premier gagnant — sert
 // à la légende).
 export function resolveGroupColors(
   relPaths: readonly string[],
   groups: readonly GraphGroup[],
   matches: readonly (Set<string> | null)[],
-): { colorByPath: Map<string, string>; counts: number[] } {
+): { colorByPath: Map<string, string>; shapeByPath: Map<string, NodeShape>; counts: number[] } {
   const colorByPath = new Map<string, string>();
+  const shapeByPath = new Map<string, NodeShape>();
   const counts = groups.map(() => 0);
   for (const relPath of relPaths) {
     const index = resolveGroupIndex(relPath, matches);
     if (index < 0 || index >= groups.length) continue;
     colorByPath.set(relPath, groups[index].color);
+    // La forme vient du MÊME groupe que la couleur (le premier gagnant).
+    const { shape } = groups[index];
+    if (shape) shapeByPath.set(relPath, shape);
     counts[index] += 1;
   }
-  return { colorByPath, counts };
+  return { colorByPath, shapeByPath, counts };
 }

@@ -8,6 +8,7 @@ import { normalizeAiGateway, type AiGatewaySettings } from '../lib/ai/aiPolicy';
 import { normalizeAiChat, type AiChatSettings } from '../lib/ai/ellieSettings';
 import { DEFAULT_CHART_TOOLBAR_ORDER } from '../lib/editor/chartToolbarActions';
 import { normalizeGraphGroups, type GraphGroup } from '../lib/graph/graphGroups';
+import { normalizeGraphSettings, type GraphSettings } from '../lib/graph/graphSettings';
 import {
   DEFAULT_NOTES_TOOLBAR_ORDER,
   DEFAULT_NOTES_TOOLBAR_GROUPS,
@@ -148,6 +149,9 @@ type PreferencesContextValue = {
   // Vue graphique : groupes de couleurs par requête (lib/graph/graphGroups.ts),
   // répliqués dans le coffre avec le reste des préférences.
   setGraphGroups: (groups: GraphGroup[]) => Promise<void>;
+  // Autres réglages du graphe (formes, épingles…) : `update` reçoit la valeur
+  // la plus récente (jamais une copie périmée d'un rendu antérieur).
+  updateGraphSettings: (update: (current: GraphSettings) => GraphSettings) => Promise<void>;
   remapAiLocksAfterPathChange: (oldRelPath: string, newRelPath: string) => Promise<void>;
   setAiGateway: (settings: AiGatewaySettings) => Promise<void>;
   setAiChat: (settings: AiChatSettings) => Promise<void>;
@@ -543,6 +547,21 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     (groups: GraphGroup[]) => persist({ graphGroups: normalizeGraphGroups(groups) }),
     [persist],
   );
+  // Même principe que aiLockedRef : plusieurs modifications rapprochées
+  // (clic droit → forme, puis une autre) partent chacune du résultat de la
+  // précédente, sans attendre le rendu.
+  const graphSettingsRef = useRef<GraphSettings>(normalizeGraphSettings(preferences.graphSettings));
+  useEffect(() => {
+    graphSettingsRef.current = normalizeGraphSettings(preferences.graphSettings);
+  }, [preferences.graphSettings]);
+  const updateGraphSettings = useCallback(
+    (update: (current: GraphSettings) => GraphSettings) => {
+      const next = normalizeGraphSettings(update(graphSettingsRef.current));
+      graphSettingsRef.current = next;
+      return persist({ graphSettings: next });
+    },
+    [persist],
+  );
   const toggleAiLock = useCallback(
     (relPath: string) => setAiLockedPaths(toggleAiLockPure(aiLockedRef.current, relPath)),
     [setAiLockedPaths],
@@ -791,6 +810,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       toggleAiLock,
       setAiLockedPaths,
       setGraphGroups,
+      updateGraphSettings,
       remapAiLocksAfterPathChange,
       setAiGateway,
       setAiChat,
@@ -851,6 +871,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       toggleAiLock,
       setAiLockedPaths,
       setGraphGroups,
+      updateGraphSettings,
       remapAiLocksAfterPathChange,
       setAiGateway,
       setAiChat,
