@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyPins, normalizeGraphSettings, resolveNodeShape, withGlobalShape, withNoteShape, withPin, withoutPins } from './graphSettings';
+import { applyPins, normalizeGraphSettings, resolveNodeShape, withGlobalShape, withNoteShape, withFilter, withPin, withoutPins } from './graphSettings';
 
 describe('normalizeGraphSettings', () => {
   it('lecture tolérante', () => {
@@ -93,5 +93,15 @@ describe('épingles', () => {
     expect(nodes[1]).toMatchObject({ x: 9, y: 9 });
     expect(applyPins(nodes, undefined)).toBe(0);
     expect(nodes[0].pinned).toBe(false);
+  });
+});
+
+describe('filtre', () => {
+  it('conservé normalisé, retiré quand vide', () => {
+    expect(normalizeGraphSettings({ filter: { tags: ['#A'] } })).toEqual({ filter: { tags: ['a'] } });
+    expect(normalizeGraphSettings({ filter: { tags: [] } })).toEqual({});
+    const s = withFilter({}, { props: [{ key: 'statut', values: [] }] });
+    expect(s).toEqual({ filter: { props: [{ key: 'statut', values: [] }] } });
+    expect(withFilter(s, undefined)).toEqual({});
   });
 });

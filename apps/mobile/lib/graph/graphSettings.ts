@@ -21,9 +21,11 @@
 //   1. Le modèle et sa normalisation
 //   2. Formes : priorité et modification
 //   3. Épingles
+//   4. Filtre
 //
 //////////////////////////////////////////////////////////////////////////////
 
+import { normalizeGraphFilter, type GraphFilter } from './graphFacets';
 import { isNodeShape, DEFAULT_NODE_SHAPE, type NodeShape } from './graphShapes';
 
 //////// 1. Le modèle et sa normalisation ///////////////////////////////////
@@ -36,6 +38,8 @@ export type GraphSettings = {
   // Nœuds ÉPINGLÉS : position (repère du graphe) où ils restent fixes, par
   // chemin de note. Écrite au dépôt du nœud, jamais pendant le glissement.
   pins?: Record<string, GraphPin>;
+  // Filtre « tags et propriétés » (lib/graph/graphFacets.ts).
+  filter?: GraphFilter;
 };
 
 export type GraphPin = { x: number; y: number };
@@ -79,6 +83,8 @@ export function normalizeGraphSettings(raw: unknown): GraphSettings {
   if (noteShapes) out.noteShapes = noteShapes;
   const pins = readRecord(rec.pins, readPin);
   if (pins) out.pins = pins;
+  const filter = normalizeGraphFilter(rec.filter);
+  if (filter) out.filter = filter;
   return out;
 }
 
@@ -154,4 +160,14 @@ export function applyPins(nodes: { id: string; x: number; y: number; vx: number;
     }
   }
   return applied;
+}
+
+//////// 4. Filtre ////////////////////////////////////////////////////////
+
+export function withFilter(settings: GraphSettings, filter: GraphFilter | undefined): GraphSettings {
+  const next: GraphSettings = { ...settings };
+  const clean = normalizeGraphFilter(filter);
+  if (clean) next.filter = clean;
+  else delete next.filter;
+  return next;
 }
