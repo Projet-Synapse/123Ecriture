@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from 'react-native';
-import Svg, { Circle, Line, Text as SvgText } from 'react-native-svg';
+import Svg, { Line, Text as SvgText } from 'react-native-svg';
 
 import { extractWikiLinks } from '../../lib/graph/linkIndex';
 import {
@@ -29,7 +29,14 @@ import {
   type Point,
   type Viewport,
 } from '../../lib/graph/graphViewport';
+import { clampMenuPosition, hitTestNodes } from '../../lib/graph/graphHit';
+import { normalizeGraphSettings, resolveNodeShape, withGlobalShape, withNoteShape } from '../../lib/graph/graphSettings';
+import { DEFAULT_NODE_SHAPE, shapeFromProperties, type NodeShape } from '../../lib/graph/graphShapes';
+import { parseFrontmatter } from '../../lib/properties/frontmatter';
 import { SliderField } from '../properties/SliderField';
+import { GraphNodeMenu } from './graph/GraphNodeMenu';
+import { GraphNodeShape } from './graph/GraphNodeShape';
+import { ShapePicker } from './graph/ShapePicker';
 import { GraphGroupsEditor } from './GraphGroupsEditor';
 import {
   createGraphDocResolver,
@@ -76,6 +83,11 @@ import type { Theme } from '../../theme';
 //     calculent à part de la simulation : ils ne dépendent que des fichiers
 //     chargés (`entries`) et des requêtes, jamais des positions — bouger un
 //     curseur de force ou changer la couleur d'un groupe ne ré-évalue rien.
+//   • FORMES (lib/graph/graphShapes.ts) : par note (menu du nœud) > propriété
+//     `forme`/`shape` du frontmatter > forme du groupe de couleur gagnant >
+//     forme globale > cercle. Le menu du nœud s'ouvre par clic droit (PC) ou
+//     appui long (mobile) : la visée se fait par proximité en coordonnées
+//     d'écran (lib/graph/graphHit.ts), identique sur web et sur natif.
 //   • La simulation est bornée (itérations, refroidissement, pas borné) et
 //     avance par tranches : jamais de boucle infinie ni de gel de l'écran.
 //
@@ -140,7 +152,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
   // dans le coffre et synchronisés). `groupSource` (fichiers + lecteur de contenu) est figé
   // au chargement du coffre ; les ensembles de correspondance se
   // recalculent seulement quand le TEXTE d'une requête change.
-  const { preferences, setGraphGroups } = usePreferences();
+  const { preferences, setGraphGroups, updateGraphSettings } = usePreferences();
+  const graphSettings = useMemo(() => normalizeGraphSettings(preferences.graphSettings), [preferences.graphSettings]);
   const groups = useMemo(() => normalizeGraphGroups(preferences.graphGroups), [preferences.graphGroups]);
   const [showLegend, setShowLegend] = useState(true);
   const [groupSource, setGroupSource] = useState<{
@@ -190,10 +203,15 @@ export function GraphView({ theme, onOpenNote }: Props) {
     const byQuery = matchState?.byQuery ?? null;
     return groups.map((g) => byQuery?.get(g.query) ?? null);
   }, [groups, matchState]);
-  const { colorByPath, counts: groupCounts } = useMemo(
+  const { colorByPath, shapeByPath: groupShapeByPath, counts: groupCounts } = useMemo(
     () => resolveGroupColors(entries.map((e) => e.relPath), groups, groupMatches),
     [entries, groups, groupMatches],
   );
+
+  // Formes lues dans la propriété `forme`/`shape` du frontmatter : connues à
+  // la fin de la lecture des notes. Menu d'un nœud : null = fermé.
+  const [propShapes, setPropShapes] = useState<ReadonlyMap<string, NodeShape>>(() => new Map());
+  const [nodeMenu, setNodeMenu] = useState<{ id: string; left: number; top: number } | null>(null);
 
   const recomputeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Modèle courant (nœuds de base jamais déplacés + arêtes qui s'ajoutent),
@@ -244,6 +262,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
       setPhase('listing');
       setLoadError(null);
       setProgress(null);
+      setPropShapes(new Map());
+      setNodeMenu(null);
       try {
         const vault = typeof window === 'undefined' ? undefined : window.vault;
         if (!vault) throw new Error('Le coffre n’est pas disponible sur cet appareil.');
@@ -272,10 +292,19 @@ export function GraphView({ theme, onOpenNote }: Props) {
 
         // 2. LES LIENS PAR LOTS, au fil des lectures.
         const contents: Record<string, string> = {};
+        const shapesFound = new Map<string, NodeShape>();
         const final = await loadGraphLinks(model, plan, {
           readNote: (relPath) => vault.readNote(relPath),
           onContent: (relPath, content) => {
             contents[relPath] = content;
+            if (/\.(md|markdown)$/i.test(relPath) && /^---/.test(content)) {
+              try {
+                const shape = shapeFromProperties(parseFrontmatter(content).data);
+                if (shape) shapesFound.set(relPath, shape);
+              } catch {
+                // frontmatter illisible : pas de forme propre à la note
+              }
+            }
           },
           signal,
           onFlush: ({ edges: added, progress: p, final: isFinal }) => {
@@ -297,6 +326,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
         if (signal.aborted) return;
         // 3. Contenus complets : les groupes qui interrogent le texte se calculent.
         setGroupSource({ docOf: createGraphDocResolver(contents), entries: nodeEntries });
+        setPropShapes(shapesFound);
         setProgress({ ...final, truncated: plan.truncated, finished: true });
       } catch (error) {
         if (signal.aborted) return;
@@ -383,6 +413,15 @@ export function GraphView({ theme, onOpenNote }: Props) {
   }>({ mode: 'none', last: { x: 0, y: 0 }, start: { x: 0, y: 0 }, moved: false, pinch: null });
   // Un glisser qui finit sur un nom de nœud ne doit pas ouvrir la note.
   const lastDragEnd = useRef(0);
+  // Nœuds en coordonnées d'écran (remplis après chaque rendu), pour viser un
+  // nœud : clic droit (écouteur natif) ou appui long.
+  const hitNodesRef = useRef<{ id: string; x: number; y: number; r: number }[]>([]);
+  const openNodeMenuAt = useCallback((point: Point) => {
+    const id = hitTestNodes(hitNodesRef.current, point);
+    if (!id) return false;
+    setNodeMenu({ id, ...clampMenuPosition(point, boxSize.current) });
+    return true;
+  }, []);
   const zoomFromButton = (factor: number) =>
     setView((v) => zoomAtPoint(v, factor, { x: boxSize.current.w / 2, y: boxSize.current.h / 2 }));
 
@@ -397,9 +436,20 @@ export function GraphView({ theme, onOpenNote }: Props) {
       const rect = el.getBoundingClientRect();
       setView((v) => zoomAtPoint(v, wheelZoomFactor(e), { x: e.clientX - rect.left, y: e.clientY - rect.top }));
     };
+    // Clic droit sur un nœud : menu du nœud (le menu du navigateur est
+    // supprimé dans le graphe dans tous les cas).
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      openNodeMenuAt({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+    };
     el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [boxNode]);
+    el.addEventListener('contextmenu', onContextMenu);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('contextmenu', onContextMenu);
+    };
+  }, [boxNode, openNodeMenuAt]);
 
   // Doigts/souris du responder → points de page (la souris n'a pas toujours `touches`).
   const pointsOf = (e: { nativeEvent: { touches?: readonly { pageX: number; pageY: number }[]; pageX: number; pageY: number } }): Point[] => {
@@ -411,6 +461,25 @@ export function GraphView({ theme, onOpenNote }: Props) {
   const scale = fitScale * zoom;
   const toScreenX = (x: number) => (x - bounds.minX) * scale + 30 + pan.x;
   const toScreenY = (y: number) => (y - bounds.minY) * scale + 40 + pan.y;
+  const radiusOf = (n: GraphNode) => (3 + Math.min(9, n.links * 0.9)) * (0.5 + nodeScale);
+  const shapeOf = (id: string): NodeShape =>
+    resolveNodeShape({
+      note: graphSettings.noteShapes?.[id],
+      property: propShapes.get(id),
+      group: groupShapeByPath.get(id),
+      global: graphSettings.shape,
+    });
+
+  useEffect(() => {
+    hitNodesRef.current = visibles.map((n) => ({ id: n.id, x: toScreenX(n.x), y: toScreenY(n.y), r: radiusOf(n) }));
+  });
+  // Appui long (mobile) : ouvre le menu si le doigt n'a pas bougé.
+  const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelLongPress = () => {
+    if (longPressTimer.current) clearTimeout(longPressTimer.current);
+    longPressTimer.current = null;
+  };
+  useEffect(() => cancelLongPress, []);
 
   return (
     // onLayout : largeur RÉELLE du conteneur, dans le MÊME espace de
@@ -496,11 +565,22 @@ export function GraphView({ theme, onOpenNote }: Props) {
               boxRef.current?.measure?.((_x, _y, _w, _h, pageX, pageY) => {
                 boxOrigin.current = { x: pageX, y: pageY };
               });
+              setNodeMenu(null);
+              // Appui long (surtout mobile ; le clic droit a son écouteur) : seulement
+              // un doigt qui reste immobile sur un nœud.
+              cancelLongPress();
+              longPressTimer.current = setTimeout(() => {
+                longPressTimer.current = null;
+                const g = gesture.current;
+                if (g.moved || g.mode !== 'none' || g.pinch) return;
+                openNodeMenuAt(toBox(g.start));
+              }, 500);
             }}
             onResponderMove={(e) => {
               const g = gesture.current;
               const pts = pointsOf(e);
               if (pts.length >= 2) {
+                cancelLongPress();
                 const center = touchCenter(pts[0], pts[1]);
                 const distance = touchDistance(pts[0], pts[1]);
                 if (g.mode !== 'pinch' || !g.pinch) {
@@ -523,15 +603,20 @@ export function GraphView({ theme, onOpenNote }: Props) {
               const dx = pts[0].x - g.last.x;
               const dy = pts[0].y - g.last.y;
               g.last = pts[0];
-              if (Math.hypot(pts[0].x - g.start.x, pts[0].y - g.start.y) > 4) g.moved = true;
+              if (Math.hypot(pts[0].x - g.start.x, pts[0].y - g.start.y) > 4) {
+                g.moved = true;
+                cancelLongPress();
+              }
               setView((v) => panBy(v, dx, dy));
             }}
             onResponderRelease={() => {
+              cancelLongPress();
               if (gesture.current.moved) lastDragEnd.current = Date.now();
               gesture.current.mode = 'none';
               gesture.current.pinch = null;
             }}
             onResponderTerminate={() => {
+              cancelLongPress();
               if (gesture.current.moved) lastDragEnd.current = Date.now();
               gesture.current.mode = 'none';
               gesture.current.pinch = null;
@@ -556,13 +641,13 @@ export function GraphView({ theme, onOpenNote }: Props) {
                 );
               })}
               {visibles.map((n) => {
-                const r = (3 + Math.min(9, n.links * 0.9)) * (0.5 + nodeScale);
+                const r = radiusOf(n);
                 const isMatch = q && (n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q));
                 const showLabel = zoom >= textThreshold || Boolean(isMatch) || n.links >= 5;
                 return (
-                  <>
-                    <Circle
-                      key={n.id}
+                  <Fragment key={n.id}>
+                    <GraphNodeShape
+                      shape={shapeOf(n.id)}
                       cx={toScreenX(n.x)}
                       cy={toScreenY(n.y)}
                       r={r}
@@ -570,7 +655,6 @@ export function GraphView({ theme, onOpenNote }: Props) {
                     />
                     {showLabel && (
                       <SvgText
-                        key={n.id + '-l'}
                         x={toScreenX(n.x) + r + 4}
                         y={toScreenY(n.y) + 4}
                         fill={theme.text}
@@ -583,10 +667,37 @@ export function GraphView({ theme, onOpenNote }: Props) {
                         {n.name}
                       </SvgText>
                     )}
-                  </>
+                  </Fragment>
                 );
               })}
             </Svg>
+            {nodeMenu && visibleById.get(nodeMenu.id) && (
+              <GraphNodeMenu
+                theme={theme}
+                title={visibleById.get(nodeMenu.id)?.name ?? ''}
+                position={nodeMenu}
+                onClose={() => setNodeMenu(null)}
+              >
+                <Pressable
+                  onPress={() => {
+                    const id = nodeMenu.id;
+                    setNodeMenu(null);
+                    onOpenNote(id);
+                  }}
+                  accessibilityRole="button"
+                >
+                  <Text style={{ color: theme.accent, fontSize: 13 }}>Ouvrir la note</Text>
+                </Pressable>
+                <Text style={{ color: theme.textMuted, fontSize: 11 }}>Forme de ce nœud</Text>
+                <ShapePicker
+                  value={graphSettings.noteShapes?.[nodeMenu.id] ?? null}
+                  onChange={(shape) => void updateGraphSettings((cur) => withNoteShape(cur, nodeMenu.id, shape))}
+                  theme={theme}
+                  label="Forme de la note"
+                  defaultLabel="Auto"
+                />
+              </GraphNodeMenu>
+            )}
           </View>
         )}
         {showLegend && groups.some((g, i) => g.query.trim() && groupCounts[i] > 0) && (
@@ -693,6 +804,18 @@ export function GraphView({ theme, onOpenNote }: Props) {
           )}
 
           <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Réglages</Text>
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: theme.textMuted, fontSize: 12 }}>Forme des nœuds</Text>
+            <ShapePicker
+              value={graphSettings.shape ?? DEFAULT_NODE_SHAPE}
+              onChange={(shape) => void updateGraphSettings((cur) => withGlobalShape(cur, shape ?? DEFAULT_NODE_SHAPE))}
+              theme={theme}
+              label="Forme des nœuds"
+            />
+            <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+              Réglable par groupe, par note (clic droit ou appui long sur un nœud) ou avec la propriété « forme ».
+            </Text>
+          </View>
           <SliderField
             label="Taille des nœuds"
             value={nodeScale}

@@ -304,3 +304,31 @@ describe('frappe du nom d’un groupe sur un grand coffre', () => {
     expect(cache.has('dragon élève cœur')).toBe(false);
   }, 30_000);
 });
+
+describe("forme d'un groupe", () => {
+  it('conservée à la normalisation, ignorée si inconnue', () => {
+    const out = normalizeGraphGroups([
+      { id: 'a', query: 'x', color: '#e5484d', shape: 'star' },
+      { id: 'b', query: 'y', color: '#e5484d', shape: 'pentagone' },
+      { id: 'c', query: 'z', color: '#e5484d' },
+    ]);
+    expect(out.map((grp) => grp.shape)).toEqual(['star', undefined, undefined]);
+    expect('shape' in out[1]).toBe(false);
+  });
+
+  it('la forme vient du même groupe que la couleur (le premier gagnant)', () => {
+    const groups = [
+      { id: 'a', query: 'a', color: '#111111', shape: 'square' as const },
+      { id: 'b', query: 'b', color: '#222222', shape: 'star' as const },
+      { id: 'c', query: 'c', color: '#333333' },
+    ];
+    const sets = [new Set(['N1']), new Set(['N1', 'N2']), new Set(['N3'])];
+    const { colorByPath, shapeByPath } = resolveGroupColors(['N1', 'N2', 'N3', 'N4'], groups, sets);
+    expect(colorByPath.get('N1')).toBe('#111111');
+    expect(shapeByPath.get('N1')).toBe('square');
+    expect(shapeByPath.get('N2')).toBe('star');
+    expect(colorByPath.get('N3')).toBe('#333333');
+    expect(shapeByPath.has('N3')).toBe(false); // groupe sans forme : forme globale
+    expect(shapeByPath.has('N4')).toBe(false);
+  });
+});
