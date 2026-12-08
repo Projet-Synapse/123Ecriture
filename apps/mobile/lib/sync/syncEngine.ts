@@ -17,6 +17,7 @@ import {
   tombstoneRemoteFile,
   pullFile,
   isBinaryAttachmentRelPath,
+  downloadRemoteBinary,
   loadVerifiedSyncBase,
   saveSyncBase,
  heartbeatDevice, fetchMyDeviceLock, pushFolderMarkers, runPool, restoreRemoteFile } from './cloud';
@@ -44,6 +45,8 @@ import {
 import { tryThreeWayMerge } from './merge';
 import { configConflictBackupPath, isStructuredConfigFile, newerSide, planConfigResolution, type Side } from './configMerge';
 import { processDeviceCommands } from './deviceGateway';
+import { conflictStrategyFor, freeConflictCopyName } from './conflictResolution';
+import { Platform } from 'react-native';
 import { FILE_OP_TIMEOUT_MS, STEP_TIMEOUT_MS, setSyncProgress, withTimeout } from './syncProgress';
 
 // Cycle moteur EN COURS (module) : un cycle révoqué par le watchdog de l'UI
@@ -236,6 +239,60 @@ async function backupLosingSide(relPath: string, content: string): Promise<void>
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const backupRelPath = `.123ecriture/conflits/${timestamp}/${relPath}`;
   await vault.writeNote(backupRelPath, content);
+}
+
+// Nom de CET appareil pour la copie de conflit (best-effort).
+async function localDeviceLabel(): Promise<string> {
+  try {
+    const info = typeof window !== 'undefined' && window.vaults ? await window.vaults.deviceInfo() : null;
+    if (info?.name) return info.name;
+  } catch {
+    // indisponible
+  }
+  return Platform.OS === 'android' ? 'Android' : Platform.OS === 'web' ? 'Web' : 'PC';
+}
+
+// Réglage « Créer un fichier de conflit » : la version PERDANTE est écrite
+// À CÔTÉ de la note, sous un nom visible « nom (conflit <appareil> <date>) »,
+// puis envoyée au cloud comme une note ordinaire. Retourne le chemin de la
+// copie, ou null si elle n'a pas pu être écrite (l'appelant retombe alors
+// sur l'archivage caché — jamais de perte).
+async function writeConflictCopyBeside(
+  remoteVaultId: string,
+  ownerId: string,
+  relPath: string,
+  losing: { kind: 'text'; content: string } | { kind: 'binary'; base64: string },
+  taken: Set<string>,
+  journal: SyncJournalEntry[],
+): Promise<string | null> {
+  const { vault, sync } = requireBridges();
+  try {
+    const copy = freeConflictCopyName(relPath, await localDeviceLabel(), new Date(), taken);
+    if (losing.kind === 'binary') {
+      if (!vault.writeNoteBinary) throw new Error('pièces jointes non prises en charge');
+      await vault.writeNoteBinary(copy, losing.base64);
+    } else {
+      await vault.writeNote(copy, losing.content);
+    }
+    taken.add(copy);
+    journal.push(
+      makeJournalEntry('conflict', {
+        path: relPath,
+        detail: `fichier de conflit créé à côté : ${copy} (version écartée conservée)`,
+      }),
+    );
+    try {
+      const note = (await sync.hashVaultTree()).find((n) => n.relPath === copy);
+      if (note) await withTimeout(pushFile(remoteVaultId, ownerId, note, journal), FILE_OP_TIMEOUT_MS, `envoi ${copy}`);
+    } catch (error) {
+      // La copie reste locale : le cycle suivant l'enverra (nouveau fichier).
+      journal.push(makeJournalEntry('info', { path: copy, detail: `copie de conflit pas encore envoyée : ${errorMessage(error)}` }));
+    }
+    return copy;
+  } catch (error) {
+    journal.push(makeJournalEntry('error', { path: relPath, detail: `copie de conflit impossible : ${errorMessage(error)}` }));
+    return null;
+  }
 }
 
 // Restaure un fichier depuis la corbeille synchronisée `.trash/` vers son
@@ -1292,6 +1349,11 @@ async function runLockedCycle(
   if (pushCount > 0) journal.push(makeJournalEntry('upload-start', { detail: `${pushCount} fichier(s)` }));
   if (pullCount > 0) journal.push(makeJournalEntry('download-start', { detail: `${pullCount} fichier(s)` }));
 
+  // Réglage « Résolution des conflits » + chemins déjà pris (pour nommer
+  // une copie « (conflit …) » sans écraser un fichier existant).
+  const conflictResolution = syncSettings.conflictResolution;
+  const takenConflictPaths = new Set<string>([...localByPath.keys(), ...remoteByPath.keys()]);
+
   const actionable = orderedDecisions.filter((d) => d.kind !== 'noop').length;
   let progressDone = 0;
   let lastProgressJournalAt = Date.now();
@@ -1429,10 +1491,13 @@ async function runLockedCycle(
             keepPreviousRef.add(decision.relPath);
             break;
           }
+          // Réglage « Créer un fichier de conflit » : pas de fusion, la
+          // version distante écartée est écrite à côté de la note.
+          const besidePush = conflictStrategyFor(conflictResolution, decision.relPath) === 'conflict-file';
           // Fusion à trois voix d'abord (diff-match-patch) — deux
           // modifications de parties différentes sont réunies, aucune des
           // deux n'est archivée. Repli : gagnant local + perdant archivé.
-          const mergedPushHash = await attemptConflictMerge(
+          const mergedPushHash = besidePush ? null : await attemptConflictMerge(
             remoteVaultId,
             ownerId,
             decision.relPath,
@@ -1449,22 +1514,41 @@ async function runLockedCycle(
           }
           const note = localByPath.get(decision.relPath);
           if (!note) break;
-          const losingRemoteContent = await downloadRemoteText(
-            remoteVaultId,
-            decision.relPath,
-            remoteByPath.get(decision.relPath)?.storageObjectPath,
-          );
-          await backupLosingSide(decision.relPath, losingRemoteContent);
+          const remoteObjectPath = remoteByPath.get(decision.relPath)?.storageObjectPath;
+          const binary = isBinaryAttachmentRelPath(decision.relPath);
+          let losingRemoteContent: string | null = null;
+          let besideCopy: string | null = null;
+          if (besidePush && binary) {
+            const base64 = await downloadRemoteBinary(remoteVaultId, decision.relPath, remoteObjectPath);
+            besideCopy = await writeConflictCopyBeside(remoteVaultId, ownerId, decision.relPath, { kind: 'binary', base64 }, takenConflictPaths, journal);
+            // Copie visible impossible : on ne pousse PAS le local par-dessus
+            // le distant (rien d'écrasé) — conflit rejugé au cycle suivant.
+            if (!besideCopy) {
+              keepPreviousRef.add(decision.relPath);
+              break;
+            }
+          } else {
+            losingRemoteContent = await downloadRemoteText(remoteVaultId, decision.relPath, remoteObjectPath);
+            if (besidePush) {
+              besideCopy = await writeConflictCopyBeside(remoteVaultId, ownerId, decision.relPath, { kind: 'text', content: losingRemoteContent }, takenConflictPaths, journal);
+            }
+            // Copie visible impossible (ou réglage « fusion ») : archivage
+            // caché historique — jamais de perte silencieuse.
+            if (!besideCopy) await backupLosingSide(decision.relPath, losingRemoteContent);
+          }
           // La version distante perdante sert aussi au journal
           // « modification » (+/− caractères de la version conservée).
           await withTimeout(pushFile(remoteVaultId, ownerId, note, journal, losingRemoteContent), FILE_OP_TIMEOUT_MS, `envoi ${note.relPath}`);
           summary.pushed += 1;
           summary.conflicts += 1;
-          journal.push(makeJournalEntry('conflict', { path: decision.relPath, detail: 'version locale conservée, distante archivée' }));
+          journal.push(makeJournalEntry('conflict', { path: decision.relPath, detail: besideCopy ? `version locale conservée, distante à côté (${besideCopy})` : 'version locale conservée, distante archivée' }));
           break;
         }
         case 'conflict-pull-wins': {
-          const mergedPullHash = await attemptConflictMerge(
+          // Réglage « Créer un fichier de conflit » : pas de fusion, la
+          // version locale écartée est écrite à côté de la note.
+          const besidePull = conflictStrategyFor(conflictResolution, decision.relPath) === 'conflict-file';
+          const mergedPullHash = besidePull ? null : await attemptConflictMerge(
             remoteVaultId,
             ownerId,
             decision.relPath,
@@ -1479,7 +1563,8 @@ async function runLockedCycle(
             summary.conflicts += 1;
             break;
           }
-          const losingLocalContent = await bridges.vault.readNote(decision.relPath);
+          const binaryPull = isBinaryAttachmentRelPath(decision.relPath);
+          const losingLocalContent = binaryPull && besidePull ? null : await bridges.vault.readNote(decision.relPath);
           // Jamais l'archivage d'un fichier en cours d'édition :
           // même garde que le pull simple ci-dessus.
           if (hotPaths.has(decision.relPath)) {
@@ -1489,12 +1574,29 @@ async function runLockedCycle(
             keepPreviousRef.add(decision.relPath);
             break;
           }
-          await backupLosingSide(decision.relPath, losingLocalContent);
+          let besideCopyPull: string | null = null;
+          if (besidePull) {
+            if (binaryPull) {
+              if (!bridges.vault.readNoteBinary) throw new Error('Les pièces jointes ne sont pas prises en charge par cet appareil.');
+              const base64 = await bridges.vault.readNoteBinary(decision.relPath);
+              besideCopyPull = await writeConflictCopyBeside(remoteVaultId, ownerId, decision.relPath, { kind: 'binary', base64 }, takenConflictPaths, journal);
+            } else if (losingLocalContent !== null) {
+              besideCopyPull = await writeConflictCopyBeside(remoteVaultId, ownerId, decision.relPath, { kind: 'text', content: losingLocalContent }, takenConflictPaths, journal);
+            }
+            if (!besideCopyPull) {
+              // Copie visible impossible : ne PAS écraser le local par le
+              // distant — conflit rejugé au cycle suivant.
+              keepPreviousRef.add(decision.relPath);
+              break;
+            }
+          } else if (losingLocalContent !== null) {
+            await backupLosingSide(decision.relPath, losingLocalContent);
+          }
           await withTimeout(pullFile(remoteVaultId, decision.relPath, remoteByPath.get(decision.relPath)?.storageObjectPath), FILE_OP_TIMEOUT_MS, `réception ${decision.relPath}`);
           pulledPaths.add(decision.relPath);
           summary.pulled += 1;
           summary.conflicts += 1;
-          journal.push(makeJournalEntry('conflict', { path: decision.relPath, detail: 'version distante conservée, locale archivée' }));
+          journal.push(makeJournalEntry('conflict', { path: decision.relPath, detail: besideCopyPull ? `version distante conservée, locale à côté (${besideCopyPull})` : 'version distante conservée, locale archivée' }));
           break;
         }
       }

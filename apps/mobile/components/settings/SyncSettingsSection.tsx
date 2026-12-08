@@ -13,10 +13,8 @@ import {
 } from '../../lib/sync/syncSettings';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { SettingsToggle } from './SettingsToggle';
-import { MergeLinkDialog, type MergeChoice } from '../dialogs/MergeLinkDialog';
-import { listRemoteVaults } from '../../lib/sync/cloud';
-import type { RemoteVaultSummary } from '../../lib/sync/syncTypes';
-import { remotesNeedingMerge } from '../../lib/sync/linkGate';
+import { CONFLICT_RESOLUTION_OPTIONS } from '../../lib/sync/conflictResolution';
+import { ConflictResolutionPicker } from './ConflictResolutionPicker';
 import { VaultSwitcherSection } from './VaultSwitcherSection';
 import { settingsStyles as s } from './settingsStyles';
 
@@ -48,36 +46,14 @@ export function SyncSettingsSection() {
     saveSyncSettings(next);
   };
 
-  // « Reprendre » après une mise à jour : si un coffre lié a déjà des
-  // fichiers dans le cloud, le dialogue de fusion est OBLIGATOIRE
-  // (linkGate.ts) — la reprise enregistre le choix (linkPreference) comme
-  // une liaison. Coffres distants vides : reprise directe.
-  const [resumeMerge, setResumeMerge] = useState<{ remoteIds: string[]; remotes: RemoteVaultSummary[] | null } | null>(null);
-  const requestResume = async () => {
-    const linkedIds = vaults.filter((v) => v.cloudLinked && v.remoteVaultId).map((v) => v.remoteVaultId as string);
-    let remotes: RemoteVaultSummary[] | null = null;
-    try {
-      remotes = await listRemoteVaults();
-    } catch {
-      remotes = null;
-    }
-    const remoteIds = remotesNeedingMerge(linkedIds, remotes);
-    if (remoteIds.length === 0) {
-      resumeSyncAfterUpdate();
-      return;
-    }
-    setResumeMerge({ remoteIds, remotes });
-  };
-  const confirmResume = (choice: MergeChoice) => {
-    const pending = resumeMerge;
-    setResumeMerge(null);
-    if (!pending) return;
-    const current = loadSyncSettings();
-    const linkPreference = { ...current.linkPreference };
-    for (const id of pending.remoteIds) linkPreference[id] = choice;
-    saveSyncSettings({ ...current, pausedAfterUpdate: false, linkPreference });
-  };
-
+  // « Reprendre » après une mise à jour : plus de question « comment
+  // réunir les fichiers ? » (dialogue de fusion). La reprise est directe et
+  // le premier cycle applique le réglage persistant « Résolution des
+  // conflits ». Rien n'est supprimé : le garde-fou anti-suppression massive
+  // et la revue des suppressions distantes restent actifs, et une version
+  // écartée par un conflit est toujours conservée (fusion, archivage ou
+  // fichier de conflit à côté). Aucune priorité (linkPreference) n'est
+  // enregistrée : comportement « Fusionner » de l'ancien dialogue.
   const cardStyle = [s.card, { backgroundColor: theme.surface, borderColor: theme.border }];
   const linked = vaults.filter((v) => v.cloudLinked && v.remoteVaultId);
 
@@ -92,9 +68,9 @@ export function SyncSettingsSection() {
           <View style={{ gap: 8 }}>
             <Text style={[s.hint, { color: theme.text }]}>
               ⏸️ L’app vient d’être mise à jour : la synchronisation est en pause, rien n’est envoyé au cloud. Vos fichiers locaux (ou le cache de l’appareil) restent affichés.
-              Sur ordinateur, reliez à nouveau un coffre distant (une fusion vous sera proposée) ; sur le téléphone, confirmez la reprise.
+              Confirmez la reprise : les conflits seront traités selon le réglage « Résolution des conflits » ci-dessous.
             </Text>
-            <Pressable style={[s.button, { borderColor: theme.accent }]} onPress={() => void requestResume()}>
+            <Pressable style={[s.button, { borderColor: theme.accent }]} onPress={resumeSyncAfterUpdate}>
               <Text style={[s.buttonText, { color: theme.accent }]}>Reprendre la synchronisation</Text>
             </Pressable>
           </View>
@@ -102,6 +78,12 @@ export function SyncSettingsSection() {
         <SettingsToggle label="Synchronisation activée" value={settings.enabled} onChange={(v) => update({ enabled: v })} theme={theme} />
         <SettingsToggle label="Uniquement en Wi-Fi (Android)" value={settings.wifiOnly} onChange={(v) => update({ wifiOnly: v })} theme={theme} />
         <SettingsToggle label="Synchroniser les dossiers vides" value={settings.emptyFolders} onChange={(v) => update({ emptyFolders: v })} theme={theme} />
+        <ConflictResolutionPicker
+          theme={theme}
+          value={settings.conflictResolution}
+          options={CONFLICT_RESOLUTION_OPTIONS}
+          onChange={(v) => update({ conflictResolution: v })}
+        />
       </View>
 
       <View style={cardStyle}>
@@ -133,19 +115,6 @@ export function SyncSettingsSection() {
       )}
 
       <VaultSwitcherSection />
-      {resumeMerge && (
-        <MergeLinkDialog
-          theme={theme}
-          vaultName={vaults.find((v) => v.remoteVaultId === resumeMerge.remoteIds[0])?.name ?? 'coffre local'}
-          remoteName={resumeMerge.remotes?.find((r) => r.id === resumeMerge.remoteIds[0])?.name ?? 'coffre distant'}
-          loadPreview={async () => ({
-            local: null,
-            remote: resumeMerge.remotes?.find((r) => r.id === resumeMerge.remoteIds[0])?.fileCount ?? null,
-          })}
-          onChoose={confirmResume}
-          onCancel={() => setResumeMerge(null)}
-        />
-      )}
     </>
   );
 }
