@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
+import { generateSyntheticVault } from '../search/syntheticVault';
+
 import {
   GRAPH_GROUP_COLORS,
   classifyGraphEntry,
   compileGroupQuery,
   computeGroupMatches,
+  fillGroupMatchCache,
+  type GroupMatchCache,
   createGraphDocResolver,
   createGraphGroup,
   moveGraphGroup,
@@ -209,4 +213,94 @@ describe('classifyGraphEntry (une note à la fois)', () => {
     expect(classifyGraphEntry(entry('Lieux/Grotte.md'), undefined, compiled)).toBe(-1);
     expect(classifyGraphEntry(entry('Persos/X.md'), undefined, compiled)).toBe(0);
   });
+});
+
+//////// Gel à la frappe du nom d'un groupe (reproduction) ///////////////////
+
+// Coffre réaliste : 500 notes accentuées, avec emoji, ~30 Ko chacune
+// (romancière : notes longues). Avant le correctif, CHAQUE pause de frappe
+// évaluait toutes les requêtes sur le fil de l'interface, en listant toutes
+// les occurrences de chaque terme : de 0,4 s (une lettre) à plus de 1,7 s
+// (plusieurs mots) d'interface figée, à chaque pause.
+function bigVault(count = 500) {
+  const notes = generateSyntheticVault(count, 7);
+  const text: Record<string, string> = {};
+  for (const n of notes) text[n.relPath] = `${n.content}\n`.repeat(10);
+  const all = notes.map((n) => entry(n.relPath));
+  return { text, all };
+}
+
+// La séquence de frappe d'un nom de groupe (requêtes partielles comprises).
+const TYPING = ['e', 'er', 'ert', 'tag:', 'tag:#', 'tag:#mag', 'path:', 'path:Pers', '[', '[statut', '[statut:', '"dra', '(', '(dragon', 'line:(', 'e e e e e e'];
+
+describe('frappe du nom d’un groupe sur un grand coffre', () => {
+  it('ne fige jamais : une pause de frappe rend la main à la boucle d’évènements', async () => {
+    const { text, all } = bigVault();
+    const cache: GroupMatchCache = new Map();
+    let done = false;
+    const run = fillGroupMatchCache(all, ['dragon élève cœur'], createGraphDocResolver(text), cache).then(() => {
+      done = true;
+    });
+    // Un traitement synchrone aurait déjà tout terminé ici : on laisse passer
+    // une macro-tâche (évènement clavier / rendu) AVANT la fin du calcul.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(done).toBe(false);
+    await run;
+    expect(cache.get('dragon élève cœur')).toBeInstanceOf(Set);
+  }, 30_000);
+
+  it('toutes les requêtes partielles de la frappe se terminent sans exception', async () => {
+    const { text, all } = bigVault(120);
+    const docOf = createGraphDocResolver(text);
+    for (const q of TYPING) {
+      const cache: GroupMatchCache = new Map();
+      await fillGroupMatchCache(all, [q], docOf, cache);
+      const set = cache.get(q);
+      expect(set === null || set instanceof Set, q).toBe(true);
+    }
+  }, 60_000);
+
+  it('même résultat que l’évaluation synchrone', async () => {
+    const { text, all } = bigVault(80);
+    const docOf = createGraphDocResolver(text);
+    const queries = ['dragon', 'tag:#magie', 'path:Monde', '[statut:fini]', 'dragon -elfe', 'line:(roi couronne)', ''];
+    const cache: GroupMatchCache = new Map();
+    await fillGroupMatchCache(all, queries, docOf, cache);
+    const sync = computeGroupMatches(all, queries, createGraphDocResolver(text));
+    queries.forEach((q, i) => {
+      expect(cache.get(q) ? [...(cache.get(q) as Set<string>)].sort() : cache.get(q)).toEqual(sync[i] ? [...sync[i]!].sort() : sync[i]);
+    });
+  }, 60_000);
+
+  it('n’évalue que la requête modifiée : les autres groupes gardent leur résultat', async () => {
+    const { text, all } = bigVault(60);
+    let reads = 0;
+    const base = createGraphDocResolver(text);
+    const docOf = (e: GraphGroupEntry) => {
+      reads += 1;
+      return base(e);
+    };
+    const cache: GroupMatchCache = new Map();
+    await fillGroupMatchCache(all, ['dragon', 'tag:#magie'], docOf, cache);
+    expect(reads).toBe(120);
+    const firstSet = cache.get('dragon');
+    reads = 0;
+    await fillGroupMatchCache(all, ['dragon', 'tag:#magie', 'tag:#lieu'], docOf, cache);
+    expect(reads).toBe(60);
+    expect(cache.get('dragon')).toBe(firstSet);
+    // Un groupe supprimé est purgé du cache (mémoire bornée).
+    await fillGroupMatchCache(all, ['dragon'], docOf, cache);
+    expect([...cache.keys()]).toEqual(['dragon']);
+  });
+
+  it('un calcul périmé (la frappe continue) est abandonné et ne laisse pas de résultat partiel', async () => {
+    const { text, all } = bigVault(200);
+    const cache: GroupMatchCache = new Map();
+    const control = new AbortController();
+    const run = fillGroupMatchCache(all, ['dragon élève cœur'], createGraphDocResolver(text), cache, { signal: control.signal });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    control.abort();
+    await expect(run).rejects.toMatchObject({ name: 'AbortError' });
+    expect(cache.has('dragon élève cœur')).toBe(false);
+  }, 30_000);
 });

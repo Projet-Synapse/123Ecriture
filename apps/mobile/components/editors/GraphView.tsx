@@ -6,9 +6,10 @@ import { extractWikiLinks } from '../../lib/graph/linkIndex';
 import { SliderField } from '../properties/SliderField';
 import { GraphGroupsEditor } from './GraphGroupsEditor';
 import {
-  computeGroupMatches,
   createGraphDocResolver,
+  fillGroupMatchCache,
   normalizeGraphGroups,
+  type GroupMatchCache,
   resolveGroupColors,
   type GraphGroupEntry,
 } from '../../lib/graph/graphGroups';
@@ -246,10 +247,38 @@ export function GraphView({ theme, onOpenNote }: Props) {
   } | null>(null);
   const entries = useMemo(() => groupSource?.entries ?? [], [groupSource]);
   const queriesKey = JSON.stringify(groups.map((g) => g.query));
-  const groupMatches = useMemo(() => {
-    if (!groupSource || groupSource.entries.length === 0) return [];
-    return computeGroupMatches(groupSource.entries, JSON.parse(queriesKey) as string[], groupSource.docOf);
+  // Correspondances par TEXTE de requête, calculées HORS du rendu : par
+  // tranches de quelques ms (la frappe et le dessin restent fluides), seules
+  // les requêtes nouvelles ou modifiées sont évaluées (les autres groupes
+  // gardent leur couleur), et un calcul périmé est abandonné. Pendant le
+  // calcul, un groupe dont la requête vient de changer n'est simplement pas
+  // coloré. Le cache est propre à un jeu de fichiers (groupSource).
+  const matchCacheRef = useRef<{ source: unknown; cache: GroupMatchCache } | null>(null);
+  const [matchState, setMatchState] = useState<{ source: unknown; byQuery: GroupMatchCache } | null>(null);
+  useEffect(() => {
+    if (!groupSource || groupSource.entries.length === 0) return;
+    if (matchCacheRef.current?.source !== groupSource) matchCacheRef.current = { source: groupSource, cache: new Map() };
+    const cache = matchCacheRef.current.cache;
+    const control = new AbortController();
+    const publish = () => setMatchState({ source: groupSource, byQuery: new Map(cache) });
+    fillGroupMatchCache(
+      groupSource.entries,
+      JSON.parse(queriesKey) as string[],
+      groupSource.docOf,
+      cache,
+      { signal: control.signal },
+      publish,
+    ).then(publish, (error: unknown) => {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      console.error('[graphe] calcul des groupes impossible :', error);
+    });
+    return () => control.abort();
   }, [groupSource, queriesKey]);
+  const groupMatches = useMemo(() => {
+    // Résultats d'un AUTRE jeu de fichiers (coffre rechargé) : ignorés.
+    const byQuery = matchState && matchState.source === groupSource ? matchState.byQuery : null;
+    return groups.map((g) => byQuery?.get(g.query) ?? null);
+  }, [groups, matchState, groupSource]);
   const { colorByPath, counts: groupCounts } = useMemo(
     () => resolveGroupColors(entries.map((e) => e.relPath), groups, groupMatches),
     [entries, groups, groupMatches],
@@ -334,17 +363,31 @@ export function GraphView({ theme, onOpenNote }: Props) {
   };
 
   const q = recherche.trim().toLowerCase();
-  const orphelinIds = new Set(nodes.filter((n) => n.links === 0).map((n) => n.id));
-  const visibles = nodes.filter((n) => (showOrphans || !orphelinIds.has(n.id)) && (!q || n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q)));
-  const visiblesIds = new Set(visibles.map((n) => n.id));
-  const edgesVisibles = edges.filter((e) => visiblesIds.has(e.source) && visiblesIds.has(e.target));
-
-  const bounds = (() => {
-    if (visibles.length === 0) return { minX: -100, minY: -100, maxX: 100, maxY: 100 };
-    const xs = visibles.map((n) => n.x);
-    const ys = visibles.map((n) => n.y);
-    return { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) };
-  })();
+  // Dérivés mémoïsés : un nouveau rendu (changement de préférences à la
+  // validation d'un groupe, zoom…) ne refiltre ni ne recalcule les bornes
+  // des centaines de nœuds si rien de pertinent n'a bougé.
+  const { visibles, visibleById, edgesVisibles, bounds } = useMemo(() => {
+    const orphelinIds = new Set(nodes.filter((n) => n.links === 0).map((n) => n.id));
+    const shown = nodes.filter(
+      (n) =>
+        (showOrphans || !orphelinIds.has(n.id)) &&
+        (!q || n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q)),
+    );
+    const byId = new Map(shown.map((n) => [n.id, n]));
+    const shownEdges = edges.filter((e) => byId.has(e.source) && byId.has(e.target));
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const n of shown) {
+      if (n.x < minX) minX = n.x;
+      if (n.y < minY) minY = n.y;
+      if (n.x > maxX) maxX = n.x;
+      if (n.y > maxY) maxY = n.y;
+    }
+    const box = shown.length === 0 ? { minX: -100, minY: -100, maxX: 100, maxY: 100 } : { minX, minY, maxX, maxY };
+    return { visibles: shown, visibleById: byId, edgesVisibles: shownEdges, bounds: box };
+  }, [nodes, edges, showOrphans, q]);
   const spanX = Math.max(1, bounds.maxX - bounds.minX);
   const spanY = Math.max(1, bounds.maxY - bounds.minY);
   const fitScale = Math.min((width - (panneau ? panneauEffectif + 40 : 80)) / spanX, (height - 150) / spanY, 3);
@@ -410,8 +453,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
           >
             <Svg width="100%" height="100%">
               {edgesVisibles.map((e, i) => {
-                const a = visibles.find((n) => n.id === e.source);
-                const b = visibles.find((n) => n.id === e.target);
+                const a = visibleById.get(e.source);
+                const b = visibleById.get(e.target);
                 if (!a || !b) return null;
                 return (
                   <Line

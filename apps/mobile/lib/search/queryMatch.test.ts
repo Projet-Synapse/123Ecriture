@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { matchDocument, type SearchDoc } from './queryMatch';
+import { documentMatches, matchDocument, type SearchDoc } from './queryMatch';
 import { parseSearchQuery } from './queryParser';
 
 function doc(partial: Partial<SearchDoc> & Pick<SearchDoc, 'relPath'>): SearchDoc {
@@ -90,5 +90,37 @@ describe('matchDocument', () => {
     const r = hit(kyani, 'Luméville');
     expect(r?.offset).toBeGreaterThan(22);
     expect(kyani.body!.slice((r!.offset! - 22), (r!.offset! - 22) + 9)).toMatch(/Luméville/i);
+  });
+});
+
+describe('documentMatches (verdict oui / non)', () => {
+  const docs: SearchDoc[] = [
+    kyani,
+    doc({ relPath: 'Journal/2026-11-28.md', body: 'Journée calme. #journal\n# Bilan\nRien à signaler.', properties: { humeur: 'calme', tags: ['a', 'b'] } }),
+    doc({ relPath: "Idées/L'été 👋.md", body: 'ÉTÉ — dragon et Elfe sous le même titre\n# Suite\nencore', properties: {} }),
+    doc({ relPath: 'Vide.md', body: '' }),
+    doc({ relPath: 'Sans corps.md' }),
+  ];
+  const queries = [
+    'kyani', 'KYANI', 'dragon', 'dragon elfe', 'dragon -elfe', 'licorne OR dragon', 'licorne OR vampire',
+    '"parle aux dragons"', 'path:Journal', 'path:journal OR file:Vide', 'file:Larsson.mdx', 'tag:journal',
+    'tag:#journal', 'tag:', '[statut]', '[statut:brouillon]', '[humeur:calme]', '[tags:b]', '[auteur]',
+    'line:(parle dragons)', 'line:(dragon elfe)', 'section:(vécu elfe)', 'section:(dragon suite)',
+    'line:', 'section:(', 'été', 'ete', 'ÉTÉ', '👋', "l'été", 'e', 'a', ' ', '-', '(dragon', '"', '[', 'OR',
+    '(dragon OR elfe) -kyani', 'dragon (elfe OR luméville)', '-dragon',
+  ];
+
+  it('donne le même verdict que matchDocument sur des requêtes variées (accents, emoji, partielles)', () => {
+    for (const q of queries) {
+      const ast = parseSearchQuery(q).ast;
+      if (!ast) continue;
+      for (const d of docs) {
+        for (const caseSensitive of [false, true]) {
+          expect(documentMatches(d, ast, { caseSensitive }), `${q} / ${d.relPath} / Aa=${caseSensitive}`).toBe(
+            matchDocument(d, ast, { caseSensitive }) !== null,
+          );
+        }
+      }
+    }
   });
 });
