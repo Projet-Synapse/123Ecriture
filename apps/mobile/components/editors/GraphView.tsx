@@ -72,6 +72,7 @@ import { GraphFilterEditor } from './graph/GraphFilterEditor';
 import { GraphNodeMenu } from './graph/GraphNodeMenu';
 import { GraphNodeShape } from './graph/GraphNodeShape';
 import { buildGraphSvg, exportFileName } from '../../lib/graph/graphExport';
+import { baseLook, nodeLook, type NodeLook } from '../../lib/graph/graphHighlight';
 import { GraphViewsEditor } from './graph/GraphViewsEditor';
 import { ShapePicker } from './graph/ShapePicker';
 import { GraphGroupsEditor } from './GraphGroupsEditor';
@@ -161,6 +162,10 @@ import type { Theme } from '../../theme';
 //   • EXPORT SVG (partout) et PNG (web/desktop, rendu du SVG dans un
 //     canvas) : tout le graphe visible, à l'échelle ajustée, écrit à la
 //     racine du coffre (« graphe-AAAA-MM-JJ-HHhMM.svg »).
+//   • NOTE ACTIVE (lib/graph/graphHighlight.ts) : la dernière note ouverte
+//     (vault.getLastOpened) est agrandie, couleur d'accent, cerclée, nom
+//     toujours affiché en gras ; désactivable (« Mettre en évidence la note
+//     active »). Même apparence à l'export et pour le clic (rayon).
 //   • VUES nommées (lib/graph/graphSettings.ts §7, GraphViewsEditor) :
 //     chaque vue garde une copie des réglages ci-dessus et des groupes ;
 //     la choisir remplace les réglages courants (les épingles et le focus
@@ -244,6 +249,24 @@ export function GraphView({ theme, onOpenNote }: Props) {
   const [progress, setProgress] = useState<(GraphLoadProgress & { truncated: boolean; total: number; finished: boolean }) | null>(null);
   const [recherche, setRecherche] = useState('');
   const [exportMsg, setExportMsg] = useState<string | null>(null);
+  // Note ACTIVE (dernière ouverte dans l'éditeur, mémorisée par coffre) :
+  // relue à chaque ouverture du graphe — l'écran des notes et le graphe ne
+  // sont jamais montés ensemble.
+  const [activePath, setActivePath] = useState<string | null>(null);
+  useEffect(() => {
+    const vault = typeof window === 'undefined' ? undefined : window.vault;
+    if (!vault?.getLastOpened) return;
+    let cancelled = false;
+    vault.getLastOpened().then(
+      (relPath) => {
+        if (!cancelled) setActivePath(relPath);
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const { width, height } = useWindowDimensions();
   // Sur téléphone, le panneau de réglages démarre REPLIÉ (à 300 px il
   // masquait la moitié du graphe) — le bouton ⚙ l'ouvre. Sur grand écran
@@ -784,6 +807,12 @@ export function GraphView({ theme, onOpenNote }: Props) {
       global: graphSettings.shape,
     });
 
+  // Apparence finale d'un nœud (taille, couleur, contour) : base + mise en
+  // évidence de la note active (lib/graph/graphHighlight.ts).
+  const highlightActive = graphSettings.highlightActive !== false;
+  const lookOf = (n: GraphNode): NodeLook =>
+    nodeLook(n.id, baseLook(radiusOf(n), colorByPath.get(n.id) ?? folderColor(n.folder)), { activePath, highlightActive }, { accent: theme.accent, text: theme.text });
+
   // EXPORT (lib/graph/graphExport.ts) : tout le graphe visible, à l'échelle
   // « ajustée » (zoom 1, sans déplacement), mêmes formes, couleurs, tailles,
   // opacités et étiquettes qu'à l'écran. Fichier écrit à la racine du coffre.
@@ -815,16 +844,19 @@ export function GraphView({ theme, onOpenNote }: Props) {
         const isMatch = q && (n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q));
         const dimmed = focusDist !== null && !focusDist.has(n.id);
         const inFocus = Boolean(focus?.ids.includes(n.id));
-        const showLabel = inFocus || (!dimmed && (zoom >= textThreshold || Boolean(isMatch) || n.links >= 5));
+        const look = lookOf(n);
+        const showLabel = look.forceLabel || inFocus || (!dimmed && (zoom >= textThreshold || Boolean(isMatch) || n.links >= 5));
         return {
           x: ex(n.x),
           y: ey(n.y),
-          r: radiusOf(n),
+          r: look.r,
           shape: shapeOf(n.id),
-          fill: colorByPath.get(n.id) ?? folderColor(n.folder),
+          fill: look.fill,
+          stroke: look.stroke,
+          strokeWidth: look.strokeWidth,
           opacity: dimmed ? 0.15 : 1,
           label: showLabel ? n.name : undefined,
-          bold: inFocus,
+          bold: inFocus || look.bold,
           pinned: Boolean(graphSettings.pins?.[n.id]),
         };
       }),
@@ -844,7 +876,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
   };
 
   useEffect(() => {
-    hitNodesRef.current = visibles.map((n) => ({ id: n.id, x: toScreenX(n.x), y: toScreenY(n.y), r: radiusOf(n) }));
+    hitNodesRef.current = visibles.map((n) => ({ id: n.id, x: toScreenX(n.x), y: toScreenY(n.y), r: lookOf(n).r }));
   });
 
   return (
@@ -1067,11 +1099,12 @@ export function GraphView({ theme, onOpenNote }: Props) {
                 );
               })}
               {visibles.map((n, index) => {
-                const r = radiusOf(n);
+                const look = lookOf(n);
+                const r = look.r;
                 const isMatch = q && (n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q));
                 const dimmed = focusDist !== null && !focusDist.has(n.id);
                 const inFocus = Boolean(focus?.ids.includes(n.id));
-                const showLabel = inFocus || (!dimmed && (zoom >= textThreshold || Boolean(isMatch) || n.links >= 5));
+                const showLabel = look.forceLabel || inFocus || (!dimmed && (zoom >= textThreshold || Boolean(isMatch) || n.links >= 5));
                 return (
                   <Fragment key={n.id}>
                     {imagesOn && imageUrls.get(n.id) ? (
@@ -1098,8 +1131,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
                           cy={toScreenY(n.y)}
                           r={Math.max(r, 8)}
                           fill="none"
-                          stroke={colorByPath.get(n.id) ?? folderColor(n.folder)}
-                          strokeWidth={2}
+                          stroke={look.stroke ?? colorByPath.get(n.id) ?? folderColor(n.folder)}
+                          strokeWidth={look.strokeWidth ?? 2}
                           opacity={dimmed ? 0.15 : 1}
                         />
                       </>
@@ -1109,7 +1142,9 @@ export function GraphView({ theme, onOpenNote }: Props) {
                         cx={toScreenX(n.x)}
                         cy={toScreenY(n.y)}
                         r={r}
-                        fill={colorByPath.get(n.id) ?? folderColor(n.folder)}
+                        fill={look.fill}
+                        stroke={look.stroke}
+                        strokeWidth={look.strokeWidth}
                         opacity={dimmed ? 0.15 : 1}
                       />
                     )}
@@ -1124,7 +1159,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
                         y={toScreenY(n.y) + 4}
                         fill={theme.text}
                         fontSize={11}
-                        fontWeight={inFocus ? 'bold' : 'normal'}
+                        fontWeight={inFocus || look.bold ? 'bold' : 'normal'}
                         onPress={() => {
                           if (Date.now() - lastDragEnd.current < 250) return;
                           onOpenNote(n.id);
@@ -1373,6 +1408,22 @@ export function GraphView({ theme, onOpenNote }: Props) {
                 <Text style={{ color: theme.text, fontSize: 13 }}>Tout désépingler</Text>
               </Pressable>
             )}
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Mettre en évidence la note active</Text>
+            <Switch
+              value={highlightActive}
+              onValueChange={(on) =>
+                void updateGraphSettings((cur) => {
+                  const next = { ...cur };
+                  if (on) delete next.highlightActive;
+                  else next.highlightActive = false;
+                  return next;
+                })
+              }
+              trackColor={{ false: theme.border, true: theme.accent }}
+              accessibilityLabel="Mettre en évidence la note active"
+            />
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
             <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Images sur les nœuds</Text>

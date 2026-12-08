@@ -17,6 +17,8 @@ export function GraphNodeShape({
   r,
   fill,
   opacity = 1,
+  stroke,
+  strokeWidth,
 }: {
   shape: NodeShape;
   cx: number;
@@ -24,8 +26,11 @@ export function GraphNodeShape({
   r: number;
   fill: string;
   opacity?: number;
+  // Contour (nœud mis en évidence, lib/graph/graphHighlight.ts).
+  stroke?: string;
+  strokeWidth?: number;
 }) {
   const vertices = shapeVertices(shape, cx, cy, r);
-  if (!vertices) return <Circle cx={cx} cy={cy} r={r} fill={fill} opacity={opacity} />;
-  return <Polygon points={verticesToPoints(vertices)} fill={fill} opacity={opacity} />;
+  if (!vertices) return <Circle cx={cx} cy={cy} r={r} fill={fill} opacity={opacity} stroke={stroke} strokeWidth={stroke ? strokeWidth : undefined} />;
+  return <Polygon points={verticesToPoints(vertices)} fill={fill} opacity={opacity} stroke={stroke} strokeWidth={stroke ? strokeWidth : undefined} />;
 }

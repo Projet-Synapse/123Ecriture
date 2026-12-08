@@ -189,3 +189,11 @@ describe('vues nommées', () => {
     expect(newViewId({ views: { [`v${(10).toString(36)}`]: { name: 'x', settings: {}, groups: [] } } }, 10)).toBe('va-2');
   });
 });
+
+describe('highlightActive', () => {
+  it('n\'est gardé que désactivé', () => {
+    expect(normalizeGraphSettings({ highlightActive: false }).highlightActive).toBe(false);
+    expect(normalizeGraphSettings({ highlightActive: true }).highlightActive).toBeUndefined();
+    expect(normalizeGraphSettings({ highlightActive: 'non' }).highlightActive).toBeUndefined();
+  });
+});
