@@ -22,10 +22,12 @@
 //   2. Formes : priorité et modification
 //   3. Épingles
 //   4. Filtre
+//   5. Focus
 //
 //////////////////////////////////////////////////////////////////////////////
 
 import { normalizeGraphFilter, type GraphFilter } from './graphFacets';
+import { normalizeGraphFocus, type GraphFocus } from './graphFocus';
 import { isNodeShape, DEFAULT_NODE_SHAPE, type NodeShape } from './graphShapes';
 import { isLinkSizeFunction, isNodeSizeFunction, type LinkSizeFunction, type NodeSizeFunction } from './graphStats';
 
@@ -45,6 +47,8 @@ export type GraphSettings = {
   // (lib/graph/graphStats.ts). Absent = « voisins » / « uniforme ».
   nodeSize?: NodeSizeFunction;
   linkSize?: LinkSizeFunction;
+  // Mode focus (lib/graph/graphFocus.ts) : notes choisies, profondeur, rendu.
+  focus?: GraphFocus;
 };
 
 export type GraphPin = { x: number; y: number };
@@ -92,6 +96,8 @@ export function normalizeGraphSettings(raw: unknown): GraphSettings {
   if (filter) out.filter = filter;
   if (isNodeSizeFunction(rec.nodeSize) && rec.nodeSize !== 'degree') out.nodeSize = rec.nodeSize;
   if (isLinkSizeFunction(rec.linkSize) && rec.linkSize !== 'uniform') out.linkSize = rec.linkSize;
+  const focus = normalizeGraphFocus(rec.focus);
+  if (focus) out.focus = focus;
   return out;
 }
 
@@ -176,5 +182,15 @@ export function withFilter(settings: GraphSettings, filter: GraphFilter | undefi
   const clean = normalizeGraphFilter(filter);
   if (clean) next.filter = clean;
   else delete next.filter;
+  return next;
+}
+
+//////// 5. Focus ////////////////////////////////////////////////////////
+
+export function withFocus(settings: GraphSettings, focus: GraphFocus | undefined): GraphSettings {
+  const next: GraphSettings = { ...settings };
+  const clean = normalizeGraphFocus(focus);
+  if (clean) next.focus = clean;
+  else delete next.focus;
   return next;
 }
