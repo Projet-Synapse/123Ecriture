@@ -38,6 +38,7 @@ import {
   withGlobalShape,
   withNoteShape,
   withFilter,
+  withFocus,
   withPin,
   withoutPins,
 } from '../../lib/graph/graphSettings';
@@ -61,6 +62,7 @@ import {
   radiusFromNorm,
   type Directed,
 } from '../../lib/graph/graphStats';
+import { focusNeighborhood, toggleFocusNote, type GraphFocus } from '../../lib/graph/graphFocus';
 import { SliderField } from '../properties/SliderField';
 import { ChoiceChips } from './graph/ChoiceChips';
 import { GraphFilterEditor } from './graph/GraphFilterEditor';
@@ -136,6 +138,10 @@ import type { Theme } from '../../theme';
 //     selon le nombre de liens entre les deux notes. Calcul asynchrone par
 //     tranches, débouncé, relancé seulement quand les liens ou la fonction
 //     changent ; échelle bornée.
+//   • FOCUS (lib/graph/graphFocus.ts) : une ou plusieurs notes (menu du nœud)
+//     et leurs voisins jusqu'à 1–3 liens restent nets, le reste est estompé
+//     ou masqué ; bandeau au-dessus du graphe pour régler la profondeur et
+//     sortir (✕, ou Échap sur PC). Persisté dans graphSettings.focus.
 //   • La simulation est bornée (itérations, refroidissement, pas borné) et
 //     avance par tranches : jamais de boucle infinie ni de gel de l'écran.
 //
@@ -471,6 +477,10 @@ export function GraphView({ theme, onOpenNote }: Props) {
   // validation d'un groupe, zoom…) ne refiltre ni ne recalcule les bornes
   // des centaines de nœuds si rien de pertinent n'a bougé.
   const graphFilter = graphSettings.filter;
+  const focus = graphSettings.focus;
+  const focusDist = useMemo(() => (focus ? focusNeighborhood(focus.ids, edges, focus.depth) : null), [focus, edges]);
+  const hideOutOfFocus = Boolean(focusDist && focus?.mode === 'hide');
+  const setFocus = (next: GraphFocus | undefined) => void updateGraphSettings((cur) => withFocus(cur, next));
   const filterOn = isFilterActive(graphFilter);
   const { visibles, visibleById, edgesVisibles, bounds } = useMemo(() => {
     const orphelinIds = new Set(nodes.filter((n) => n.links === 0).map((n) => n.id));
@@ -478,7 +488,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
       (n) =>
         (showOrphans || !orphelinIds.has(n.id)) &&
         (!q || n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q)) &&
-        (!filterOn || noteMatchesFilter(facets.get(n.id), graphFilter)),
+        (!filterOn || noteMatchesFilter(facets.get(n.id), graphFilter)) &&
+        (!hideOutOfFocus || Boolean(focusDist?.has(n.id))),
     );
     const byId = new Map(shown.map((n) => [n.id, n]));
     const shownEdges = edges.filter((e) => byId.has(e.source) && byId.has(e.target));
@@ -494,7 +505,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
     }
     const box = shown.length === 0 ? { minX: -100, minY: -100, maxX: 100, maxY: 100 } : { minX, minY, maxX, maxY };
     return { visibles: shown, visibleById: byId, edgesVisibles: shownEdges, bounds: box };
-  }, [nodes, edges, showOrphans, q, filterOn, facets, graphFilter]);
+  }, [nodes, edges, showOrphans, q, filterOn, facets, graphFilter, hideOutOfFocus, focusDist]);
   const spanX = Math.max(1, bounds.maxX - bounds.minX);
   const spanY = Math.max(1, bounds.maxY - bounds.minY);
   const fitScale = Math.min((width - (panneau ? panneauEffectif + 40 : 80)) / spanX, (height - 150) / spanY, 3);
@@ -559,6 +570,17 @@ export function GraphView({ theme, onOpenNote }: Props) {
   );
   const zoomFromButton = (factor: number) =>
     setView((v) => zoomAtPoint(v, factor, { x: boxSize.current.w / 2, y: boxSize.current.h / 2 }));
+
+  // Échap (PC) : quitte le focus.
+  const focusActive = Boolean(focus);
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !focusActive || typeof document === 'undefined') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') void updateGraphSettings((cur) => withFocus(cur, undefined));
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [focusActive, updateGraphSettings]);
 
   // Molette (web/desktop) : écouteur NATIF non passif (preventDefault doit
   // marcher, sinon la page défile en même temps) ; point de zoom = curseur.
@@ -699,6 +721,40 @@ export function GraphView({ theme, onOpenNote }: Props) {
             <Text style={{ color: theme.textMuted }}>Aucune note dans ce coffre.</Text>
           </View>
         ) : (
+          <>
+          {focus && (
+            <View
+              accessibilityLabel="Bandeau du focus"
+              style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginHorizontal: 12, marginBottom: 6 }}
+            >
+              <Text numberOfLines={1} style={{ color: theme.text, fontSize: 12, fontWeight: '600', flexShrink: 1 }}>
+                🎯 Focus : {focus.ids.map((id) => id.slice(id.lastIndexOf('/') + 1).replace(/\.(md|markdown)$/i, '')).join(', ')}
+              </Text>
+              <Text style={{ color: theme.textMuted, fontSize: 12 }}>Profondeur</Text>
+              {[1, 2, 3].map((d) => (
+                <Pressable
+                  key={d}
+                  onPress={() => setFocus({ ...focus, depth: d })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Profondeur ${d}`}
+                  accessibilityState={{ selected: focus.depth === d }}
+                  style={[styles.focusChip, { borderColor: focus.depth === d ? theme.accent : theme.border, backgroundColor: focus.depth === d ? theme.accent : 'transparent' }]}
+                >
+                  <Text style={{ color: focus.depth === d ? '#ffffff' : theme.text, fontSize: 12 }}>{d}</Text>
+                </Pressable>
+              ))}
+              <Pressable
+                onPress={() => setFocus({ ...focus, mode: focus.mode === 'dim' ? 'hide' : 'dim' })}
+                accessibilityRole="button"
+                style={[styles.focusChip, { borderColor: theme.border }]}
+              >
+                <Text style={{ color: theme.text, fontSize: 12 }}>{focus.mode === 'dim' ? 'Masquer le reste' : 'Estomper le reste'}</Text>
+              </Pressable>
+              <Pressable onPress={() => setFocus(undefined)} accessibilityRole="button" accessibilityLabel="Quitter le focus" style={[styles.focusChip, { borderColor: theme.border }]}>
+                <Text style={{ color: theme.text, fontSize: 12 }}>✕ Quitter</Text>
+              </Pressable>
+            </View>
+          )}
           <View
             ref={setBox}
             style={[
@@ -819,6 +875,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
                 const a = visibleById.get(e.source);
                 const b = visibleById.get(e.target);
                 if (!a || !b) return null;
+                const edgeDimmed = focusDist !== null && !(focusDist.has(e.source) && focusDist.has(e.target));
                 return (
                   <Line
                     key={i}
@@ -828,14 +885,16 @@ export function GraphView({ theme, onOpenNote }: Props) {
                     y2={toScreenY(b.y)}
                     stroke="#c98a9a"
                     strokeWidth={linkWidth * linkFactor(linkSizeFn, pairCount(linkStats.directed, e.source, e.target))}
-                    opacity={0.55}
+                    opacity={edgeDimmed ? 0.08 : 0.55}
                   />
                 );
               })}
               {visibles.map((n) => {
                 const r = radiusOf(n);
                 const isMatch = q && (n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q));
-                const showLabel = zoom >= textThreshold || Boolean(isMatch) || n.links >= 5;
+                const dimmed = focusDist !== null && !focusDist.has(n.id);
+                const inFocus = Boolean(focus?.ids.includes(n.id));
+                const showLabel = inFocus || (!dimmed && (zoom >= textThreshold || Boolean(isMatch) || n.links >= 5));
                 return (
                   <Fragment key={n.id}>
                     <GraphNodeShape
@@ -844,6 +903,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
                       cy={toScreenY(n.y)}
                       r={r}
                       fill={colorByPath.get(n.id) ?? folderColor(n.folder)}
+                      opacity={dimmed ? 0.15 : 1}
                     />
                     {graphSettings.pins?.[n.id] && (
                       <SvgText x={toScreenX(n.x) + r * 0.5} y={toScreenY(n.y) - r * 0.5} fontSize={10}>
@@ -856,6 +916,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
                         y={toScreenY(n.y) + 4}
                         fill={theme.text}
                         fontSize={11}
+                        fontWeight={inFocus ? 'bold' : 'normal'}
                         onPress={() => {
                           if (Date.now() - lastDragEnd.current < 250) return;
                           onOpenNote(n.id);
@@ -887,6 +948,28 @@ export function GraphView({ theme, onOpenNote }: Props) {
                 </Pressable>
                 <Pressable
                   onPress={() => {
+                    setFocus({ ids: [nodeMenu.id], depth: focus?.depth ?? 1, mode: focus?.mode ?? 'dim' });
+                    setNodeMenu(null);
+                  }}
+                  accessibilityRole="button"
+                >
+                  <Text style={{ color: theme.accent, fontSize: 13 }}>🎯 Se focaliser sur ce nœud</Text>
+                </Pressable>
+                {focus && (
+                  <Pressable
+                    onPress={() => {
+                      setFocus(toggleFocusNote(focus, nodeMenu.id));
+                      setNodeMenu(null);
+                    }}
+                    accessibilityRole="button"
+                  >
+                    <Text style={{ color: theme.accent, fontSize: 13 }}>
+                      {focus.ids.includes(nodeMenu.id) ? 'Retirer du focus' : 'Ajouter au focus'}
+                    </Text>
+                  </Pressable>
+                )}
+                <Pressable
+                  onPress={() => {
                     setPinned(nodeMenu.id, !graphSettings.pins?.[nodeMenu.id]);
                     setNodeMenu(null);
                   }}
@@ -907,6 +990,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
               </GraphNodeMenu>
             )}
           </View>
+          </>
         )}
         {showLegend && groups.some((g, i) => g.query.trim() && groupCounts[i] > 0) && (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingHorizontal: 14, paddingTop: 6 }}>
@@ -1161,6 +1245,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  focusChip: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
   },
   graphBox: {
     flex: 1,

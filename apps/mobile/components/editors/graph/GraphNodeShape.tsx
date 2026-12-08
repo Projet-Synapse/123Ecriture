@@ -16,14 +16,16 @@ export function GraphNodeShape({
   cy,
   r,
   fill,
+  opacity = 1,
 }: {
   shape: NodeShape;
   cx: number;
   cy: number;
   r: number;
   fill: string;
+  opacity?: number;
 }) {
   const vertices = shapeVertices(shape, cx, cy, r);
-  if (!vertices) return <Circle cx={cx} cy={cy} r={r} fill={fill} />;
-  return <Polygon points={verticesToPoints(vertices)} fill={fill} />;
+  if (!vertices) return <Circle cx={cx} cy={cy} r={r} fill={fill} opacity={opacity} />;
+  return <Polygon points={verticesToPoints(vertices)} fill={fill} opacity={opacity} />;
 }

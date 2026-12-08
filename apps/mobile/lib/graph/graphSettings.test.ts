@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyPins, normalizeGraphSettings, resolveNodeShape, withGlobalShape, withNoteShape, withFilter, withPin, withoutPins } from './graphSettings';
+import { applyPins, normalizeGraphSettings, resolveNodeShape, withGlobalShape, withNoteShape, withFilter, withFocus, withPin, withoutPins } from './graphSettings';
 
 describe('normalizeGraphSettings', () => {
   it('lecture tolérante', () => {
@@ -111,5 +111,12 @@ describe('tailles statistiques', () => {
     expect(normalizeGraphSettings({ nodeSize: 'pagerank', linkSize: 'count' })).toEqual({ nodeSize: 'pagerank', linkSize: 'count' });
     expect(normalizeGraphSettings({ nodeSize: 'degree', linkSize: 'uniform' })).toEqual({});
     expect(normalizeGraphSettings({ nodeSize: 'zzz', linkSize: 3 })).toEqual({});
+  });
+});
+
+describe('focus', () => {
+  it('conservé normalisé, retiré quand vide', () => {
+    expect(normalizeGraphSettings({ focus: { ids: ['A.md'], depth: 2 } })).toEqual({ focus: { ids: ['A.md'], depth: 2, mode: 'dim' } });
+    expect(withFocus({ focus: { ids: ['A.md'], depth: 1, mode: 'dim' } }, undefined)).toEqual({});
   });
 });
