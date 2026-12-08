@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { onVaultTreeRefreshed } from '../../lib/storage/vaultTreeEvents';
+import { ensureVaultTreeReady, loadVaultTree, useVaultTreeEntry } from '../../lib/notes/useVaultTree';
+import { explorerEmptyState, vaultTreeStore } from '../../lib/notes/vaultTreeStore';
 import {
   AppState,
   GestureResponderEvent,
@@ -313,12 +314,29 @@ export function NotesScreen({
   }, []);
   const { vaults, switchVault, activeVaultPath: vaultPath } = useVaults();
 
-  const [tree, setTree] = useState<VaultTreeNode[]>([]);
+  // L'arbre vit dans le magasin PARTAGÉ de l'app (lib/notes/vaultTreeStore.ts),
+  // pas dans un état local : cet écran est démonté à chaque changement de
+  // section, et un remontage repartait d'une liste vide + un scan complet du
+  // disque (message « Aucune note » le temps du scan). Ici le remontage
+  // relit simplement l'arbre déjà en mémoire (ou le snapshot de la dernière
+  // session) : affichage immédiat, réconciliation en arrière-plan.
+  const treeEntry = useVaultTreeEntry(vaultPath);
+  const tree = treeEntry.tree;
+  // Quoi afficher quand la liste est vide : « Chargement… » tant que le coffre
+  // n'a pas été lu pour de bon, le message « Aucune note » SEULEMENT pour un
+  // coffre réellement vide après lecture (voir explorerEmptyState).
+  const emptyState = explorerEmptyState(treeEntry);
+  const setTree = useCallback(
+    (next: VaultTreeNode[]) => {
+      if (vaultPath) vaultTreeStore.setTree(vaultPath, next);
+    },
+    [vaultPath],
+  );
   // Miroir de l'arbre pour les effets qui doivent le lire SANS se
   // redéclencher à chaque rafraîchissement (voir l'effet du mode
   // d'ouverture des dossiers, plus bas — re-replier ce que l'utilisatrice
   // a ouvert depuis serait une régression).
-  const treeRef = useRef<VaultTreeNode[]>([]);
+  const treeRef = useRef<VaultTreeNode[]>(tree);
   useEffect(() => {
     treeRef.current = tree;
   }, [tree]);
@@ -393,7 +411,36 @@ export function NotesScreen({
   // L'état INITIAL dépend de la préférence `explorerExpandMode` (Paramètres
   // → Gestion des fichiers) — 'last' (défaut, replis persistés), 'all'
   // (tout déplié), 'none' (tout replié).
-  const [collapsedPaths, setCollapsedPaths] = useState<Set<string>>(new Set());
+  // Dépliage de l'explorateur : repart de la dernière vue de ce coffre
+  // (magasin partagé) au lieu de « tout déplié » — sinon, à chaque retour sur
+  // Notes, tout l'arbre apparaissait déplié le temps de relire les
+  // préférences, puis se repliait (régression visible de #287).
+  const seededCollapsed = treeEntry.collapsed;
+  const seededCollapsedMode = treeEntry.collapsedMode;
+  const [collapsedPaths, setCollapsedPaths] = useState<Set<string>>(() => new Set(seededCollapsed ?? []));
+  // Le coffre actif n'est connu qu'APRÈS le premier rendu (VaultsContext le
+  // charge de façon asynchrone) : le dépliage du coffre est donc réglé
+  // PENDANT le rendu qui voit changer le coffre (motif React « ajuster
+  // l'état au rendu »), pas dans un effet — un effet laisserait peindre une
+  // image « tout déplié » avant de replier.
+  const [collapsedVaultKey, setCollapsedVaultKey] = useState(vaultPath);
+  if (collapsedVaultKey !== vaultPath) {
+    setCollapsedVaultKey(vaultPath);
+    setCollapsedPaths(new Set(seededCollapsed ?? []));
+  }
+  // Mode d'ouverture déjà appliqué par la vue réutilisée (voir l'effet du
+  // changement de mode) : le premier passage ne la recalcule pas.
+  const seededModeRef = useRef<string | null>(seededCollapsed ? seededCollapsedMode : null);
+  // La vue de dépliage n'est publiée dans le magasin qu'une fois la
+  // résolution initiale du coffre terminée (sinon le « new Set() » de
+  // réinitialisation écraserait la dernière vue connue).
+  const collapsedPublishRef = useRef(Boolean(seededCollapsed));
+  // Dossiers REPLIÉS À LA MAIN depuis le montage : seules ces bascules sont
+  // fusionnées avec les replis persistés à la fin du chargement. Une vue
+  // reprise de la dernière session (seed) n'est pas fusionnée : les
+  // préférences font foi (sinon un repli défait depuis un autre appareil
+  // resterait replié ici).
+  const userCollapsedRef = useRef(new Set<string>());
   // Miroir du mode dans une ref : l'effet de chargement de l'arbre (deps
   // [vault, vaultPath]) le lit sans s'abonner à la préférence — la
   // réaction aux changements à chaud vit dans l'effet dédié plus bas.
@@ -659,27 +706,17 @@ export function NotesScreen({
 
 //////// 2. Chargement de l'arborescence et résolutions dérivées ///////////
 
+  // Relit le coffre et publie l'arbre partagé (le résultat est attendu à
+  // jour : une relecture déjà en cours est suivie d'une seconde).
   const refreshTree = useCallback(async () => {
-    if (!vault) return;
-    setTree(await vault.listTree());
-  }, [vault]);
+    if (!vault || !vaultPath) return;
+    await loadVaultTree(vaultPath);
+  }, [vault, vaultPath]);
 
-  // PC : l'arbre est RELU quand la fenêtre reprend le focus — des fichiers
-  // ajoutés depuis l'explorateur Windows pendant que l'app était en
-  // arrière-plan apparaissent au retour (walkTree relit le disque à chaque
-  // appel, pas de cache). Natif : voir rescanVault (parcours SAF).
-  // Natif : arbre affiché depuis le cache d'index, relu après le parcours.
-  useEffect(() => {
-    if (Platform.OS === 'web') return;
-    return onVaultTreeRefreshed(() => void refreshTree());
-  }, [refreshTree]);
-
-  useEffect(() => {
-    if (Platform.OS !== 'web') return;
-    const onFocus = () => void refreshTree();
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [vault, refreshTree]);
+  // Relecture quand la fenêtre reprend le focus (desktop) / quand le
+  // parcours natif se termine (Android) / quand la synchro a rapatrié des
+  // fichiers : tout cela vit désormais dans VaultTreeLoader.tsx (monté au
+  // niveau de l'app), pour que l'arbre reste à jour même hors de cet écran.
 
   useEffect(() => {
     preferencesRef.current = preferences;
@@ -705,7 +742,12 @@ export function NotesScreen({
     // (la fusion "prev" plus bas ne garde que les bascules faites pendant
     // CE chargement).
      
-    setCollapsedPaths(new Set());
+    // Coffre déjà vu : on repart de SA dernière vue de dépliage (jamais de
+    // « tout déplié » même un instant).
+    // (Le dépliage du coffre est déjà réglé au rendu, voir collapsedVaultKey.)
+    const seededFromMemory = vaultTreeStore.getEntry(vaultPath).collapsed !== null;
+    collapsedPublishRef.current = seededFromMemory;
+    userCollapsedRef.current = new Set();
      
     setActiveNote(null);
      
@@ -716,9 +758,12 @@ export function NotesScreen({
     void (async () => {
       let freshTree: VaultTreeNode[] = [];
       try {
-        freshTree = await vault.listTree();
+        // Arbre FIABLE (jamais le snapshot) : déjà chargé en mémoire → aucun
+        // scan du disque (c'est le cas à chaque retour sur Notes) ; sinon on
+        // attend le chargement en cours. L'affichage, lui, n'attend rien :
+        // il montre déjà l'arbre en mémoire ou le snapshot.
+        freshTree = await ensureVaultTreeReady(vaultPath);
         if (cancelled) return;
-        setTree(freshTree);
       } catch (error) {
         console.error('[vault] échec du chargement de l’arborescence :', error);
       }
@@ -748,13 +793,22 @@ export function NotesScreen({
           if (cancelled) return;
           const resolved = resolveExplorerCollapsedPaths(preferencesRef.current.explorerCollapsedRelPaths, legacy);
           setCollapsedPaths((prev) =>
-            collapsedPathsForExpandMode('last', freshTree, resolved.paths, activeRelPath, prev),
+            collapsedPathsForExpandMode(
+              'last',
+              freshTree,
+              resolved.paths,
+              activeRelPath,
+              seededFromMemory ? userCollapsedRef.current : prev,
+            ),
           );
         }
       } catch (error) {
         console.error('[vault] échec du chargement des dossiers repliés :', error);
       }
       if (cancelled) return;
+      // Dépliage résolu : il peut désormais être mémorisé pour le prochain
+      // retour sur cet écran.
+      collapsedPublishRef.current = true;
       // Onglets persistés du coffre — APRES l'arbre (il faut le fraîchir
       // pour écarter les chemins périmés) et APRES les dossiers repliés
       // (l'effet de révélation de la note active, qui déplie ses
@@ -783,6 +837,13 @@ export function NotesScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vault, vaultPath]);
 
+  // Mémorise la vue de dépliage dans le magasin partagé (relue au prochain
+  // montage de cet écran) — seulement une fois la résolution initiale faite.
+  useEffect(() => {
+    if (!vaultPath || !collapsedPublishRef.current) return;
+    vaultTreeStore.setCollapsed(vaultPath, collapsedPaths, preferences.explorerExpandMode);
+  }, [vaultPath, collapsedPaths, preferences.explorerExpandMode]);
+
   // Changement à chaud du mode d'ouverture des dossiers (Paramètres →
   // Gestion des fichiers) — applique le nouvel état à l'arbre AFFICHÉ
   // sans attendre un changement de coffre. `tree` n'est PAS une dépendance
@@ -801,6 +862,16 @@ export function NotesScreen({
       // (règle react-hooks set-state-in-effect).
       await Promise.resolve();
       if (cancelled) return;
+      // Retour sur l'écran avec la vue de dépliage de la dernière session et
+      // le MÊME mode : rien à recalculer (sinon « tous fermés » replierait à
+      // nouveau ce qui a été ouvert à la main avant de changer de section).
+      // Seul le premier passage est concerné : un vrai changement de mode ou
+      // de préférences relit tout comme avant.
+      if (seededModeRef.current !== null) {
+        const seededMode = seededModeRef.current;
+        seededModeRef.current = null;
+        if (seededMode === explorerExpandMode) return;
+      }
       if (explorerExpandMode === 'all' || explorerExpandMode === 'none') {
         setCollapsedPaths(
           collapsedPathsForExpandMode(
@@ -1093,11 +1164,10 @@ export function NotesScreen({
   // vraies métadonnées ; à défaut, ouvre quand même avec un nœud minimal
   // plutôt que d'échouer silencieusement.
   useEffect(() => {
-    if (!vault || !pendingOpenRelPath) return;
+    if (!vault || !vaultPath || !pendingOpenRelPath) return;
     void (async () => {
       try {
-        const freshTree = await vault.listTree();
-        setTree(freshTree);
+        const freshTree = await loadVaultTree(vaultPath);
         const found = findNodeByPath(freshTree, pendingOpenRelPath);
         const noteNode: VaultNoteNode =
           found && found.type === 'note'
@@ -1295,7 +1365,7 @@ export function NotesScreen({
           return;
         }
 
-        const freshTree = await vault.listTree();
+        const freshTree = await ensureVaultTreeReady(vaultPath);
 
         if (preferences.defaultOpenMode === 'specific' && preferences.defaultOpenSpecificPath) {
           const found = findNodeByPath(freshTree, preferences.defaultOpenSpecificPath);
@@ -1786,8 +1856,10 @@ export function NotesScreen({
       const next = new Set(collapsedPaths);
       if (next.has(relPath)) {
         next.delete(relPath);
+        userCollapsedRef.current.delete(relPath);
       } else {
         next.add(relPath);
+        userCollapsedRef.current.add(relPath);
       }
       setCollapsedPaths(next);
       // Persistance immédiate, best-effort — chaque bascule réécrit la
@@ -2205,7 +2277,7 @@ export function NotesScreen({
     // réglage — `handleDrop` lit `preferences.fileSortMode` au moment du
     // DÉPÔT réel, pas besoin que l'effet lui-même en dépende.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vault, tree, performMove]);
+  }, [vault, tree, performMove, setTree]);
 
   // Pose l'attribut HTML `draggable` réel sur chaque ligne — react-native-
   // web 0.21 ne transmet PAS les props inconnues comme `draggable` jusqu'au
@@ -3363,7 +3435,24 @@ export function NotesScreen({
               onNodeLongPress={showContextMenuFor}
               aiLockedPaths={aiLockedPaths}
             />
-            {tree.length === 0 && (
+            {/* Jamais « Aucune note » pendant le chargement : un indicateur
+                discret à la place ; le message vide n'apparaît que pour un
+                coffre réellement vide APRÈS lecture. */}
+            {emptyState === 'loading' && (
+              <Text
+                style={[styles.muted, { color: theme.textMuted, padding: 16 }]}
+                accessibilityRole="progressbar"
+                accessibilityLabel="Chargement du coffre"
+              >
+                Chargement du coffre…
+              </Text>
+            )}
+            {emptyState === 'error' && (
+              <Text style={[styles.muted, { color: theme.textMuted, padding: 16 }]}>
+                Le coffre n’a pas pu être lu. Utilise ↻ pour réessayer.
+              </Text>
+            )}
+            {emptyState === 'empty' && (
               <Text style={[styles.muted, { color: theme.textMuted, padding: 16 }]}>
                 Aucune note pour l’instant. Clic droit ici pour en créer une.
               </Text>
