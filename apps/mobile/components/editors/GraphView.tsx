@@ -71,6 +71,7 @@ import { ChoiceChips } from './graph/ChoiceChips';
 import { GraphFilterEditor } from './graph/GraphFilterEditor';
 import { GraphNodeMenu } from './graph/GraphNodeMenu';
 import { GraphNodeShape } from './graph/GraphNodeShape';
+import { buildGraphSvg, exportFileName } from '../../lib/graph/graphExport';
 import { GraphViewsEditor } from './graph/GraphViewsEditor';
 import { ShapePicker } from './graph/ShapePicker';
 import { GraphGroupsEditor } from './GraphGroupsEditor';
@@ -157,6 +158,9 @@ import type { Theme } from '../../theme';
 //     lien du texte le type « texte ». Cases à cocher pour masquer des
 //     types ; un lien n'est caché que si tous ses types le sont. Affichage
 //     seulement (la simulation garde tous les liens).
+//   • EXPORT SVG (partout) et PNG (web/desktop, rendu du SVG dans un
+//     canvas) : tout le graphe visible, à l'échelle ajustée, écrit à la
+//     racine du coffre (« graphe-AAAA-MM-JJ-HHhMM.svg »).
 //   • VUES nommées (lib/graph/graphSettings.ts §7, GraphViewsEditor) :
 //     chaque vue garde une copie des réglages ci-dessus et des groupes ;
 //     la choisir remplace les réglages courants (les épingles et le focus
@@ -201,6 +205,32 @@ function imageCacheFor(vaultKey: string) {
   return nodeImageCache.cache;
 }
 
+// PNG : rendu du SVG dans un canvas — seulement là où le DOM existe (web et
+// Electron) ; sur mobile, l'export SVG reste disponible.
+const PNG_EXPORT = Platform.OS === 'web' && typeof document !== 'undefined';
+const PNG_SCALE = 2;
+
+function svgToPngBase64(svg: string, width: number, height: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new window.Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(width * PNG_SCALE);
+      canvas.height = Math.round(height * PNG_SCALE);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('canvas indisponible'));
+        return;
+      }
+      ctx.scale(PNG_SCALE, PNG_SCALE);
+      ctx.drawImage(img, 0, 0, width, height);
+      resolve(canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, ''));
+    };
+    img.onerror = () => reject(new Error('rendu du SVG impossible'));
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  });
+}
+
 export function GraphView({ theme, onOpenNote }: Props) {
   const [nodes, setNodes] = useState<GraphNode[]>([]);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
@@ -213,6 +243,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
   const [reloadKey, setReloadKey] = useState(0);
   const [progress, setProgress] = useState<(GraphLoadProgress & { truncated: boolean; total: number; finished: boolean }) | null>(null);
   const [recherche, setRecherche] = useState('');
+  const [exportMsg, setExportMsg] = useState<string | null>(null);
   const { width, height } = useWindowDimensions();
   // Sur téléphone, le panneau de réglages démarre REPLIÉ (à 300 px il
   // masquait la moitié du graphe) — le bouton ⚙ l'ouvre. Sur grand écran
@@ -753,6 +784,65 @@ export function GraphView({ theme, onOpenNote }: Props) {
       global: graphSettings.shape,
     });
 
+  // EXPORT (lib/graph/graphExport.ts) : tout le graphe visible, à l'échelle
+  // « ajustée » (zoom 1, sans déplacement), mêmes formes, couleurs, tailles,
+  // opacités et étiquettes qu'à l'écran. Fichier écrit à la racine du coffre.
+  const exportGraph = async (format: 'svg' | 'png') => {
+    const vault = typeof window === 'undefined' ? undefined : window.vault;
+    if (!vault) return;
+    const fit = frozen?.fit ?? fitScale;
+    const ex = (x: number) => (x - mapMinX) * fit;
+    const ey = (y: number) => (y - mapMinY) * fit;
+    const { svg, width: w, height: h } = buildGraphSvg({
+      background: theme.background,
+      textColor: theme.text,
+      edges: edgesVisibles.flatMap((e) => {
+        const a = visibleById.get(e.source);
+        const b = visibleById.get(e.target);
+        if (!a || !b) return [];
+        const edgeDimmed = focusDist !== null && !(focusDist.has(e.source) && focusDist.has(e.target));
+        return [{
+          x1: ex(a.x),
+          y1: ey(a.y),
+          x2: ex(b.x),
+          y2: ey(b.y),
+          color: '#c98a9a',
+          width: linkWidth * linkFactor(linkSizeFn, pairCount(linkStats.directed, e.source, e.target)),
+          opacity: edgeDimmed ? 0.08 : 0.55,
+        }];
+      }),
+      nodes: visibles.map((n) => {
+        const isMatch = q && (n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q));
+        const dimmed = focusDist !== null && !focusDist.has(n.id);
+        const inFocus = Boolean(focus?.ids.includes(n.id));
+        const showLabel = inFocus || (!dimmed && (zoom >= textThreshold || Boolean(isMatch) || n.links >= 5));
+        return {
+          x: ex(n.x),
+          y: ey(n.y),
+          r: radiusOf(n),
+          shape: shapeOf(n.id),
+          fill: colorByPath.get(n.id) ?? folderColor(n.folder),
+          opacity: dimmed ? 0.15 : 1,
+          label: showLabel ? n.name : undefined,
+          bold: inFocus,
+          pinned: Boolean(graphSettings.pins?.[n.id]),
+        };
+      }),
+    });
+    const name = exportFileName(new Date(), format);
+    try {
+      if (format === 'svg') {
+        await vault.writeNote(name, svg);
+      } else {
+        if (!vault.writeNoteBinary) throw new Error('PNG non disponible ici');
+        await vault.writeNoteBinary(name, await svgToPngBase64(svg, w, h));
+      }
+      setExportMsg(`Enregistré à la racine du coffre : ${name}`);
+    } catch (err) {
+      setExportMsg(`Échec de l’export : ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   useEffect(() => {
     hitNodesRef.current = visibles.map((n) => ({ id: n.id, x: toScreenX(n.x), y: toScreenY(n.y), r: radiusOf(n) }));
   });
@@ -1247,6 +1337,24 @@ export function GraphView({ theme, onOpenNote }: Props) {
               <Switch value={showLegend} onValueChange={setShowLegend} trackColor={{ false: theme.border, true: theme.accent }} />
             </View>
           )}
+
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Exporter</Text>
+            <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+              {(PNG_EXPORT ? (['svg', 'png'] as const) : (['svg'] as const)).map((format) => (
+                <Pressable
+                  key={format}
+                  onPress={() => void exportGraph(format)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Exporter le graphe en ${format.toUpperCase()}`}
+                  style={{ borderRadius: 8, borderWidth: 1, borderColor: theme.border, paddingVertical: 6, paddingHorizontal: 12 }}
+                >
+                  <Text style={{ color: theme.text, fontSize: 13 }}>{format.toUpperCase()}</Text>
+                </Pressable>
+              ))}
+            </View>
+            {exportMsg && <Text style={{ color: theme.textMuted, fontSize: 11 }}>{exportMsg}</Text>}
+          </View>
 
           <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Réglages</Text>
           <View style={{ gap: 6 }}>
