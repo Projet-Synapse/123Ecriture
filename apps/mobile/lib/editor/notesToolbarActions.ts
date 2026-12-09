@@ -275,34 +275,89 @@ export const DEFAULT_NOTES_TOOLBAR_GROUPS: NotesToolbarGroup[] = [
 // Tous les ids de bouton existants (ordre du registre).
 export const NOTES_TOOLBAR_ACTION_IDS: ToolbarActionId[] = NOTES_TOOLBAR_ACTIONS.map((action) => action.id);
 
+// Ordre plat PAR DÉFAUT des versions d'avant les groupes (celui que le
+// process principal Electron et les adaptateurs web/Android écrivent encore
+// dans DEFAULT_PREFERENCES.notesToolbarOrder). Il n'a rien de personnalisé :
+// le traiter comme un choix de l'utilisatrice aplatissait la barre en UN
+// seul groupe « Divers » (voir isUntouchedLegacyOrder).
+const LEGACY_DEFAULT_ORDER_IDS = [
+  'heading-group',
+  'bold',
+  'italic',
+  'code',
+  'quote',
+  'bullet',
+  'numbered',
+  'link',
+  'table',
+] as const;
+
+// Vrai si l'ordre plat est exactement le défaut historique : tous visibles,
+// aucun nom de groupe, même suite d'ids. Dès qu'un bouton est masqué,
+// déplacé ou rangé dans un groupe nommé, c'est une vraie personnalisation
+// et elle est migrée.
+export function isUntouchedLegacyOrder(order: ToolbarItemConfig[]): boolean {
+  return (
+    order.length === LEGACY_DEFAULT_ORDER_IDS.length &&
+    order.every(
+      (item, index) =>
+        (item.id as string) === LEGACY_DEFAULT_ORDER_IDS[index] &&
+        item.visible !== false &&
+        !(item as { group?: string }).group?.trim(),
+    )
+  );
+}
+
 // Migration : construit les groupes depuis l'ANCIEN ordre plat ({id,
 // visible, group?}) — boutons masqués restés hors barre, noms de groupes
 // d'alors devenus de vrais groupes dépliants, boutons nouveaux
 // (attach/undo/redo) ajoutés au dernier groupe. Appelée par
 // PreferencesContext quand la préférence notesToolbarGroups n'existe pas
 // encore sur disque.
+//
+// Cohérence desktop / mobile : sur une installation neuve (ou après
+// « Réinitialiser »), Electron renvoie encore l'ancien ordre plat par
+// défaut au lieu de groupes — on retombe alors sur les GROUPES PAR DÉFAUT,
+// exactement comme web/Android (dont les défauts contiennent déjà les
+// groupes). Sans cela le PC affichait une barre aplatie en un seul groupe
+// « Divers » (avec un bouton fantôme « heading-group »), pas celle de
+// Paramètres sur le téléphone.
 export function migrateNotesToolbarGroups(order: ToolbarItemConfig[] | undefined): NotesToolbarGroup[] {
-  if (!order || order.length === 0) return DEFAULT_NOTES_TOOLBAR_GROUPS.map((group) => ({ ...group, buttons: [...group.buttons] }));
+  if (!order || order.length === 0 || isUntouchedLegacyOrder(order)) {
+    return DEFAULT_NOTES_TOOLBAR_GROUPS.map((group) => ({ ...group, buttons: [...group.buttons] }));
+  }
+  const existing = new Set<string>(NOTES_TOOLBAR_ACTION_IDS);
+  // 'heading-group' (ancien bouton « H ») : éclaté en h1..h6, même
+  // visibilité et même groupe ; tout autre id inconnu est écarté (jamais
+  // d'entrée fantôme).
+  const flat: ToolbarItemConfig[] = order.flatMap((item) =>
+    (item.id as string) === 'heading-group'
+      ? HEADING_ACTIONS.map((heading) => ({ ...item, id: heading.id }))
+      : [item],
+  );
   const groups: NotesToolbarGroup[] = [];
   const byLabel = new Map<string, NotesToolbarGroup>();
+  const placed = new Set<string>();
   const groupFor = (label: string, collapsible: boolean): NotesToolbarGroup => {
-    const existing = byLabel.get(label);
-    if (existing) return existing;
+    const found = byLabel.get(label);
+    if (found) return found;
     const group: NotesToolbarGroup = { id: label.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'groupe', label, collapsible, buttons: [] };
     groups.push(group);
     byLabel.set(label, group);
     return group;
   };
-  for (const item of order) {
+  for (const item of flat) {
+    if (!existing.has(item.id) || placed.has(item.id)) continue;
+    placed.add(item.id);
     if (!item.visible) continue; // masqué → hors barre (réserve Paramètres)
     const oldGroup = (item as { group?: string }).group?.trim();
     const target = oldGroup ? groupFor(oldGroup, true) : groupFor('Divers', false);
-    if (!target.buttons.includes(item.id as ToolbarActionId)) target.buttons.push(item.id as ToolbarActionId);
+    target.buttons.push(item.id as ToolbarActionId);
   }
   // Boutons inconnus de l'ancien ordre (nouveautés de version) : dernier
   // groupe, visibles — un futur bouton doit apparaître plutôt que manquer.
   for (const action of NOTES_TOOLBAR_ACTIONS) {
-    if (!groups.some((group) => group.buttons.includes(action.id))) {
+    if (!placed.has(action.id)) {
       const last = groups[groups.length - 1];
       if (last) last.buttons.push(action.id);
       else groups.push({ id: 'divers', label: 'Divers', collapsible: false, buttons: [action.id] });
