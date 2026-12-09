@@ -68,6 +68,7 @@ import { createRendererEllieVault } from '../../lib/ai/ellieVault';
 import { normalizeGraphGroups } from '../../lib/graph/graphGroups';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import type { Theme } from '../../theme';
+import { EllieModelPicker } from './EllieModelPicker';
 import { EllieNotePicker } from './EllieNotePicker';
 import { EllieProcessView } from './EllieProcessView';
 import { NoteRenderer } from './NoteRenderer';
@@ -194,7 +195,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
   const isPage = variant === 'page';
   const { width: windowWidth } = useWindowDimensions();
   const wide = isPage && windowWidth >= PAGE_WIDE_BREAKPOINT;
-  const { preferences } = usePreferences();
+  const { preferences, setAiChat } = usePreferences();
   const gateway = useMemo(() => normalizeAiGateway(preferences.aiGateway), [preferences.aiGateway]);
   const chat = useMemo(() => normalizeAiChat(preferences.aiChat), [preferences.aiChat]);
   const locked = useMemo(() => preferences.aiLockedPaths ?? [], [preferences.aiLockedPaths]);
@@ -870,6 +871,8 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                   void loadVaultNotes();
                 }}
               />
+              <View style={styles.composerSpacer} />
+              <EllieModelPicker theme={theme} chat={chat} onSelect={(model) => void setAiChat({ ...chat, model })} />
               {busyHere ? (
                 <EllieBtn theme={theme} label="Stop" a11y="Arrêter la réponse" onPress={stop} />
               ) : (
@@ -928,6 +931,7 @@ const styles = StyleSheet.create({
   include: { paddingHorizontal: 10, paddingVertical: 6 },
   composer: { borderTopWidth: 1, padding: 8, gap: 8 },
   composerRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
+  composerSpacer: { flex: 1 },
   input: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, minHeight: 44, maxHeight: 120, fontSize: 14 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 999, paddingVertical: 3, paddingHorizontal: 8, maxWidth: '100%' },
