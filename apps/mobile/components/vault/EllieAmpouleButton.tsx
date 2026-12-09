@@ -26,7 +26,7 @@ export function EllieAmpouleButton({ theme, disabled, analyzing, disabledReason,
     ? 'Analyse en cours, toucher pour annuler'
     : blocked
       ? (disabledReason ?? 'Analyse indisponible')
-      : 'Demander à Ellie d’analyser cette note';
+      : "Demander à l'Assistant d’analyser cette note";
   return (
     <Pressable
       onPress={onPress}

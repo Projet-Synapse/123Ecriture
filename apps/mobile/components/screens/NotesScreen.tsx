@@ -30,7 +30,7 @@ import { aiLockMenuItem, normalizeLockedPaths } from '../../lib/ai/aiLock';
 import { normalizeAiGateway } from '../../lib/ai/aiPolicy';
 import { runEllieTurn } from '../../lib/ai/ellieChat';
 import { resolveEllieHttp } from '../../lib/ai/ellieClient';
-import { normalizeAiChat } from '../../lib/ai/ellieSettings';
+import { assistantSubject, normalizeAiChat } from '../../lib/ai/ellieSettings';
 import {
   canRequestEllieAnalysis,
   ELLIE_ANALYZE_PROMPT,
@@ -2770,7 +2770,7 @@ export function NotesScreen({
       if (ctrl.signal.aborted) return;
       const toasts = ellieAnalysisToasts(parseEllieAnalysis(result.content));
       if (toasts.length === 0) {
-        notify({ type: 'info', message: `${chat.name} n’a pas proposé d’amélioration.` });
+        notify({ type: 'info', message: `${assistantSubject(chat.name)} n’a pas proposé d’amélioration.` });
         return;
       }
       toasts.forEach((toast, i) => {
@@ -3639,7 +3639,7 @@ export function NotesScreen({
                     }
                   }}
                   style={styles.sidebarToggle}
-                  accessibilityLabel="Parler avec Ellie"
+                  accessibilityLabel="Parler avec l'Assistant"
                 >
                   <Text style={{ color: ellieSheetOpen || (sidebarOpen && sidebarTab === 'ellie') ? theme.accent : theme.textMuted }}>💬</Text>
                 </Pressable>
@@ -4106,8 +4106,8 @@ export function NotesScreen({
                 <Modal visible={ellieSheetOpen} animationType="slide" onRequestClose={() => setEllieSheetOpen(false)}>
                   <View style={{ flex: 1, backgroundColor: theme.background }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: theme.border }}>
-                      <Text style={{ color: theme.text, fontWeight: '700' }}>Ellie</Text>
-                      <Pressable onPress={() => setEllieSheetOpen(false)} accessibilityLabel="Fermer Ellie" style={styles.sidebarToggle}>
+                      <Text style={{ color: theme.text, fontWeight: '700' }}>Assistant</Text>
+                      <Pressable onPress={() => setEllieSheetOpen(false)} accessibilityLabel="Fermer l'Assistant" style={styles.sidebarToggle}>
                         <Text style={{ color: theme.textMuted }}>Fermer</Text>
                       </Pressable>
                     </View>

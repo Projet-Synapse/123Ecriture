@@ -89,7 +89,7 @@ export function ellieAnalysisToasts(analysis: EllieAnalysis, maxToasts = MAX_TOA
   }
   if (overflow) {
     toasts.push({
-      message: `… et ${suggestions.length - shown.length} autres suggestions — ouvrir dans Ellie`,
+      message: `… et ${suggestions.length - shown.length} autres suggestions — ouvrir dans l'Assistant`,
       body: suggestions.map((s) => `- ${s}`).join('\n'),
     });
   }

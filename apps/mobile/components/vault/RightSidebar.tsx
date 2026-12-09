@@ -28,7 +28,7 @@ const TABS: SidebarTabConfig[] = [
   { id: 'properties', icon: '🏷️', label: 'Propriétés' },
   { id: 'occurrences', icon: '🔤', label: 'Occurrences' },
   { id: 'outline', icon: '📑', label: 'Plan' },
-  { id: 'ellie', icon: '💬', label: 'Ellie' },
+  { id: 'ellie', icon: '💬', label: 'Assistant' },
 ];
 
 type Props = {

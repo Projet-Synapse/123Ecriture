@@ -101,7 +101,7 @@ describe('ellieAnalysisToasts', () => {
     expect(four.map((t) => t.message)).toEqual(['A', 'B', 'C', 'D']);
     const five = ellieAnalysisToasts({ commentary: null, suggestions: ['A', 'B', 'C', 'D', 'E'] });
     expect(five).toHaveLength(MAX_TOASTS);
-    expect(five.map((t) => t.message)).toEqual(['A', 'B', 'C', '… et 2 autres suggestions — ouvrir dans Ellie']);
+    expect(five.map((t) => t.message)).toEqual(['A', 'B', 'C', '… et 2 autres suggestions — ouvrir dans l\'Assistant']);
     expect(five[3].body).toContain('- E');
   });
 
@@ -116,7 +116,7 @@ describe('ellieAnalysisToasts', () => {
     expect(toasts.map((t) => t.message).slice(1)).toEqual([
       'Clarifier le titre',
       'Couper le second paragraphe',
-      '… et 2 autres suggestions — ouvrir dans Ellie',
+      '… et 2 autres suggestions — ouvrir dans l\'Assistant',
     ]);
   });
 

@@ -34,7 +34,7 @@ import {
   type EllieRuntimeSnapshot,
 } from '../../lib/ai/ellieRuntime';
 import { getEllieSessionConversation, resolveInitialConversation, setEllieSessionConversation } from '../../lib/ai/ellieSession';
-import { normalizeAiChat } from '../../lib/ai/ellieSettings';
+import { assistantSubject, assistantWithArticle, normalizeAiChat } from '../../lib/ai/ellieSettings';
 import { subscribeEllieSuggestion } from '../../lib/ai/ellieSuggestions';
 import {
   ELLIE_DRAFTS_PATH,
@@ -569,7 +569,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
         <Text style={[styles.title, { color: theme.text }]}>{chat.name}</Text>
         <Text style={{ color: theme.textMuted, fontSize: 13, lineHeight: 20 }}>
           Active l’IA dans Paramètres → 🤖 IA / Passerelle (« Activer la passerelle IA ») pour parler avec{' '}
-          {chat.name}. Tu pourras alors lui demander d’explorer tes notes, toujours en lecture seule.
+          {assistantWithArticle(chat.name)}. Tu pourras alors lui demander d’explorer tes notes, toujours en lecture seule.
         </Text>
         {onOpenSettings ? <EllieBtn theme={theme} label="Ouvrir les paramètres" accent onPress={onOpenSettings} /> : null}
       </View>
@@ -672,7 +672,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
           <ScrollView ref={scrollRef} style={styles.thread} contentContainerStyle={styles.threadContent} onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}>
             {isPage && active.messages.length === 0 && !busyHere && (
               <Text style={{ color: theme.textMuted, fontSize: 13, lineHeight: 20, padding: 4 }}>
-                Écris à {chat.name} ci-dessous, ou joins une note avec 📎. Elle lit tes notes en lecture seule (verrous 🔒 et autorisations de la
+                Écris à {assistantWithArticle(chat.name)} ci-dessous, ou joins une note avec 📎. Tes notes sont lues en lecture seule (verrous 🔒 et autorisations de la
                 passerelle respectés) et ne modifie rien sans ton clic sur « Insérer dans la note ».
               </Text>
             )}
@@ -693,7 +693,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 {regeneratingThis ? (
                   <View style={styles.whoRow}>
                     <ActivityIndicator size="small" color={theme.accent} />
-                    <Text style={[styles.who, { color: theme.textMuted }]}>{chat.name} écrit…</Text>
+                    <Text style={[styles.who, { color: theme.textMuted }]}>{assistantSubject(chat.name)} écrit…</Text>
                   </View>
                 ) : (
                   <Text style={[styles.who, { color: theme.textMuted }]}>{msg.role === 'user' ? 'Toi' : chat.name}</Text>
@@ -776,7 +776,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
               <View style={[styles.bubble, { borderColor: theme.border, backgroundColor: theme.background }]}>
                 <View style={styles.whoRow}>
                   <ActivityIndicator size="small" color={theme.accent} />
-                  <Text style={[styles.who, { color: theme.textMuted }]}>{chat.name} écrit…</Text>
+                  <Text style={[styles.who, { color: theme.textMuted }]}>{assistantSubject(chat.name)} écrit…</Text>
                 </View>
                 <EllieProcessView
                   theme={theme}
@@ -795,7 +795,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
           {error ? <Text style={[styles.error, { color: theme.danger }]}>{error}</Text> : null}
           {busyElsewhere ? (
             <View style={styles.composerRow}>
-              <Text style={[styles.error, { color: theme.textMuted, flex: 1 }]}>{chat.name} écrit encore dans une autre conversation.</Text>
+              <Text style={[styles.error, { color: theme.textMuted, flex: 1 }]}>{assistantSubject(chat.name)} écrit encore dans une autre conversation.</Text>
               <EllieBtn theme={theme} label="Stop" a11y="Arrêter la réponse" onPress={stop} />
             </View>
           ) : null}
@@ -850,7 +850,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 else setCursor(value.length);
               }}
               onSelectionChange={(event) => setCursor(event.nativeEvent.selection.end)}
-              placeholder={isPage ? `Écrire à ${chat.name}… (Entrée pour envoyer, Maj+Entrée pour un retour à la ligne, [[ pour joindre une note)` : `Écrire à ${chat.name}… ([[ pour joindre une note)`}
+              placeholder={isPage ? `Écrire à ${assistantWithArticle(chat.name)}… (Entrée pour envoyer, Maj+Entrée pour un retour à la ligne, [[ pour joindre une note)` : `Écrire à ${assistantWithArticle(chat.name)}… ([[ pour joindre une note)`}
               placeholderTextColor={theme.textMuted}
               multiline
               editable={!busyHere}
