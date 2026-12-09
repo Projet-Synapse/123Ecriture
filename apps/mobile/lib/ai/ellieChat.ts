@@ -151,7 +151,7 @@ export function buildEllieSystemPrompt(
   noteDeniedReason?: string,
   attachmentsBlock?: string,
 ): string {
-  const base = settings.systemPrompt.trim() || 'Tu es Ellie, une assistante d’écriture en lecture seule.';
+  const base = settings.systemPrompt.trim() || 'Tu es l\'Assistant, un assistant d’écriture en lecture seule.';
   const parts = [base];
   if (noteDeniedReason) {
     parts.push(`La note ouverte n’a pas été jointe : ${noteDeniedReason}`);
@@ -386,7 +386,7 @@ export async function runEllieTurn(options: {
           toolsUnsupported.add(key);
           mode = 'text';
           messages[0] = { role: 'system', content: systemFor() };
-          notices.push(`Le modèle « ${options.settings.model} » n’a pas d’outils natifs : Ellie les appelle en texte (moins fiable).`);
+          notices.push(`Le modèle « ${options.settings.model} » n’a pas d’outils natifs : l'Assistant les appelle en texte (moins fiable).`);
           continue;
         }
         throw error;

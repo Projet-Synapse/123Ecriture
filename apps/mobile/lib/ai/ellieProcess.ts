@@ -178,7 +178,7 @@ registerStepPresenter('list_files', {
       return {
         status: 'done',
         label: `${LIST_PREFIX}${where} → introuvable`,
-        detail: t.entries?.length ? 'Dossiers proches proposés à Ellie' : 'Dossier introuvable, vide ou non accessible',
+        detail: t.entries?.length ? 'Dossiers proches proposés à l\'Assistant' : 'Dossier introuvable, vide ou non accessible',
         ...link,
         ...entriesOf(t),
       };
@@ -219,7 +219,7 @@ registerStepPresenter('read_file', {
       return {
         status: 'error',
         label: `${READ_PREFIX}${target} → introuvable`,
-        detail: t.entries?.length ? 'Notes aux noms proches proposées à Ellie' : undefined,
+        detail: t.entries?.length ? 'Notes aux noms proches proposées à l\'Assistant' : undefined,
         ...entriesOf(t),
       };
     }
@@ -354,6 +354,12 @@ export function toStoredProcess(live: { steps: readonly EllieStep[]; reasoning?:
   return out;
 }
 
+// Démarches enregistrées avant le renommage « Ellie » → « Assistant » :
+// on affiche le nouveau nom, sans réécrire le fichier.
+function renameLegacyEllieDetail(detail: string): string {
+  return detail.replace(/\bpropos(és|ées) à Ellie\b/, "propos$1 à l'Assistant");
+}
+
 // Lecture tolérante d'un fichier de conversations (ellieStore.ts).
 export function parseStoredProcess(raw: unknown): EllieStoredProcess | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
@@ -369,7 +375,7 @@ export function parseStoredProcess(raw: unknown): EllieStoredProcess | undefined
         id: typeof s.id === 'string' ? s.id : `s${steps.length + 1}`,
         kind: KINDS.includes(s.kind as EllieStepKind) ? (s.kind as EllieStepKind) : 'other',
         label: clip(s.label, LABEL_MAX),
-        detail: typeof s.detail === 'string' && s.detail.trim() ? clip(s.detail, DETAIL_MAX) : undefined,
+        detail: typeof s.detail === 'string' && s.detail.trim() ? clip(renameLegacyEllieDetail(s.detail), DETAIL_MAX) : undefined,
         status: STATUSES.includes(s.status as EllieStepStatus) && s.status !== 'running' ? (s.status as EllieStepStatus) : 'done',
         ...(typeof s.path === 'string' && s.path.trim() ? { path: clip(s.path, PATH_MAX), folder: s.folder === true } : {}),
         ...(entries.length > 0 ? { entries } : {}),

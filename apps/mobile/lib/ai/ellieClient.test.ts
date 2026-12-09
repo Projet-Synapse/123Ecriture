@@ -19,7 +19,12 @@ import {
   type EllieHttp,
 } from './ellieClient';
 import {
+  assistantOf,
+  assistantSubject,
+  assistantWithArticle,
   DEFAULT_AI_CHAT,
+  DEFAULT_ELLIE_SYSTEM_PROMPT,
+  LEGACY_ELLIE_SYSTEM_PROMPT,
   normalizeAiChat,
   normalizeEllieBaseUrl,
   openaiFrequencyPenalty,
@@ -27,7 +32,7 @@ import {
 
 describe('ellieSettings', () => {
   it('normalise les défauts et refuse une URL invalide', () => {
-    expect(normalizeAiChat(undefined).name).toBe('Ellie');
+    expect(normalizeAiChat(undefined).name).toBe('Assistant');
     expect(normalizeAiChat({ provider: 'openai', baseUrl: ' http://127.0.0.1:1234/v1 ', model: 'qwen' }).provider).toBe('openai');
     expect(normalizeEllieBaseUrl('http://127.0.0.1:11434/v1/')).toBe('http://127.0.0.1:11434');
     expect(() => normalizeEllieBaseUrl('not-a-url')).toThrow(/URL invalide/);
@@ -419,5 +424,29 @@ describe('réglages raisonnement et recherche web', () => {
       webSearch: 'searxng',
       searxngUrl: 'http://192.168.1.2:8080',
     });
+  });
+});
+
+describe('renommage Ellie → Assistant', () => {
+  it('lit l’ancien nom par défaut « Ellie » comme « Assistant », garde un nom personnalisé', () => {
+    expect(normalizeAiChat({ name: 'Ellie' }).name).toBe('Assistant');
+    expect(normalizeAiChat({ name: '  ' }).name).toBe('Assistant');
+    expect(normalizeAiChat({ name: 'Nova' }).name).toBe('Nova');
+  });
+
+  it('remplace l’ancien prompt système par défaut, garde un prompt personnalisé', () => {
+    expect(normalizeAiChat({ systemPrompt: LEGACY_ELLIE_SYSTEM_PROMPT }).systemPrompt).toBe(DEFAULT_ELLIE_SYSTEM_PROMPT);
+    expect(DEFAULT_ELLIE_SYSTEM_PROMPT).not.toMatch(/Ellie/);
+    expect(normalizeAiChat({ systemPrompt: 'Tu es Marnus.' }).systemPrompt).toBe('Tu es Marnus.');
+  });
+
+  it('ajoute l’article pour « Assistant », pas pour un nom personnalisé', () => {
+    expect(assistantSubject('Assistant')).toBe("L'Assistant");
+    expect(assistantWithArticle('Assistant')).toBe("l'Assistant");
+    expect(assistantOf('Assistant')).toBe("de l'Assistant");
+    expect(assistantSubject('Nova')).toBe('Nova');
+    expect(assistantWithArticle('Nova')).toBe('Nova');
+    expect(assistantOf('Nova')).toBe('de Nova');
+    expect(assistantOf('Alice')).toBe("d'Alice");
   });
 });

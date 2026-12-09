@@ -20,7 +20,7 @@ export type AiChatSettings = {
   // Sans slash final, avec ou sans `/v1` (normalisé).
   baseUrl: string;
   model: string;
-  // Nom affiché (défaut « Ellie »).
+  // Nom affiché (défaut « Assistant »).
   name: string;
   systemPrompt: string;
   // Option par défaut du panneau : joindre la note ouverte au message.
@@ -49,9 +49,14 @@ export const WEB_SEARCH_PROVIDERS: EllieWebSearchProvider[] = ['off', 'duckduckg
 
 export const DEFAULT_ELLIE_URL = 'http://127.0.0.1:11434';
 export const DEFAULT_ELLIE_MODEL = 'qwen3:8b';
-export const DEFAULT_ELLIE_NAME = 'Ellie';
+// Nom affiché par défaut (avant : « Ellie »). L'ancien défaut enregistré
+// dans les préférences est lu comme « Assistant » (voir normalizeAiChat).
+export const DEFAULT_ELLIE_NAME = 'Assistant';
+export const LEGACY_ELLIE_NAME = 'Ellie';
 
-export const DEFAULT_ELLIE_SYSTEM_PROMPT = `Tu es Ellie, l'assistante d'écriture de cette utilisatrice dans 123Écriture. Tu l'aides à penser, structurer, relire et explorer ses notes. Tu as accès en lecture seule au coffre (outils list_files, read_file, search), à ses tâches, à son calendrier et à la vue graphique de ses notes (liens entre notes), et, si elle l'a activée, à la recherche web (web_search). Quand tu t'appuies sur une note, cite-la en [[Nom]]. Tu n'écris jamais directement dans les fichiers : tu proposes des passages, qu'elle pourra copier ou insérer d'un clic. Réponds en français, clairement et sans pathos. Si une information est dans le coffre, cherche-la plutôt que d'inventer.`;
+export const LEGACY_ELLIE_SYSTEM_PROMPT = `Tu es Ellie, l'assistante d'écriture de cette utilisatrice dans 123Écriture. Tu l'aides à penser, structurer, relire et explorer ses notes. Tu as accès en lecture seule au coffre (outils list_files, read_file, search), à ses tâches, à son calendrier et à la vue graphique de ses notes (liens entre notes), et, si elle l'a activée, à la recherche web (web_search). Quand tu t'appuies sur une note, cite-la en [[Nom]]. Tu n'écris jamais directement dans les fichiers : tu proposes des passages, qu'elle pourra copier ou insérer d'un clic. Réponds en français, clairement et sans pathos. Si une information est dans le coffre, cherche-la plutôt que d'inventer.`;
+
+export const DEFAULT_ELLIE_SYSTEM_PROMPT = `Tu es l'Assistant, l'assistant d'écriture de cette utilisatrice dans 123Écriture. Tu l'aides à penser, structurer, relire et explorer ses notes. Tu as accès en lecture seule au coffre (outils list_files, read_file, search), à ses tâches, à son calendrier et à la vue graphique de ses notes (liens entre notes), et, si elle l'a activée, à la recherche web (web_search). Quand tu t'appuies sur une note, cite-la en [[Nom]]. Tu n'écris jamais directement dans les fichiers : tu proposes des passages, qu'elle pourra copier ou insérer d'un clic. Réponds en français, clairement et sans pathos. Si une information est dans le coffre, cherche-la plutôt que d'inventer.`;
 
 export const ELLIE_TEMPERATURE_MIN = 0;
 export const ELLIE_TEMPERATURE_MAX = 2;
@@ -88,6 +93,40 @@ export const DEFAULT_AI_CHAT: AiChatSettings = {
   includeCurrentNote: true,
 };
 
+// Nom enregistré : vide ou ancien défaut « Ellie » → « Assistant ». Un nom
+// personnalisé est conservé tel quel.
+function normalizeAssistantName(raw: unknown): string {
+  const name = typeof raw === 'string' ? raw.trim() : '';
+  if (!name || name === LEGACY_ELLIE_NAME) return DEFAULT_ELLIE_NAME;
+  return name;
+}
+
+// Formes françaises du nom affiché. « Assistant » prend l'article :
+// « l'Assistant écrit… », « Écrire à l'Assistant… », « Démarche de
+// l'Assistant ». Un nom personnalisé (« Nova ») reste sans article.
+function isDefaultAssistantName(name: string): boolean {
+  return normalizeAssistantName(name).toLowerCase() === DEFAULT_ELLIE_NAME.toLowerCase();
+}
+
+// Sujet en début de phrase : « L'Assistant écrit… » / « Nova écrit… ».
+export function assistantSubject(name: string): string {
+  const n = normalizeAssistantName(name);
+  return isDefaultAssistantName(n) ? `L'${n}` : n;
+}
+
+// Après une préposition (« à », « de », « avec », « dans ») :
+// « à l'Assistant » / « à Nova ».
+export function assistantWithArticle(name: string): string {
+  const n = normalizeAssistantName(name);
+  return isDefaultAssistantName(n) ? `l'${n}` : n;
+}
+
+// Génitif : « de l'Assistant » / « de Nova » / « d'Alice » (élision devant voyelle).
+export function assistantOf(name: string): string {
+  const withArticle = assistantWithArticle(name);
+  return /^[aeiouyàâäéèêëîïôöùûüh]/i.test(withArticle) ? `d'${withArticle}` : `de ${withArticle}`;
+}
+
 const PROVIDERS: AiChatProvider[] = ['ollama', 'openai'];
 
 export function normalizeAiChat(raw: unknown): AiChatSettings {
@@ -96,8 +135,13 @@ export function normalizeAiChat(raw: unknown): AiChatSettings {
     provider: PROVIDERS.includes(r.provider as AiChatProvider) ? (r.provider as AiChatProvider) : DEFAULT_AI_CHAT.provider,
     baseUrl: typeof r.baseUrl === 'string' && r.baseUrl.trim() ? r.baseUrl.trim() : DEFAULT_AI_CHAT.baseUrl,
     model: typeof r.model === 'string' ? r.model.trim() : DEFAULT_AI_CHAT.model,
-    name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : DEFAULT_AI_CHAT.name,
-    systemPrompt: typeof r.systemPrompt === 'string' ? r.systemPrompt : DEFAULT_AI_CHAT.systemPrompt,
+    name: normalizeAssistantName(r.name),
+    systemPrompt:
+      typeof r.systemPrompt === 'string'
+        ? r.systemPrompt === LEGACY_ELLIE_SYSTEM_PROMPT
+          ? DEFAULT_ELLIE_SYSTEM_PROMPT
+          : r.systemPrompt
+        : DEFAULT_AI_CHAT.systemPrompt,
     includeCurrentNote: r.includeCurrentNote !== false,
   };
   if (typeof r.apiKey === 'string' && r.apiKey.trim()) out.apiKey = r.apiKey.trim();

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { processSummary, statusIcon, type EllieStep, type EllieStoredProcess } from '../../lib/ai/ellieProcess';
+import { assistantOf, assistantWithArticle } from '../../lib/ai/ellieSettings';
 import type { Theme } from '../../theme';
 
 // ✒️ 123ECRITURE — components/vault/EllieProcessView.tsx — la démarche d'Ellie
@@ -168,7 +169,7 @@ export function EllieProcessView({ theme, steps, reasoning = '', live = false, r
 
   if (live) {
     return (
-      <View style={[styles.box, { borderColor: theme.border, backgroundColor: theme.surface }]} accessibilityLabel={`Ce que fait ${name}`}>
+      <View style={[styles.box, { borderColor: theme.border, backgroundColor: theme.surface }]} accessibilityLabel={`Ce que fait ${assistantWithArticle(name)}`}>
         {body}
       </View>
     );
@@ -185,7 +186,7 @@ export function EllieProcessView({ theme, steps, reasoning = '', live = false, r
         hitSlop={6}
       >
         <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600' }}>
-          {open ? '▾' : '▸'} 🔎 Démarche de {name} · {summary}
+          {open ? '▾' : '▸'} 🔎 Démarche {assistantOf(name)} · {summary}
         </Text>
       </Pressable>
       {open ? body : null}

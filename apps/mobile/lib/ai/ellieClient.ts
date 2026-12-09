@@ -90,7 +90,7 @@ export function formatEllieError(error: unknown, settings?: AiChatSettings): str
   if (/Failed to fetch|NetworkError|Load failed|CORS|TypeError/i.test(message) || error instanceof TypeError) {
     return (
       'Impossible de joindre le serveur IA (réseau ou CORS). Si tu utilises Ollama, relance-le avec OLLAMA_ORIGINS=* ' +
-      (settings?.provider === 'ollama' ? '(et OLLAMA_HOST=0.0.0.0 si Ellie est sur un autre appareil). ' : '') +
+      (settings?.provider === 'ollama' ? "(et OLLAMA_HOST=0.0.0.0 si l'Assistant est sur un autre appareil). " : '') +
       'Vérifie aussi que le serveur écoute bien sur l’URL indiquée.'
     );
   }

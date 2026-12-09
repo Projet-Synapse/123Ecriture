@@ -5,6 +5,9 @@ import Slider from '@react-native-community/slider';
 import { describeEllieCapabilities, getEllieModelCapabilities, listEllieModels, resolveEllieHttp, testEllieConnection } from '../../lib/ai/ellieClient';
 import { normalizeSearxngUrl } from '../../lib/ai/ellieWebSearch';
 import {
+  assistantOf,
+  assistantSubject,
+  assistantWithArticle,
   DEFAULT_AI_CHAT,
   ELLIE_REPEAT_PENALTY_MAX,
   ELLIE_REPEAT_PENALTY_MIN,
@@ -124,10 +127,10 @@ export function EllieChatSection() {
 
   return (
     <View style={[s.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-      <Text style={[s.cardTitle, { color: theme.text }]}>💬 Ellie (chat dans l’app)</Text>
+      <Text style={[s.cardTitle, { color: theme.text }]}>💬 Assistant (chat dans l’app)</Text>
       <Text style={[s.hint, { color: theme.textMuted }]}>
-        Parle avec ton IA locale directement dans 123Écriture (panneau latéral). Ellie reste en lecture
-        seule : elle propose, tu copies ou tu insères. Pour l’activer, coche « Activer la passerelle IA »
+        Parle avec ton IA locale directement dans 123Écriture (panneau latéral). L’Assistant reste en lecture
+        seule : il propose, tu copies ou tu insères. Pour l’activer, coche « Activer la passerelle IA »
         ci-dessus. Mode d’emploi : docs/ellie.md.
         {gateway.enabled ? '' : ' (actuellement désactivée.)'}
       </Text>
@@ -165,7 +168,7 @@ export function EllieChatSection() {
       )}
 
       <Text style={[s.label, { color: theme.textMuted }]}>Nom de l’IA</Text>
-      {input(chat.name, (name) => save({ name }), { placeholder: 'Ellie' })}
+      {input(chat.name, (name) => save({ name }), { placeholder: 'Assistant' })}
 
       <Text style={[s.label, { color: theme.textMuted }]}>Prompt système / personnalité</Text>
       {input(chat.systemPrompt, (systemPrompt) => save({ systemPrompt }), { multiline: true })}
@@ -218,11 +221,11 @@ export function EllieChatSection() {
         theme={theme}
       />
       <Text style={[s.hint, { color: theme.textMuted }]}>
-        Pour les modèles qui savent « penser » (Qwen3, GLM…). Ellie affiche sa réflexion dans un bloc repliable. Plus lent. Un modèle qui ne le
+        Pour les modèles qui savent « penser » (Qwen3, GLM…). L’Assistant affiche sa réflexion dans un bloc repliable. Plus lent. Un modèle qui ne le
         gère pas est détecté et la réponse se fait sans réflexion (Ollama uniquement).
       </Text>
 
-      <Text style={[s.label, { color: theme.textMuted }]}>🌐 Recherche web d’Ellie</Text>
+      <Text style={[s.label, { color: theme.textMuted }]}>🌐 Recherche web de l’Assistant</Text>
       <View style={s.row}>
         {webBtn('off', 'Désactivée')}
         {webBtn('duckduckgo', 'DuckDuckGo')}
@@ -230,7 +233,7 @@ export function EllieChatSection() {
       </View>
       <Text style={[s.hint, { color: chat.webSearch === 'duckduckgo' ? theme.danger : theme.textMuted }]}>
         {chat.webSearch === 'duckduckgo'
-          ? 'Activée : les mots que ' + chat.name + ' cherche sur le web sont envoyés à DuckDuckGo (adresse IP comprise). Jamais le contenu de tes notes… sauf si elle le recopie dans sa requête : évite d’activer ceci pour des notes confidentielles.'
+          ? 'Activée : les mots que ' + assistantWithArticle(chat.name) + ' cherche sur le web sont envoyés à DuckDuckGo (adresse IP comprise). Jamais le contenu de tes notes… sauf s’ils sont recopiés dans la requête : évite d’activer ceci pour des notes confidentielles.'
           : chat.webSearch === 'searxng'
             ? 'Activée : les recherches partent vers ton serveur SearXNG (et de là vers les moteurs qu’il interroge). Il doit accepter le format JSON (search.formats : json).'
             : 'Désactivée par défaut : rien n’est envoyé sur Internet. Aucune clé d’API n’est utilisée ni stockée.'}
@@ -243,7 +246,7 @@ export function EllieChatSection() {
         </>
       ) : null}
 
-      <Text style={[s.label, { color: theme.textMuted }]}>📚 Sources d’{chat.name} dans l’app</Text>
+      <Text style={[s.label, { color: theme.textMuted }]}>📚 Sources {assistantOf(chat.name)} dans l’app</Text>
       {ELLIE_SOURCES.map((source) => (
         <SettingsToggle
           key={source.id}
@@ -259,7 +262,7 @@ export function EllieChatSection() {
         />
       ))}
       <Text style={[s.hint, { color: theme.textMuted }]}>
-        Lecture seule, activées par défaut (comme la lecture du coffre, rien ne sort de ton réseau). {chat.name} peut alors lister tes tâches, consulter ton calendrier et
+        Lecture seule, activées par défaut (comme la lecture du coffre, rien ne sort de ton réseau). {assistantSubject(chat.name)} peut alors lister tes tâches, consulter ton calendrier et
         interroger les liens entre tes notes (vue graphique) pour répondre en citant ses sources. Les notes verrouillées 🔒 et hors des dossiers autorisés restent invisibles,
         liens compris. Les tâches et le calendrier n’appartiennent à aucun dossier : dès que tu limites l’IA à des « dossiers autorisés », ils lui restent fermés.
       </Text>
