@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import {
   compactSubMenuSize,
-  TOOLBAR_TOUCH_TARGET,
   toolbarPressEffect,
   type ToolbarItem,
   type ToolbarSubItem,
 } from '../../lib/editor/toolbarItems';
 import { placePopover, solidColor, type Rect } from '../../lib/ui/popover';
+import { ToolbarButtonFace } from './ToolbarButtonFace';
 
 import type { Theme } from '../../theme';
 
@@ -123,19 +123,7 @@ export function EditorToolbar({ items, theme, onItemRun, compact = Platform.OS !
   };
 
   const renderLeaf = (leaf: Item | Leaf, key: string) => (
-    <Pressable
-      key={key}
-      accessibilityRole="button"
-      onPress={() => closeThenRun(leaf)}
-      style={[styles.toolbarButton, compact && styles.compactButton, { backgroundColor: theme.surface }]}
-    >
-      <Text
-        numberOfLines={1}
-        style={[styles.toolbarButtonText, compact && styles.compactButtonText, { color: theme.text }]}
-      >
-        {leaf.label}
-      </Text>
-    </Pressable>
+    <ToolbarButtonFace key={key} label={leaf.label} theme={theme} compact={compact} onPress={() => closeThenRun(leaf)} />
   );
 
   const buttons = items.map((item) => {
@@ -156,38 +144,30 @@ export function EditorToolbar({ items, theme, onItemRun, compact = Platform.OS !
     const isGroup = Boolean(item.subItems);
     const isOpen = isGroup && item.id === openGroupId;
     return (
-      <Pressable
+      <View
         key={item.id}
         ref={(node) => {
           if (isGroup) buttonRefs.current.set(item.id, node);
         }}
-        accessibilityRole="button"
-        accessibilityState={isGroup ? { expanded: isOpen } : undefined}
-        onPress={() => {
-          const effect = toolbarPressEffect(item);
-          if (effect === 'toggle-group') {
-            if (isOpen) setOpenGroupId(null);
-            else if (compact) openCompactGroup(item.id);
-            else setOpenGroupId(item.id);
-            return;
-          }
-          closeThenRun(item);
-        }}
-        style={[
-          styles.toolbarButton,
-          compact && styles.compactButton,
-          { backgroundColor: theme.surface },
-          isOpen && { backgroundColor: `${theme.accent}22` },
-        ]}
       >
-        <Text
-          numberOfLines={1}
-          style={[styles.toolbarButtonText, compact && styles.compactButtonText, { color: isOpen ? theme.accent : theme.text }]}
-        >
-          {item.label}
-          {isGroup ? (isOpen ? ' ▴' : ' ▾') : ''}
-        </Text>
-      </Pressable>
+        <ToolbarButtonFace
+          label={item.label}
+          theme={theme}
+          compact={compact}
+          caret={isGroup ? (isOpen ? 'open' : 'closed') : undefined}
+          active={isOpen}
+          onPress={() => {
+            const effect = toolbarPressEffect(item);
+            if (effect === 'toggle-group') {
+              if (isOpen) setOpenGroupId(null);
+              else if (compact) openCompactGroup(item.id);
+              else setOpenGroupId(item.id);
+              return;
+            }
+            closeThenRun(item);
+          }}
+        />
+      </View>
     );
   });
 
@@ -218,18 +198,15 @@ export function EditorToolbar({ items, theme, onItemRun, compact = Platform.OS !
             ]}
           >
             {subItems.map((subItem) => (
-              <Pressable
+              <ToolbarButtonFace
                 key={subItem.id}
-                accessibilityRole="button"
+                label={subItem.label}
+                theme={theme}
+                compact
+                backgroundColor={solid}
+                pressedTint
                 onPress={() => closeThenRun(subItem)}
-                style={({ pressed }) => [
-                  styles.toolbarButton,
-                  styles.compactButton,
-                  { backgroundColor: pressed ? `${theme.accent}22` : solid },
-                ]}
-              >
-                <Text style={[styles.toolbarButtonText, styles.compactButtonText, { color: theme.text }]}>{subItem.label}</Text>
-              </Pressable>
+              />
             ))}
           </View>
         </Modal>
@@ -243,13 +220,12 @@ export function EditorToolbar({ items, theme, onItemRun, compact = Platform.OS !
       {openGroup?.subItems && (
         <View style={[styles.subToolbar, { borderColor: theme.border }]}>
           {openGroup.subItems.map((subItem) => (
-            <Pressable
+            <ToolbarButtonFace
               key={subItem.id}
+              label={subItem.label}
+              theme={theme}
               onPress={() => closeThenRun(subItem)}
-              style={[styles.toolbarButton, { backgroundColor: theme.surface }]}
-            >
-              <Text style={[styles.toolbarButtonText, { color: theme.text }]}>{subItem.label}</Text>
-            </Pressable>
+            />
           ))}
         </View>
       )}
@@ -298,17 +274,6 @@ const styles = StyleSheet.create({
     paddingLeft: 8,
     borderLeftWidth: 2,
   },
-  toolbarButton: {
-    minWidth: 32,
-    paddingVertical: 6,
-    paddingHorizontal: 8,
-    borderRadius: 6,
-    alignItems: 'center',
-  },
-  toolbarButtonText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
   // --- Compact (mobile) : une ligne défilante, cibles tactiles
   compactContainer: {
     borderBottomWidth: 1,
@@ -322,15 +287,6 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 8,
     paddingVertical: 4,
-  },
-  compactButton: {
-    minWidth: TOOLBAR_TOUCH_TARGET,
-    minHeight: TOOLBAR_TOUCH_TARGET,
-    justifyContent: 'center',
-    paddingVertical: 0,
-  },
-  compactButtonText: {
-    fontSize: 15,
   },
   backdrop: {
     position: 'absolute',
