@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { DEFAULT_NOTES_TOOLBAR_ORDER, normalizeNotesToolbarOrder } from './notesToolbarActions';
+import {
+  DEFAULT_NOTES_TOOLBAR_GROUPS,
+  DEFAULT_NOTES_TOOLBAR_ORDER,
+  isUntouchedLegacyOrder,
+  migrateNotesToolbarGroups,
+  NOTES_TOOLBAR_ACTION_IDS,
+  normalizeNotesToolbarOrder,
+} from './notesToolbarActions';
 
 // normalizeNotesToolbarOrder — migration de l'ordre de barre stocké sur
 // disque (voir PreferencesContext.tsx). Le cas réel qui a motivé le
@@ -40,5 +47,59 @@ describe('normalizeNotesToolbarOrder', () => {
     // du registre avant eux.
     expect(normalized.map((item) => item.id).slice(-4)).toEqual(['align-left', 'align-center', 'align-right', 'align-justify']);
     expect(normalized).toHaveLength(DEFAULT_NOTES_TOOLBAR_ORDER.length);
+  });
+});
+
+// Défaut historique de l'ordre plat, tel que le renvoie Electron sur une
+// installation neuve ou après « Réinitialiser » (apps/desktop/electron/
+// preferences.ts) : AUCUN groupe enregistré, mais cet ordre-là. Avant le
+// correctif, il était migré en UN seul groupe « Divers » aplati (avec un
+// bouton fantôme « heading-group »).
+const LEGACY_DEFAULT = ['heading-group', 'bold', 'italic', 'code', 'quote', 'bullet', 'numbered', 'link', 'table'].map(
+  (id) => ({ id: id as never, visible: true }),
+);
+
+describe('migrateNotesToolbarGroups', () => {
+  it('ordre plat par défaut d’Electron (rien de personnalisé) → les groupes par défaut, comme web/Android', () => {
+    expect(isUntouchedLegacyOrder(LEGACY_DEFAULT)).toBe(true);
+    expect(migrateNotesToolbarGroups(LEGACY_DEFAULT)).toEqual(DEFAULT_NOTES_TOOLBAR_GROUPS);
+    expect(migrateNotesToolbarGroups(undefined)).toEqual(DEFAULT_NOTES_TOOLBAR_GROUPS);
+  });
+
+  it('renvoie des copies : modifier le résultat ne touche pas les défauts', () => {
+    const groups = migrateNotesToolbarGroups(LEGACY_DEFAULT);
+    groups[0].buttons.push('bold');
+    expect(DEFAULT_NOTES_TOOLBAR_GROUPS[0].buttons).not.toContain('bold');
+  });
+
+  it('un vrai réglage plat (bouton masqué) est migré, le bouton masqué RESTE masqué', () => {
+    const order = LEGACY_DEFAULT.map((item) => (item.id === 'italic' ? { ...item, visible: false } : item));
+    expect(isUntouchedLegacyOrder(order)).toBe(false);
+    const groups = migrateNotesToolbarGroups(order);
+    const placed = groups.flatMap((group) => group.buttons);
+    expect(placed).not.toContain('italic');
+    expect(placed).not.toContain('heading-group'); // jamais d’entrée fantôme
+    expect(placed).toEqual(expect.arrayContaining(['h1', 'h6', 'bold', 'table']));
+    expect(new Set(placed).size).toBe(placed.length);
+  });
+
+  it('les noms de groupes d’avant deviennent des groupes dépliants, dans l’ordre', () => {
+    const groups = migrateNotesToolbarGroups([
+      { id: 'bold', visible: true },
+      { id: 'h1', visible: true, group: 'Titres' } as never,
+      { id: 'h2', visible: true, group: 'Titres' } as never,
+      { id: 'link', visible: true },
+    ]);
+    expect(groups.map((group) => [group.label, group.collapsible])).toEqual([
+      ['Divers', false],
+      ['Titres', true],
+    ]);
+    expect(groups[0].buttons.slice(0, 2)).toEqual(['bold', 'link']);
+    expect(groups[1].buttons.slice(0, 2)).toEqual(['h1', 'h2']);
+  });
+
+  it('tout bouton existant est soit rangé, soit masqué volontairement : rien de perdu', () => {
+    const groups = migrateNotesToolbarGroups([{ id: 'bold', visible: true }]);
+    expect(groups.flatMap((group) => group.buttons).sort()).toEqual([...NOTES_TOOLBAR_ACTION_IDS].sort());
   });
 });
