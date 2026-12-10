@@ -58,7 +58,7 @@ export function flattenPropertyValue(value: unknown): string[] {
 export function absorbFrontmatterValues(index: PropertyValueIndex, data: Record<string, unknown>): void {
   for (const [key, raw] of Object.entries(data)) {
     const name = key.toLowerCase();
-    if (name === 'created' || name === 'modified') continue;
+    if (name === 'created' || name === 'modified' || name === '_formules') continue;
     const values = new Set(flattenPropertyValue(raw));
     if (values.size === 0) continue;
     let counts = index.get(name);

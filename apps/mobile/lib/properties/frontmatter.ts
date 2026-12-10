@@ -1,5 +1,7 @@
 import { dump, load } from 'js-yaml';
 
+import { findDateAlias, formatDateLike, isAppDateValue } from './systemDates';
+
 // ✒️ 123ECRITURE — lib/properties/frontmatter.ts — découpe/recomposition du frontmatter YAML
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -39,9 +41,10 @@ import { dump, load } from 'js-yaml';
 //     sur un réordonnancement.
 //   • ensureTimestamps n'écrit `created` QUE s'il manque (jamais
 //     d'écrasement d'une date de création déjà là, quelle que soit sa
-//     valeur) ; `modified` est actualisé à chaque sauvegarde ; rien à
-//     changer → le même objet est rendu (idempotence : un double appel ne
-//     réécrit pas le fichier).
+//     valeur) ; `modified` est actualisé à chaque sauvegarde — SAUF si la
+//     note porte déjà sa propre clé de date (`Modifié`, `✏️ Modifié`...,
+//     voir systemDates.ts) : c'est alors elle qui est actualisée, dans son
+//     format, et aucun doublon `modified` n'est écrit.
 //   • newNoteFrontmatter est le gabarit UNIQUE des nouvelles notes
 //     (desktop, web, Android) : `created` seulement, plus de `title`
 //     (demande 2026-11-14 — le nom affiché est celui du fichier).
@@ -216,17 +219,48 @@ export function reorderFrontmatterData(data: FrontmatterData, orderedNames: stri
 // (les lignes « Créé/Modifié » des vues sont de vraies clés, partagées par
 // les trois modes). `created` n'est écrit QUE s'il manque (jamais
 // d'écrasement d'une date de création déjà là, quelle que soit sa valeur) ;
-// `modified` est actualisé à chaque sauvegarde. Retourne le même objet si
-// rien à changer (idempotence : un double appel ne réécrit pas le fichier).
+// `modified` est actualisé à chaque sauvegarde.
+// ⚠️ Bug v0.5.6 (« Modifié se duplique ») : une note portant DÉJÀ sa propre
+// date (`Modifié`, `✏️ Modifié`, `updated`... — voir systemDates.ts)
+// recevait `modified` en plus. Désormais la clé de l'utilisatrice gagne :
+//   • alias de création → `created` n'est pas ajouté ;
+//   • alias de modification → `modified` n'est pas écrit (et un doublon
+//     déjà écrit, à valeur de date, est retiré) ; l'alias est actualisé
+//     dans SON format, sauf s'il vient d'être modifié à la main (valeur de
+//     `previous` différente : l'édition manuelle est respectée), sauf
+//     format non reconnu (laissé intact), et sauf si `skipKeys` le
+//     contient (propriété pilotée par une formule).
+// `previous` = frontmatter tel que l'éditeur l'avait à la sauvegarde
+// précédente (ou à l'ouverture) ; absent → pas de détection d'édition.
 export function ensureTimestamps(
   data: FrontmatterData,
   fallbackCreatedAtMs: number,
   nowMs: number,
+  options: { previous?: FrontmatterData | null; skipKeys?: ReadonlySet<string> } = {},
 ): FrontmatterData {
   const next = { ...data };
-  if (next.created === undefined) next.created = new Date(fallbackCreatedAtMs).toISOString();
-  next.modified = new Date(nowMs).toISOString();
+  const createdAlias = findDateAlias(next, 'created');
+  if (next.created === undefined && !createdAlias) next.created = new Date(fallbackCreatedAtMs).toISOString();
+
+  const modifiedAlias = findDateAlias(next, 'modified');
+  if (!modifiedAlias) {
+    next.modified = new Date(nowMs).toISOString();
+    return next;
+  }
+  if (next.modified !== undefined && isAppDateValue(next.modified)) delete next.modified;
+  if (options.skipKeys?.has(modifiedAlias)) return next;
+  const previous = options.previous;
+  const editedByHand =
+    !!previous && modifiedAlias in previous && !sameValue(previous[modifiedAlias], next[modifiedAlias]);
+  if (editedByHand) return next;
+  const formatted = formatDateLike(next[modifiedAlias], new Date(nowMs));
+  if (formatted !== null) next[modifiedAlias] = formatted;
   return next;
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 //////// 5. newNoteFrontmatter — gabarit des nouvelles notes ////////////////

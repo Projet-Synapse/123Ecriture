@@ -10,7 +10,6 @@ import {
   StatusBar,
   StyleSheet,
   Text,
-  TextInput,
   useWindowDimensions,
   View,
   Modal,
@@ -24,7 +23,9 @@ import {
   parseFrontmatter,
   replaceFrontmatterData,
   splitFrontmatter,
+  type FrontmatterData,
 } from '../../lib/properties/frontmatter';
+import { applyFormulas, formulaContext, readFormulas } from '../../lib/properties/formulas/dynamicProperties';
 import { applyPathChange, isPathAffected, mergeRestoredOpenTabs, tabScrollOffset, visibleOpenTabs } from '../../lib/notes/openTabs';
 import { aiLockMenuItem, normalizeLockedPaths } from '../../lib/ai/aiLock';
 import { normalizeAiGateway } from '../../lib/ai/aiPolicy';
@@ -45,6 +46,7 @@ import { linkRewriteKind, renamedPath, rewriteCanvasLinks, rewriteNoteLinks } fr
 import { notify, setToastActionHandler } from '../../lib/notify/notify';
 import { linksUpdatedMessage } from '../../lib/notify/notifyCore';
 import { noteTitlePlacement } from '../../lib/notes/noteTitle';
+import { EditorNoteTitle, type EditorNoteTitleHandle } from '../editors/EditorNoteTitle';
 import { isPathChanging, shouldWriteSave } from '../../lib/notes/saveGuard';
 import type { FormattingResult, Selection } from '../../lib/editor/mdxFormatting';
 import { NOTES_TOOLBAR_ACTIONS, type ToolbarAction } from '../../lib/editor/notesToolbarActions';
@@ -619,6 +621,13 @@ export function NotesScreen({
   // getTimestamps (adaptateur natif Android) : pas de matérialisation.
   // Déclaré ICI (avant openNote qui l'appelle au flush de changement de
   // note) : react-hooks exige que le hook précède sa capture.
+  // Frontmatter de chaque note tel que l'ÉDITEUR l'avait à l'ouverture
+  // puis à chaque sauvegarde (par chemin) : permet à ensureTimestamps de
+  // savoir si l'utilisatrice vient de modifier À LA MAIN sa propre clé de
+  // date (`Modifié`...) — sa valeur est alors respectée au lieu d'être
+  // remplacée par l'heure de la sauvegarde (bug v0.5.6, voir
+  // lib/properties/systemDates.ts).
+  const savedFrontmatterRef = useRef(new Map<string, FrontmatterData>());
   const materializeTimestamps = useCallback(
     // kind passé par chaque appelant (kind de la note SAUVEGARDÉE, qui peut
     // différer de la note active pendant un flush) : la matérialisation est
@@ -626,11 +635,29 @@ export function NotesScreen({
     // YAML inventé dans un .py (fichier corrompu).
     async (relPath: string, text: string, kind?: VaultEntryKind): Promise<string> => {
       if (kind && kind !== 'markdown') return text;
-      if (!vault?.getTimestamps) return text;
       try {
-        const { data } = parseFrontmatter(text);
-        const timestamps = await vault.getTimestamps(relPath).catch(() => null);
-        const next = ensureTimestamps(data, timestamps?.createdAt ?? Date.now(), Date.now());
+        const { data, body } = parseFrontmatter(text);
+        // Propriétés dynamiques (`_formules`, déclencheur « sauvegarde ») :
+        // recalculées AVANT les dates système ; une clé pilotée par une
+        // formule n'est jamais touchée par ensureTimestamps (skipKeys).
+        // Elles tournent aussi sans pont getTimestamps (Android natif) —
+        // dates du fichier alors approchées par l'heure courante.
+        const formulaNames = Object.keys(readFormulas(data));
+        if (!vault?.getTimestamps && formulaNames.length === 0) return text;
+        const timestamps = vault?.getTimestamps ? await vault.getTimestamps(relPath).catch(() => null) : null;
+        const nowMs = Date.now();
+        let next = data;
+        if (formulaNames.length > 0) {
+          const ctx = formulaContext(relPath, body, { createdAt: timestamps?.createdAt, modifiedAt: nowMs }, nowMs);
+          next = applyFormulas(data, ctx, ['sauvegarde']).data;
+        }
+        if (vault?.getTimestamps) {
+          next = ensureTimestamps(next, timestamps?.createdAt ?? nowMs, nowMs, {
+            previous: savedFrontmatterRef.current.get(relPath) ?? null,
+            skipKeys: new Set(formulaNames),
+          });
+        }
+        savedFrontmatterRef.current.set(relPath, data);
         // Seul le bloc est réécrit (BOM, CRLF et corps conservés).
         const serialized = replaceFrontmatterData(text, next);
         return serialized === text ? text : serialized;
@@ -697,6 +724,22 @@ export function NotesScreen({
   // propre état (`view.state.selection`) : plus besoin de la dupliquer dans
   // un ref/state React ni de la "forcer" après coup.
   const viewRef = useRef<EditorView | null>(null);
+
+  // Titre toujours éditable (EditorNoteTitle) : focus depuis le menu ⋯
+  // « Renommer » de l'éditeur quand l'explorateur est masqué.
+  const editorTitleRef = useRef<EditorNoteTitleHandle | null>(null);
+  // Tab dans le titre → focus vers le corps de la note (CodeMirror desktop
+  // via viewRef, éditeur WebView natif via la commande `focus`).
+  const focusNoteBody = useCallback(() => {
+    // viewRef n'est pas remis à null quand l'éditeur est démonté (mode
+    // Aperçu) : on ignore une vue détachée du document.
+    const view = viewRef.current;
+    if (view && view.dom.isConnected) {
+      view.focus();
+      return;
+    }
+    nativeEditorCommandRef.current?.({ kind: 'focus' });
+  }, []);
 
 
   // Raccourcis clavier de mise en forme (voir MdxEditor.tsx, prop
@@ -1067,7 +1110,26 @@ export function NotesScreen({
             });
         }
         const leftRelPath = activeNoteRef.current?.relPath ?? null;
-        const text = await vault.readNote(node.relPath);
+        let text = await vault.readNote(node.relPath);
+        // Propriétés dynamiques « à l'ouverture » : recalculées et écrites
+        // seulement si une valeur change (pas d'écriture ni de conflit de
+        // synchro inutiles). Échec → la note s'ouvre telle quelle.
+        if (node.kind === 'markdown' && text.includes('_formules')) {
+          try {
+            const { data, body } = parseFrontmatter(text);
+            const times = vault.getTimestamps ? await vault.getTimestamps(node.relPath).catch(() => null) : null;
+            const result = applyFormulas(data, formulaContext(node.relPath, body, times, Date.now()), ['ouverture']);
+            if (result.changed) {
+              const updated = replaceFrontmatterData(text, result.data);
+              noteOwnEdit(node.relPath);
+              await vault.writeNote(node.relPath, updated);
+              text = updated;
+            }
+          } catch (error) {
+            console.error('[properties] échec des formules à l’ouverture :', error);
+          }
+        }
+        savedFrontmatterRef.current.set(node.relPath, parseFrontmatter(text).data);
         if (navigatingBackRef.current) navigatingBackRef.current = false;
         else setNoteHistory((history) => pushNoteHistory(history, leftRelPath, node.relPath));
         setActiveNote(node);
@@ -1513,6 +1575,18 @@ export function NotesScreen({
     setRenamingValue(node.name);
   }, []);
 
+  // « Renommer » du menu ⋯ de l'éditeur : le titre de l'éditeur est
+  // toujours un champ — on lui donne simplement le focus. Explorateur
+  // visible : l'ancien renommage en ligne de l'explorateur (inchangé).
+  const renameActiveNoteFromEditorMenu = useCallback(() => {
+    if (!activeNote) return;
+    if (explorerHidden && editorTitleRef.current) {
+      editorTitleRef.current.focus();
+      return;
+    }
+    startRename({ type: 'note', ...activeNote });
+  }, [activeNote, explorerHidden, startRename]);
+
   const cancelRename = useCallback(() => {
     setRenamingRelPath(null);
     setRenamingValue('');
@@ -1689,6 +1763,38 @@ export function NotesScreen({
     [updateOpenTabsAfterPathChange, remapFavoritesAfterRename, updateLinksAfterRename, refreshTree, setContent, convertRenamedNote],
   );
 
+  // Renommage effectif d'une note ou d'un dossier + suites communes
+  // (onglets, note active, favoris, conversion .md ⇄ .mdx, liens internes,
+  // arbre). Renvoie l'erreur au lieu de l'afficher : chaque point d'entrée
+  // (explorateur, titre de l'éditeur) choisit comment la présenter.
+  const renameEntry = useCallback(
+    async (
+      relPath: string,
+      value: string,
+    ): Promise<{ ok: true; result: { relPath: string; name: string } } | { ok: false; error: unknown }> => {
+      if (!vault) return { ok: false, error: new Error('Aucun coffre ouvert.') };
+      try {
+        let renamed: { relPath: string; name: string } = { relPath, name: value };
+        const run = () =>
+          withPathChange([relPath], async () => {
+            const result = await vault.rename(relPath, value);
+            renamed = result;
+            await applyRenameResult(relPath, result);
+          });
+        // Changement de format : exclusif avec la synchro — le déplacement ET
+        // la conversion forment un seul changement vu par le cycle suivant
+        // (jamais un état « déplacé, pas encore converti » poussé entre deux).
+        // Renommage simple : inchangé (pas d'attente d'un cycle en cours).
+        if (willConvertFormat(relPath, value)) await syncStatus.runSyncExclusive(run);
+        else await run();
+        return { ok: true, result: renamed };
+      } catch (error) {
+        return { ok: false, error };
+      }
+    },
+    [vault, syncStatus, applyRenameResult, withPathChange],
+  );
+
   const submitRename = useCallback(async () => {
     if (!vault || !renamingRelPath) return;
     const relPath = renamingRelPath;
@@ -1699,19 +1805,9 @@ export function NotesScreen({
     setRenamingRelPath(null);
     setRenamingValue('');
 
-    try {
-      const run = () =>
-        withPathChange([relPath], async () => {
-          const result = await vault.rename(relPath, value);
-          await applyRenameResult(relPath, result);
-        });
-      // Changement de format : exclusif avec la synchro — le déplacement ET
-      // la conversion forment un seul changement vu par le cycle suivant
-      // (jamais un état « déplacé, pas encore converti » poussé entre deux).
-      // Renommage simple : inchangé (pas d'attente d'un cycle en cours).
-      if (willConvertFormat(relPath, value)) await syncStatus.runSyncExclusive(run);
-      else await run();
-    } catch (error) {
+    const outcome = await renameEntry(relPath, value);
+    if (!outcome.ok) {
+      const error = outcome.error;
       console.error('[vault] échec du renommage :', error);
       // Collision de nom, format non convertible… : le dialogue habituel
       // « Modifier le chemin » s'ouvre avec le message, pour corriger sans
@@ -1725,7 +1821,24 @@ export function NotesScreen({
         await refreshTree();
       }
     }
-  }, [vault, syncStatus, tree, renamingRelPath, renamingValue, applyRenameResult, withPathChange, refreshTree]);
+  }, [vault, tree, renamingRelPath, renamingValue, renameEntry, refreshTree]);
+
+  // Titre de l'éditeur (toujours éditable, EditorNoteTitle) : même renommage
+  // que l'explorateur, mais en cas d'échec (nom déjà pris…) on ne rouvre PAS
+  // le dialogue « Modifier le chemin » — le titre affiche le message et
+  // reprend l'ancien nom.
+  const renameFromEditorTitle = useCallback(
+    async (
+      relPath: string,
+      value: string,
+    ): Promise<{ ok: true; name: string; noteKey: string } | { ok: false; message: string }> => {
+      const outcome = await renameEntry(relPath, value);
+      if (outcome.ok) return { ok: true, name: outcome.result.name, noteKey: outcome.result.relPath };
+      console.error('[vault] échec du renommage depuis le titre :', outcome.error);
+      return { ok: false, message: errorMessage(outcome.error) };
+    },
+    [renameEntry],
+  );
 
   const startMove = useCallback((node: VaultTreeNode) => {
     setMovingNode(node);
@@ -2453,7 +2566,7 @@ export function NotesScreen({
       aiLockMenuItem(node.relPath, aiLockedPaths),
       { id: 'delete', label: 'Supprimer' },
     ]).then((choice) => {
-      if (choice === 'rename') startRename(node);
+      if (choice === 'rename') renameActiveNoteFromEditorMenu();
       if (choice === 'move') startMove(node);
       if (choice === 'edit-path') startEditPath(node);
       if (choice === 'duplicate') void handleDuplicateNode(node);
@@ -2466,7 +2579,7 @@ export function NotesScreen({
     presentMenu,
     activeNote,
     preferences.favoriteRelPaths,
-    startRename,
+    renameActiveNoteFromEditorMenu,
     startMove,
     startEditPath,
     handleDuplicateNode,
@@ -3233,8 +3346,6 @@ export function NotesScreen({
     );
   }
 
-  const activeNoteIsRenaming = activeNote !== null && renamingRelPath === activeNote.relPath;
-
   // Thème du panneau explorateur : fond réglable + texte lisible dessus
   // (lib/theme/explorerColors.ts). Mémoïsé : VaultTreeView compare `theme`
   // par référence.
@@ -3516,51 +3627,26 @@ export function NotesScreen({
   // contenu défilant, au-dessus des propriétés et du texte, dans tous les
   // modes (Source, Intermédiaire, Aperçu) et sur toutes les plateformes. Le
   // titre EST le nom du fichier (pas de propriété `title`) : le modifier
-  // renomme la note par le renommage habituel (submitRename : onglets,
-  // favoris, conversion .md ⇄ .mdx, synchro vue comme un renommage).
-  const renderContentTitle = (note: VaultEntry) =>
-    activeNoteIsRenaming ? (
-      // Validation EXPLICITE uniquement (Entrée ou ✓) : le onBlur
-      // auto-submit ferait fermer le champ à la première secousse de mise
-      // en page (clavier Android, focus volé par l'éditeur web sur PC) —
-      // « n'ouvre pas de champ » sur PC, « 2 » ajoutés sur Android (vécu
-      // 2026-10-02).
-      <View style={styles.renameRow}>
-        <TextInput
-          autoFocus
-          value={renamingValue}
-          onChangeText={setRenamingValue}
-          onSubmitEditing={() => void submitRename()}
-          onKeyPress={(event) => {
-            if (event.nativeEvent.key === 'Escape') cancelRename();
-          }}
-          accessibilityLabel="Titre de la note (nom du fichier)"
-          style={[styles.editorTitleInline, { color: theme.text, borderColor: theme.accent, flex: 1 }]}
-        />
-        <Pressable
-          onPress={() => void submitRename()}
-          style={[styles.renameAction, { backgroundColor: theme.accent }]}
-          accessibilityLabel="Valider le titre"
-        >
-          <Text style={styles.buttonText}>✓</Text>
-        </Pressable>
-        <Pressable
-          onPress={cancelRename}
-          style={[styles.renameAction, { borderColor: theme.border }]}
-          accessibilityLabel="Annuler le renommage"
-        >
-          <Text style={{ color: theme.textMuted }}>✕</Text>
-        </Pressable>
-      </View>
-    ) : (
-      <Pressable
-        onPress={() => startRename({ type: 'note', ...note })}
-        accessibilityRole="button"
-        accessibilityLabel={`Titre : ${note.name} — toucher pour renommer`}
-      >
-        <Text style={[styles.editorTitleInline, { color: theme.text }]}>{note.name}</Text>
-      </Pressable>
-    );
+  // renomme la note par le renommage habituel (renameEntry : onglets,
+  // favoris, historique retour, conversion .md ⇄ .mdx, liens internes,
+  // synchro vue comme un renommage).
+  //
+  // Toujours un champ de saisie (EditorNoteTitle) : validé à Entrée
+  // (« Terminé » sur mobile), à la perte du focus ou par Tab (focus vers le
+  // corps), annulé par Échap. État PROPRE au titre, distinct du renommage
+  // de l'explorateur (renamingRelPath) : pas de champ miroir ni de vol de
+  // focus entre les deux.
+  const renderContentTitle = (note: VaultEntry) => (
+    <EditorNoteTitle
+      ref={editorTitleRef}
+      noteKey={note.relPath}
+      name={note.name}
+      onRename={(value) => renameFromEditorTitle(note.relPath, value)}
+      onMoveToBody={focusNoteBody}
+      theme={theme}
+      style={styles.editorTitleInline}
+    />
+  );
 
   const editorArea = (
     <View style={styles.row}>
@@ -3579,41 +3665,20 @@ export function NotesScreen({
                   Obsidian, renderContentTitle) — l'en-tête ne garde que les
                   actions (⋯, panneau latéral). Canvas/graphiques/code n'ont
                   pas de contenu défilant équivalent : titre ici. */}
-              {noteTitlePlacement(activeNote.kind) === 'header' &&
-                (activeNoteIsRenaming ? (
-                  // Validation explicite (Entrée ou ✓) — voir le titre inline
-                  // plus bas pour le pourquoi de l'absence de onBlur.
-                  <View style={styles.renameRow}>
-                    <TextInput
-                      autoFocus
-                      value={renamingValue}
-                      onChangeText={setRenamingValue}
-                      onSubmitEditing={() => void submitRename()}
-                      onKeyPress={(event) => {
-                        if (event.nativeEvent.key === 'Escape') cancelRename();
-                      }}
-                      style={[styles.editorTitleInput, { color: theme.text, borderColor: theme.accent, flex: 1 }]}
-                    />
-                    <Pressable
-                      onPress={() => void submitRename()}
-                      style={[styles.renameAction, { backgroundColor: theme.accent }]}
-                      accessibilityLabel="Valider le titre"
-                    >
-                      <Text style={styles.buttonText}>✓</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={cancelRename}
-                      style={[styles.renameAction, { borderColor: theme.border }]}
-                      accessibilityLabel="Annuler le renommage"
-                    >
-                      <Text style={{ color: theme.textMuted }}>✕</Text>
-                    </Pressable>
-                  </View>
-                ) : (
-                  <Pressable onPress={() => startRename({ type: 'note', ...activeNote })}>
-                    <Text style={[styles.editorTitle, { color: theme.text }]}>{activeNote.name}</Text>
-                  </Pressable>
-                ))}
+              {noteTitlePlacement(activeNote.kind) === 'header' && (
+                // Canvas/graphiques/code : même titre toujours éditable que
+                // les notes markdown (Tab ne déplace pas le focus : pas de
+                // corps de texte commun à viser).
+                <EditorNoteTitle
+                  ref={editorTitleRef}
+                  noteKey={activeNote.relPath}
+                  name={activeNote.name}
+                  onRename={(value) => renameFromEditorTitle(activeNote.relPath, value)}
+                  theme={theme}
+                  style={styles.editorTitle}
+                  containerStyle={styles.editorTitleHeaderContainer}
+                />
+              )}
               {/* Groupe de droite de l'en-tête : statut de sauvegarde,
                   ampoule Ellie 💡, menu ⋯ des actions de la note, 💬 Ellie,
                   panneau latéral — regroupés pour que space-between ne
@@ -4578,26 +4643,9 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '600',
   },
-  // Renommage de titre (en-tête et inline) : champ + boutons explicites
-  // valider/annuler — voir les commentaires des deux blocs de rendu.
-  renameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+  // Titre toujours éditable dans l'en-tête (canvas/graphiques/code).
+  editorTitleHeaderContainer: {
     flex: 1,
-  },
-  renameAction: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  editorTitleInput: {
-    fontSize: 16,
-    fontWeight: '600',
-    borderBottomWidth: 1,
-    minWidth: 160,
-    paddingVertical: 2,
   },
   // Paramètres → Éditeur → "Titre en ligne" : plus grand que le titre
   // épinglé de l'en-tête, façon titre de note Obsidian, puisqu'il fait
