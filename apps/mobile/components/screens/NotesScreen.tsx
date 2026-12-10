@@ -98,6 +98,8 @@ import { RightSidebar, type SidebarTab } from '../vault/RightSidebar';
 import { EllieAmpouleButton } from '../vault/EllieAmpouleButton';
 import { ElliePanel } from '../vault/ElliePanel';
 import { OutlinePanel } from '../vault/OutlinePanel';
+import { LocalGraphPanel } from '../vault/LocalGraphPanel';
+import { withFocus } from '../../lib/graph/graphSettings';
 import { ExplorerSearch } from '../vault/ExplorerSearch';
 import { formatMarkdown, normalizeFormattingSettings } from '../../lib/editor/formatter';
 import { minimalChange } from '../../lib/editor/docSync';
@@ -211,6 +213,10 @@ type Props = {
   // CalendarScreen.tsx, voir lib/searchResults.ts `openSearchResult`).
   onRequestOpenTask?: (taskListId: string, taskId: string) => void;
   onRequestOpenCalendarDate?: (date: string) => void;
+  // « Graphe complet » du graphe local (barre latérale droite) : bascule sur
+  // la vue graphique ; le focus sur la note est déjà enregistré (réglages du
+  // graphe), App.tsx n'a plus qu'à changer d'écran.
+  onRequestOpenGraph?: () => void;
   // Enregistre "Nouvelle note"/"Nouveau dossier" auprès de App.tsx pour que
   // CommandPalette.tsx (Ctrl/Cmd+K, monté dans AppShell.tsx — donc HORS de
   // cet écran) puisse les déclencher quand Notes est l'écran actif. Solution
@@ -265,6 +271,7 @@ export function NotesScreen({
   onOpenedPendingNote,
   onRequestOpenTask,
   onRequestOpenCalendarDate,
+  onRequestOpenGraph,
   onRegisterActions,
 }: Props = {}) {
   const {
@@ -278,6 +285,7 @@ export function NotesScreen({
     remapFavoritesAfterRename,
     toggleAiLock,
     remapAiLocksAfterPathChange,
+    updateGraphSettings,
   } = usePreferences();
   const aiLockedPaths = useMemo(() => normalizeLockedPaths(preferences.aiLockedPaths), [preferences.aiLockedPaths]);
   // Fond de la note (titre, propriétés, corps, marges) — distinct du
@@ -4053,6 +4061,21 @@ export function NotesScreen({
                     activeTab={sidebarTab}
                     onSelectTab={setSidebarTab}
                     width={rightPanelWidth.width}
+                    footer={
+                      activeNote ? (
+                        <LocalGraphPanel
+                          theme={theme}
+                          vaultKey={vaultPath}
+                          tree={tree}
+                          activePath={activeNote.relPath}
+                          activeContent={content}
+                          onOpenNote={openNoteByRelPath}
+                          onOpenFullGraph={(relPath, depth) => {
+                            void updateGraphSettings((cur) => withFocus(cur, { ids: [relPath], depth, mode: 'dim' })).then(() => onRequestOpenGraph?.());
+                          }}
+                        />
+                      ) : undefined
+                    }
                   >
                     {sidebarTab === 'properties' ? (
                       <PropertiesPanel

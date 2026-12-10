@@ -15,6 +15,9 @@ import type { Theme } from '../../theme';
 //     (onglet actif) et fournit déjà le bon contenu via `children`.
 //   • Rail d'onglets GÉNÉRIQUE (tableau TABS) plutôt que deux composants
 //     ad hoc : il accueille de nouveaux onglets en ajoutant une entrée.
+//   • `footer` (optionnel) : section repliable sous le contenu de l'onglet,
+//     visible quel que soit l'onglet (le « Graphe local » de la note, voir
+//     LocalGraphPanel.tsx). Repliée, elle ne prend que sa ligne d'en-tête.
 //   • `width` est optionnelle et retombe sur la largeur fixe d'origine
 //     (280) si omise — ex. un appelant sans redimensionnement.
 //
@@ -36,6 +39,7 @@ type Props = {
   activeTab: SidebarTab;
   onSelectTab: (tab: SidebarTab) => void;
   children: ReactNode;
+  footer?: ReactNode;
   // Redimensionnable au curseur depuis NotesScreen.tsx (voir
   // lib/useResizablePanel.ts) — optionnelle, retombe sur la largeur fixe
   // d'origine si omise (ex. futur appelant qui n'aurait pas encore ce
@@ -43,7 +47,7 @@ type Props = {
   width?: number;
 };
 
-export function RightSidebar({ theme, activeTab, onSelectTab, children, width }: Props) {
+export function RightSidebar({ theme, activeTab, onSelectTab, children, footer, width }: Props) {
   return (
     <View
       style={[
@@ -70,6 +74,7 @@ export function RightSidebar({ theme, activeTab, onSelectTab, children, width }:
         })}
       </View>
       <View style={styles.body}>{children}</View>
+      {footer}
     </View>
   );
 }

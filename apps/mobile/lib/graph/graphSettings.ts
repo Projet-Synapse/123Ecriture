@@ -32,6 +32,7 @@ import { normalizeGraphFilter, type GraphFilter } from './graphFacets';
 import { normalizeGraphFocus, type GraphFocus } from './graphFocus';
 import { normalizeGraphGroups, type GraphGroup } from './graphGroups';
 import { normalizeHiddenLinkTypes } from './graphLinkTypes';
+import { normalizeLocalGraphSettings, patchLocalGraphSettings, type LocalGraphOptions, type LocalGraphSettings } from './localGraph';
 import { isNodeShape, DEFAULT_NODE_SHAPE, type NodeShape } from './graphShapes';
 import { isLinkSizeFunction, isNodeSizeFunction, type LinkSizeFunction, type NodeSizeFunction } from './graphStats';
 
@@ -66,6 +67,10 @@ export type GraphSettings = {
   // Recherche du graphe : « filter » (défaut, masque le reste) ou
   // « highlight » (surligne les résultats, estompe le reste).
   searchMode?: 'highlight';
+  // Graphe LOCAL de la barre latérale droite de l'éditeur (lib/graph/localGraph.ts) :
+  // section ouverte, profondeur, tags, pièces jointes. Réglages de l'éditeur,
+  // PAS d'une vue nommée (jamais copiés dans une vue).
+  localGraph?: LocalGraphSettings;
   // VUES nommées (section 7), par identifiant : chacune garde une copie de
   // tous les réglages ci-dessus et des groupes de couleurs.
   views?: Record<string, GraphViewSnapshot>;
@@ -128,6 +133,8 @@ export function normalizeGraphSettings(raw: unknown): GraphSettings {
   if (rec.searchMode === 'highlight') out.searchMode = 'highlight';
   const hiddenLinkTypes = normalizeHiddenLinkTypes(rec.hiddenLinkTypes);
   if (hiddenLinkTypes) out.hiddenLinkTypes = hiddenLinkTypes;
+  const localGraph = normalizeLocalGraphSettings(rec.localGraph);
+  if (localGraph) out.localGraph = localGraph;
   const views = readRecord(rec.views, readView);
   if (views) {
     const kept = Object.entries(views).slice(0, MAX_GRAPH_VIEWS);
@@ -245,6 +252,15 @@ export function withLinkTypeHidden(settings: GraphSettings, type: string, hidden
   return next;
 }
 
+// Graphe local de l'éditeur : changement partiel (le reste est conservé).
+export function withLocalGraph(settings: GraphSettings, patch: Partial<LocalGraphOptions>): GraphSettings {
+  const next: GraphSettings = { ...settings };
+  const local = patchLocalGraphSettings(settings.localGraph, patch);
+  if (local) next.localGraph = local;
+  else delete next.localGraph;
+  return next;
+}
+
 //////// 7. Vues nommées /////////////////////////////////////////////////
 //
 // Une vue = un nom + une copie des réglages (filtre, formes, tailles, focus,
@@ -261,6 +277,7 @@ function viewContent(settings: GraphSettings): GraphSettings {
   const next: GraphSettings = { ...settings };
   delete next.views;
   delete next.activeView;
+  delete next.localGraph;
   return next;
 }
 
@@ -313,6 +330,8 @@ export function applyView(settings: GraphSettings, id: string): GraphSettings | 
   const view = settings.views?.[id];
   if (!view) return null;
   const next: GraphSettings = { ...viewContent(view.settings), views: settings.views, activeView: id };
+  // Les réglages du graphe local de l'éditeur ne font pas partie d'une vue.
+  if (settings.localGraph) next.localGraph = settings.localGraph;
   return next;
 }
 
