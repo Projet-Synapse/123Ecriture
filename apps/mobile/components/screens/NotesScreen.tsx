@@ -25,6 +25,7 @@ import {
   splitFrontmatter,
   type FrontmatterData,
 } from '../../lib/properties/frontmatter';
+import { applyFormulas, formulaContext, readFormulas } from '../../lib/properties/formulas/dynamicProperties';
 import { applyPathChange, isPathAffected, mergeRestoredOpenTabs, tabScrollOffset, visibleOpenTabs } from '../../lib/notes/openTabs';
 import { aiLockMenuItem, normalizeLockedPaths } from '../../lib/ai/aiLock';
 import { normalizeAiGateway } from '../../lib/ai/aiPolicy';
@@ -626,13 +627,28 @@ export function NotesScreen({
     // YAML inventé dans un .py (fichier corrompu).
     async (relPath: string, text: string, kind?: VaultEntryKind): Promise<string> => {
       if (kind && kind !== 'markdown') return text;
-      if (!vault?.getTimestamps) return text;
       try {
-        const { data } = parseFrontmatter(text);
-        const timestamps = await vault.getTimestamps(relPath).catch(() => null);
-        const next = ensureTimestamps(data, timestamps?.createdAt ?? Date.now(), Date.now(), {
-          previous: savedFrontmatterRef.current.get(relPath) ?? null,
-        });
+        const { data, body } = parseFrontmatter(text);
+        // Propriétés dynamiques (`_formules`, déclencheur « sauvegarde ») :
+        // recalculées AVANT les dates système ; une clé pilotée par une
+        // formule n'est jamais touchée par ensureTimestamps (skipKeys).
+        // Elles tournent aussi sans pont getTimestamps (Android natif) —
+        // dates du fichier alors approchées par l'heure courante.
+        const formulaNames = Object.keys(readFormulas(data));
+        if (!vault?.getTimestamps && formulaNames.length === 0) return text;
+        const timestamps = vault?.getTimestamps ? await vault.getTimestamps(relPath).catch(() => null) : null;
+        const nowMs = Date.now();
+        let next = data;
+        if (formulaNames.length > 0) {
+          const ctx = formulaContext(relPath, body, { createdAt: timestamps?.createdAt, modifiedAt: nowMs }, nowMs);
+          next = applyFormulas(data, ctx, ['sauvegarde']).data;
+        }
+        if (vault?.getTimestamps) {
+          next = ensureTimestamps(next, timestamps?.createdAt ?? nowMs, nowMs, {
+            previous: savedFrontmatterRef.current.get(relPath) ?? null,
+            skipKeys: new Set(formulaNames),
+          });
+        }
         savedFrontmatterRef.current.set(relPath, data);
         // Seul le bloc est réécrit (BOM, CRLF et corps conservés).
         const serialized = replaceFrontmatterData(text, next);
@@ -1086,7 +1102,25 @@ export function NotesScreen({
             });
         }
         const leftRelPath = activeNoteRef.current?.relPath ?? null;
-        const text = await vault.readNote(node.relPath);
+        let text = await vault.readNote(node.relPath);
+        // Propriétés dynamiques « à l'ouverture » : recalculées et écrites
+        // seulement si une valeur change (pas d'écriture ni de conflit de
+        // synchro inutiles). Échec → la note s'ouvre telle quelle.
+        if (node.kind === 'markdown' && text.includes('_formules')) {
+          try {
+            const { data, body } = parseFrontmatter(text);
+            const times = vault.getTimestamps ? await vault.getTimestamps(node.relPath).catch(() => null) : null;
+            const result = applyFormulas(data, formulaContext(node.relPath, body, times, Date.now()), ['ouverture']);
+            if (result.changed) {
+              const updated = replaceFrontmatterData(text, result.data);
+              noteOwnEdit(node.relPath);
+              await vault.writeNote(node.relPath, updated);
+              text = updated;
+            }
+          } catch (error) {
+            console.error('[properties] échec des formules à l’ouverture :', error);
+          }
+        }
         savedFrontmatterRef.current.set(node.relPath, parseFrontmatter(text).data);
         if (navigatingBackRef.current) navigatingBackRef.current = false;
         else setNoteHistory((history) => pushNoteHistory(history, leftRelPath, node.relPath));

@@ -2,6 +2,7 @@ import { useCallback, useMemo } from 'react';
 
 import { frontmatterBlockOf, parseFrontmatter, reorderFrontmatterData, replaceFrontmatterData, type FrontmatterData } from './frontmatter';
 import { defaultValueForType } from './propertyTypes';
+import { FORMULAS_KEY, readFormulas, setFormula as setFormulaData, type FormulaSpec } from './formulas/dynamicProperties';
 import { findDateAlias, isAppDateValue } from './systemDates';
 
 // ✒️ 123ECRITURE — lib/properties/usePropertyValues.ts — édition des valeurs de propriétés d'une note
@@ -90,7 +91,7 @@ export function usePropertyValues(
   const lines = useMemo<PropertyLine[]>(
     () =>
       Object.entries(data)
-        .filter(([name]) => !(hideSystemModified && name === 'modified'))
+        .filter(([name]) => !(hideSystemModified && name === 'modified') && name !== FORMULAS_KEY)
         .map(([name, value]) => ({
           name,
           value,
@@ -115,10 +116,26 @@ export function usePropertyValues(
     [data, commitData],
   );
 
+  // Retirer une propriété retire aussi sa formule (sinon `_formules`
+  // la recréerait à la prochaine sauvegarde).
   const removeValue = useCallback(
     (name: string) => {
-      const next = { ...data };
+      const next = name in readFormulas(data) ? setFormulaData(data, name, null) : { ...data };
       delete next[name];
+      commitData(next);
+    },
+    [data, commitData],
+  );
+
+  // Propriétés dynamiques : formules de la note (`_formules`, voir
+  // lib/properties/formulas/dynamicProperties.ts).
+  const formulas = useMemo(() => readFormulas(data), [data]);
+  // Pose/retire une formule ET, si fournie, la valeur calculée — en UNE
+  // écriture (formule et valeur restent cohérentes dans le fichier).
+  const setFormula = useCallback(
+    (name: string, spec: FormulaSpec | null, computed?: { value: unknown }) => {
+      const next = setFormulaData(data, name, spec);
+      if (computed) next[name] = computed.value;
       commitData(next);
     },
     [data, commitData],
@@ -133,5 +150,5 @@ export function usePropertyValues(
     [data, commitData],
   );
 
-  return { data, lines, availableToAdd, setValue, addValue, removeValue, reorder };
+  return { data, lines, availableToAdd, setValue, addValue, removeValue, reorder, formulas, setFormula };
 }
