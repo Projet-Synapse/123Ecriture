@@ -39,7 +39,10 @@ export type EditorCommand =
   // « ✨ Formater le fichier » (lib/editor/formatter.ts) appliqué DANS
   // l'éditeur, en un changement minimal : annulable par Ctrl+Z / ↶.
   | { kind: 'formatDoc'; settings: unknown }
-  | { kind: 'select'; from: number; to: number };
+  | { kind: 'select'; from: number; to: number }
+  // Donne le focus à l'éditeur SANS changer la sélection (Tab depuis le
+  // titre de la note).
+  | { kind: 'focus' };
 
 export function parseEditorCommand(raw: unknown): EditorCommand | null {
   let value: unknown = raw;
@@ -52,7 +55,7 @@ export function parseEditorCommand(raw: unknown): EditorCommand | null {
   }
   if (!value || typeof value !== 'object') return null;
   const cmd = value as Record<string, unknown>;
-  if (cmd.kind === 'undo' || cmd.kind === 'redo') return { kind: cmd.kind };
+  if (cmd.kind === 'undo' || cmd.kind === 'redo' || cmd.kind === 'focus') return { kind: cmd.kind };
   if (cmd.kind === 'format' && typeof cmd.id === 'string') return { kind: 'format', id: cmd.id };
   if (cmd.kind === 'insert' && typeof cmd.text === 'string') return { kind: 'insert', text: cmd.text };
   if (cmd.kind === 'formatDoc') return { kind: 'formatDoc', settings: cmd.settings };
