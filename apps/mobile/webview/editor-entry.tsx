@@ -456,6 +456,10 @@ const api = {
       view.focus();
       return;
     }
+    if (cmd.kind === 'focus') {
+      view.focus();
+      return;
+    }
     if (cmd.kind === 'select') {
       const len = view.state.doc.length;
       const from = Math.max(0, Math.min(Math.round(cmd.from), len));

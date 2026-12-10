@@ -9,6 +9,8 @@ describe('parseEditorCommand', () => {
     expect(parseEditorCommand({ kind: 'redo', extra: 1 })).toEqual({ kind: 'redo' });
     expect(parseEditorCommand({ kind: 'insert', text: '![[a.png]]' })).toEqual({ kind: 'insert', text: '![[a.png]]' });
     expect(parseEditorCommand({ kind: 'select', from: 12, to: 18 })).toEqual({ kind: 'select', from: 12, to: 18 });
+    expect(parseEditorCommand({ kind: 'focus' })).toEqual({ kind: 'focus' });
+    expect(parseEditorCommand(JSON.stringify({ kind: 'focus' }))).toEqual({ kind: 'focus' });
   });
 
   it('rejette le reste', () => {
