@@ -218,6 +218,7 @@ function Root() {
         onOpenedPendingFolder={clearPendingOpenFolder}
         onRequestOpenTask={requestOpenTask}
         onRequestOpenCalendarDate={requestOpenCalendarDate}
+        onRequestOpenGraph={() => setActiveId('graph')}
         onRegisterActions={registerNotesActions}
       />
     );
