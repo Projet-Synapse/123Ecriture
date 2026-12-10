@@ -36,7 +36,9 @@ import { BUBBLE_PROPERTY_NAMES, inferPropertyType, makePropertyDefinition } from
 // Toutes les propriétés mentionnées dans les fichiers s'enregistrent avec
 // leur compteur d'usage — seules les dates système font exception (voir
 // l'invariant en en-tête).
-export const SYSTEM_SCAN_EXCLUDED_KEYS = ['created', 'modified'] as const;
+// `_formules` : formules des propriétés dynamiques (voir
+// lib/properties/formulas/dynamicProperties.ts), clé technique.
+export const SYSTEM_SCAN_EXCLUDED_KEYS = ['created', 'modified', '_formules'] as const;
 
 export type PropertyScanMerger = {
   // Absorbe le frontmatter d'UNE note (Object.entries du parseFrontmatter).
