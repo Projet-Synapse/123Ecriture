@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { CANVAS_TOOLBAR_DESCRIPTIONS } from '../../lib/editor/canvasToolbarActions';
 import { EDITOR_FONT_STACKS } from '../editors/MdxEditor';
 import { CHART_TOOLBAR_DESCRIPTIONS } from '../../lib/editor/chartToolbarActions';
-import { notesToolbarChipLabels } from '../../lib/editor/toolbarItems';
+import { NOTES_TOOLBAR_DESCRIPTIONS } from '../../lib/editor/notesToolbarActions';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { SettingsToggle } from './SettingsToggle';
 import { settingsStyles as s } from './settingsStyles';
@@ -155,12 +155,13 @@ export function EditorSection() {
       <View style={[s.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         <Text style={[s.cardTitle, { color: theme.text }]}>📝 Barre d’outils Notes</Text>
         <Text style={[s.label, { color: theme.textMuted }]}>
-          Groupes de boutons : crée un groupe avec « + Nouveau groupe », nomme-le, glisse les boutons dedans (clic = saisir puis
-          déposer sur une destination ; sur PC, glisse directement). Un bouton hors groupe est masqué de la barre.
+          Ce que tu vois ici est la barre de l’éditeur : mêmes boutons, mêmes groupes, même ordre. Glisse les groupes (poignée
+          ⠿) et les boutons pour les réorganiser, ou dépose-les dans « Boutons masqués » pour les retirer de la barre. Les
+          changements s’appliquent tout de suite.
         </Text>
         <ToolbarGroupsEditor
           groups={preferences.notesToolbarGroups}
-          descriptions={notesToolbarChipLabels()}
+          descriptions={NOTES_TOOLBAR_DESCRIPTIONS}
           onChange={(groups) => void setNotesToolbarGroups(groups)}
           theme={theme}
         />

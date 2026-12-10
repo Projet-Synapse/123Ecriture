@@ -36,6 +36,7 @@ import {
   type ToolbarAction,
   type ToolbarActionId,
 } from './notesToolbarActions';
+import { groupDisplayLabel } from './toolbarLayout';
 
 //////// 1. Types /////////////////////////////////////////////////////////////
 
@@ -75,11 +76,12 @@ export function buildNotesToolbarItems(groups: NotesToolbarGroup[]): ToolbarItem
     // dépliant qui ne déplierait rien).
     if (resolved.length === 0) return;
     if (items.length > 0) items.push({ id: `divider-${group.id}`, label: '', divider: true });
+    const label = groupDisplayLabel(group);
     const runOf = (action: ToolbarAction): ToolbarRun => ({ id: action.id, formatRun: action.run });
     if (group.collapsible) {
       items.push({
         id: `group-${group.id}`,
-        label: group.label,
+        label,
         subItems: resolved.map((action) => ({ id: action.id, label: action.label, run: runOf(action) })),
       });
     } else {
@@ -87,7 +89,7 @@ export function buildNotesToolbarItems(groups: NotesToolbarGroup[]): ToolbarItem
       // les groupes (ci-dessus), jamais entre les boutons d'un même bloc.
       items.push({
         id: `group-${group.id}`,
-        label: group.label,
+        label,
         cluster: resolved.map((action) => ({ id: action.id, label: action.label, run: runOf(action) })),
       });
     }
