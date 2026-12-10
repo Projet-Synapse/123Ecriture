@@ -100,6 +100,27 @@ export function moveGraphGroup(groups: readonly GraphGroup[], index: number, del
   return next;
 }
 
+// Morceaux de requête proposés par l'éditeur (pastilles de tags et de
+// propriétés) : `tag:perso`, `[statut]` ; un nom à espaces est mis entre
+// guillemets (tag) ou tel quel entre crochets (propriété).
+export function tagQueryToken(tag: string): string {
+  const clean = tag.replace(/^#/, '').trim();
+  return /[\s()"]/.test(clean) ? `tag:"${clean.replace(/"/g, '')}"` : `tag:${clean}`;
+}
+
+export function propertyQueryToken(key: string, value?: string): string {
+  const k = key.replace(/[[\]:]/g, '').trim();
+  const v = (value ?? '').replace(/[\]]/g, '').trim();
+  return v ? `[${k}:${v}]` : `[${k}]`;
+}
+
+// Ajoute un morceau de requête (ET implicite). Un opérateur resté vide en fin
+// de requête (`tag:`, `[`) est remplacé plutôt que suivi (`tag: tag:perso`).
+export function appendQueryToken(query: string, token: string): string {
+  const base = query.replace(/\s+$/, '').replace(/(^|\s)(?:[^\s:()[\]"]+:|\[[^\]]*)$/, '$1').replace(/\s+$/, '');
+  return base ? `${base} ${token}` : token;
+}
+
 //////// 2. Compilation et évaluation des requêtes /////////////////////////
 
 export type CompiledGroupQuery = { ast: QueryNode; needsContent: boolean } | null;
@@ -190,7 +211,8 @@ function entryMatches(
     ? docOf(entry)
     : { relPath: entry.relPath, name: entry.name, fileName: entry.fileName, kind: entry.kind };
   try {
-    return documentMatches(doc, compiled.ast);
+    // Mode strict (comme Obsidian) : `tag:perso` ≠ #personnage, `[nom]` ≠ « prénom ».
+    return documentMatches(doc, compiled.ast, { strict: true });
   } catch {
     return false;
   }

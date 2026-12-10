@@ -5,6 +5,16 @@
 // contenu, propriétés, mots-clés). Comparaison « repliée » (vaultSearch.ts) :
 // accents et apostrophes ignorés, casse ignorée sauf si `caseSensitive`.
 //
+// Mode `strict` (groupes de couleurs du graphe, comme Obsidian) :
+//   • `tag:` regarde les mots-clés du TEXTE et ceux de la propriété `tags` /
+//     `tag` du frontmatter (là où l'on range le plus souvent ses tags) ;
+//     `tag:perso` reconnaît #perso et ses sous-tags (#perso/héros) mais pas
+//     #personnage ;
+//   • `[nom]` n'est la propriété « nom » que si la clé est EXACTEMENT « nom »
+//     (pas « prénom »).
+// Hors mode strict (recherche de fichiers, qui se tape lettre à lettre) rien
+// ne change : mots-clés du texte, correspondances partielles.
+//
 //////////////////////////////////////////////////////////////////////////////
 
 import type { QueryField, QueryNode } from './queryParser';
@@ -17,6 +27,9 @@ import {
   locateNeedle,
   type FoldOptions,
 } from './vaultSearch';
+
+// `strict` : voir l'en-tête (tags et clés de propriété exacts).
+export type MatchOptions = FoldOptions & { strict?: boolean };
 
 export type SearchDoc = {
   relPath: string;
@@ -72,15 +85,22 @@ function findIn(text: string, needle: string, options: FoldOptions, where: Searc
   return hits.map((h) => ({ index: h.index + from, length: h.length, where }));
 }
 
-function propertyEntries(properties: Record<string, unknown> | undefined): { key: string; value: string }[] {
+// Date du frontmatter → « 2026-12-10 » (et non « Thu Dec 10 2026 … »).
+// (Mode strict seulement : la recherche de fichiers garde son comportement.)
+function propertyText(value: unknown, strict = true): string {
+  if (strict && value instanceof Date) return Number.isNaN(value.getTime()) ? '' : value.toISOString().slice(0, 10);
+  return String(value);
+}
+
+function propertyEntries(properties: Record<string, unknown> | undefined, strict = false): { key: string; value: string }[] {
   if (!properties) return [];
   const out: { key: string; value: string }[] = [];
   for (const [key, raw] of Object.entries(properties)) {
     if (raw === undefined || raw === null || raw === '') continue;
     if (Array.isArray(raw)) {
-      for (const item of raw) out.push({ key, value: String(item) });
+      for (const item of raw) out.push({ key, value: propertyText(item, strict) });
     } else {
-      out.push({ key, value: String(raw) });
+      out.push({ key, value: propertyText(raw, strict) });
     }
   }
   return out;
@@ -100,13 +120,60 @@ function tagInfo(doc: SearchDoc): { list: string[]; joined: string } {
   return info;
 }
 
-function tagsOf(doc: SearchDoc): string[] {
-  return tagInfo(doc).list;
+// Tous les mots-clés servant à `tag:` : ceux du texte (sous-tags compris,
+// `#projet/roman`) et ceux du frontmatter (`tags: [a, b]`, `tags: a b`,
+// `tag: #a`). Extraits UNE fois par document, et seulement si `tag:` est
+// utilisé.
+const NESTED_TAG_PATTERN = /(^|\s)#([\p{L}\p{N}_\-/]+)/gu;
+const FRONTMATTER_TAG_KEYS = new Set(['tags', 'tag']);
+const allTagsMemo = new WeakMap<SearchDoc, string[]>();
+
+function allTagsOf(doc: SearchDoc): string[] {
+  let list = allTagsMemo.get(doc);
+  if (list) return list;
+  const tags = new Set<string>();
+  const add = (raw: string) => {
+    const clean = raw.replace(/^#/, '').replace(/\/+$/, '').trim();
+    if (clean) tags.add(clean);
+  };
+  for (const [key, value] of Object.entries(doc.properties ?? {})) {
+    if (!FRONTMATTER_TAG_KEYS.has(key.toLowerCase())) continue;
+    const items = Array.isArray(value) ? value : [value];
+    for (const item of items) {
+      if (item === null || item === undefined) continue;
+      for (const part of propertyText(item).split(/[\s,]+/)) add(part);
+    }
+  }
+  if (doc.body) for (const match of doc.body.matchAll(NESTED_TAG_PATTERN)) add(match[2]);
+  list = [...tags];
+  allTagsMemo.set(doc, list);
+  return list;
+}
+
+function tagMatches(ctx: Ctx, value: string): boolean {
+  const needle = value.startsWith('#') ? value.slice(1) : value;
+  // Recherche de fichiers : comportement historique inchangé (mots-clés du
+  // texte seulement, correspondance partielle) — figé par les tests de
+  // référence « mêmes résultats que la v0.5.5 ».
+  if (!ctx.options.strict) return tagInfo(ctx.doc).list.some((t) => locateNeedle(t, needle, ctx.options) !== null);
+  const tags = allTagsOf(ctx.doc);
+  const wanted = foldForSearch(needle.replace(/\/+$/, ''), ctx.options);
+  if (!wanted) return false;
+  return tags.some((t) => {
+    const folded = foldForSearch(t, ctx.options);
+    return folded === wanted || folded.startsWith(`${wanted}/`);
+  });
+}
+
+// Clé de propriété : exacte en mode strict, partielle sinon.
+function keyMatches(ctx: Ctx, key: string, name: string): boolean {
+  if (!ctx.options.strict) return locateNeedle(key, name, ctx.options) !== null;
+  return foldForSearch(key.trim(), ctx.options) === foldForSearch(name.trim(), ctx.options);
 }
 
 type Ctx = {
   doc: SearchDoc;
-  options: FoldOptions;
+  options: MatchOptions;
   // Fenêtre (ligne ou section) : les termes « contenu » ne regardent qu'elle.
   window?: { text: string; start: number };
 };
@@ -148,9 +215,7 @@ function evalTerm(ctx: Ctx, value: string, field: QueryField): Eval {
   }
   if (field === 'tag') {
     const needle = value.startsWith('#') ? value.slice(1) : value;
-    const tags = tagsOf(ctx.doc);
-    const hit = tags.some((t) => locateNeedle(t, needle, ctx.options));
-    return hit ? yes([{ index: 0, length: needle.length, where: 'tag' }]) : no();
+    return tagMatches(ctx, value) ? yes([{ index: 0, length: needle.length, where: 'tag' }]) : no();
   }
   const ranges: Range[] = [];
   for (const target of termTargets(ctx, field)) {
@@ -226,8 +291,8 @@ function evalGroup(ctx: Ctx, field: 'line' | 'section', child: QueryNode): Eval 
 }
 
 function evalProperty(ctx: Ctx, name: string, value: string | null): Eval {
-  const entries = propertyEntries(ctx.doc.properties);
-  const keyHit = entries.filter((e) => locateNeedle(e.key, name, ctx.options));
+  const entries = propertyEntries(ctx.doc.properties, Boolean(ctx.options.strict));
+  const keyHit = entries.filter((e) => keyMatches(ctx, e.key, name));
   if (keyHit.length === 0) return no();
   if (value === null) return yes([{ index: 0, length: name.length, where: 'property' }]);
   for (const e of keyHit) {
@@ -266,7 +331,7 @@ function evalNode(ctx: Ctx, node: QueryNode): Eval {
 export function matchDocument(
   doc: SearchDoc,
   ast: QueryNode,
-  options?: FoldOptions,
+  options?: MatchOptions,
 ): MatchHit | null {
   const ev = evalNode({ doc, options: options ?? {} }, ast);
   if (!ev.ok) return null;
@@ -304,10 +369,7 @@ function termMatches(ctx: Ctx, value: string, field: QueryField): boolean {
   if ((field === 'line' || field === 'section') && !ctx.window) {
     return groupMatches(ctx, field, { type: 'term', value, phrase: false, field: 'content' });
   }
-  if (field === 'tag') {
-    const needle = value.startsWith('#') ? value.slice(1) : value;
-    return tagsOf(ctx.doc).some((t) => locateNeedle(t, needle, ctx.options) !== null);
-  }
+  if (field === 'tag') return tagMatches(ctx, value);
   const folded = foldForSearch(value, ctx.options);
   if (!folded) return false;
   const { doc, window } = ctx;
@@ -348,7 +410,7 @@ function groupMatches(ctx: Ctx, field: 'line' | 'section', child: QueryNode): bo
 }
 
 function propertyMatches(ctx: Ctx, name: string, value: string | null): boolean {
-  const keyHit = propertyEntries(ctx.doc.properties).filter((e) => locateNeedle(e.key, name, ctx.options));
+  const keyHit = propertyEntries(ctx.doc.properties, Boolean(ctx.options.strict)).filter((e) => keyMatches(ctx, e.key, name));
   if (keyHit.length === 0) return false;
   if (value === null) return true;
   return keyHit.some((e) => locateNeedle(e.value, value, ctx.options) !== null);
@@ -371,6 +433,6 @@ function nodeMatches(ctx: Ctx, node: QueryNode): boolean {
   }
 }
 
-export function documentMatches(doc: SearchDoc, ast: QueryNode, options?: FoldOptions): boolean {
+export function documentMatches(doc: SearchDoc, ast: QueryNode, options?: MatchOptions): boolean {
   return nodeMatches({ doc, options: options ?? {} }, ast);
 }

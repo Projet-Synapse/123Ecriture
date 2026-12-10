@@ -124,3 +124,27 @@ describe('documentMatches (verdict oui / non)', () => {
     }
   });
 });
+
+describe('mode strict (groupes du graphe) — la recherche de fichiers est inchangée', () => {
+  const d = doc({ relPath: 'A.md', body: 'Texte #perso', properties: { tags: ['heros'], prénom: 'Léa' } });
+  const verdict = (q: string, strict: boolean) => documentMatches(d, parseSearchQuery(q).ast!, { strict });
+
+  it('tag: voit le frontmatter seulement en mode strict', () => {
+    expect(verdict('tag:heros', true)).toBe(true);
+    expect(verdict('tag:heros', false)).toBe(false);
+  });
+
+  it('tag: est exact en strict, partiel sinon ; [clé] exacte en strict', () => {
+    expect(verdict('tag:per', true)).toBe(false);
+    expect(verdict('tag:per', false)).toBe(true);
+    expect(verdict('[nom]', true)).toBe(false);
+    expect(verdict('[nom]', false)).toBe(true);
+  });
+
+  it('matchDocument et documentMatches restent d’accord en strict', () => {
+    for (const q of ['tag:heros', 'tag:per', '[prenom:lea]', '[nom]', 'tag:perso -[tags]', 'line:(texte perso)']) {
+      const ast = parseSearchQuery(q).ast!;
+      expect(documentMatches(d, ast, { strict: true }), q).toBe(matchDocument(d, ast, { strict: true }) !== null);
+    }
+  });
+});

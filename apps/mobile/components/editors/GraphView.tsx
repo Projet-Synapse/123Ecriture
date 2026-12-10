@@ -77,6 +77,7 @@ import { GraphViewsEditor } from './graph/GraphViewsEditor';
 import { ShapePicker } from './graph/ShapePicker';
 import { GraphGroupsEditor } from './GraphGroupsEditor';
 import {
+  compileGroupQuery,
   createGraphDocResolver,
   fillGroupMatchCache,
   normalizeGraphGroups,
@@ -200,6 +201,9 @@ type Props = {
 // graphe à l'autre), propre à un coffre.
 export const MAX_NODE_IMAGES = 80;
 const IMAGE_READ_CONCURRENCY = 3;
+// Pendant la lecture des notes, intervalle minimal entre deux recalculs des
+// groupes qui interrogent le contenu (tags, propriétés, texte).
+const GROUP_REFRESH_MS = 2000;
 let nodeImageCache: { vaultKey: string; cache: ReturnType<typeof createImageCache> } | null = null;
 function imageCacheFor(vaultKey: string) {
   if (!nodeImageCache || nodeImageCache.vaultKey !== vaultKey) {
@@ -326,6 +330,14 @@ export function GraphView({ theme, onOpenNote }: Props) {
   } | null>(null);
   const entries = useMemo(() => groupSource?.entries ?? [], [groupSource]);
   const queriesKey = JSON.stringify(groups.map((g) => g.query));
+  // Un groupe qui interroge tags/propriétés/texte (`tag:`, `[statut]`…) doit
+  // attendre le contenu des notes ; la lecture progressive (lots) l'alimente
+  // alors en cours de route au lieu de tout colorer à la toute fin (plusieurs
+  // minutes sur un coffre Android lu note à note).
+  const groupsNeedContentRef = useRef(false);
+  useEffect(() => {
+    groupsNeedContentRef.current = (JSON.parse(queriesKey) as string[]).some((q) => compileGroupQuery(q)?.needsContent);
+  }, [queriesKey]);
   // Correspondances par TEXTE de requête, calculées HORS du rendu : par
   // tranches de quelques ms (la frappe et le dessin restent fluides), seules
   // les requêtes nouvelles ou modifiées sont évaluées (les autres groupes
@@ -527,6 +539,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
         const typeTable = new Map<string, Set<string>>();
         const typeCounts = new Map<string, number>();
         let facetsDirty = false;
+        let lastGroupPublish = Date.now();
         const final = await loadGraphLinks(model, plan, {
           readNote: (relPath) => vault.readNote(relPath),
           onContent: (relPath, content) => {
@@ -558,6 +571,13 @@ export function GraphView({ theme, onOpenNote }: Props) {
             }
             if (facetsDirty) {
               facetsDirty = false;
+              // Groupes à contenu : au plus un recalcul toutes les 2 s pendant
+              // la lecture (la source change → calcul par tranches, abandonné
+              // s'il est périmé) ; le dernier est publié après la lecture.
+              if (!isFinal && groupsNeedContentRef.current && Date.now() - lastGroupPublish >= GROUP_REFRESH_MS) {
+                lastGroupPublish = Date.now();
+                setGroupSource({ docOf: createGraphDocResolver({ ...contents }), entries: nodeEntries });
+              }
               setFacets(new Map(facetsFound));
               setLinkTypes({ table: new Map(typeTable), counts: new Map(typeCounts) });
               setLinkStats((prev) => ({ directed: model.directed, version: prev.version + 1 }));
@@ -1411,7 +1431,13 @@ export function GraphView({ theme, onOpenNote }: Props) {
             theme={theme}
           />
 
-          <GraphGroupsEditor groups={groups} counts={groupCounts} onChange={(next) => void setGraphGroups(next)} theme={theme} />
+          <GraphGroupsEditor
+            groups={groups}
+            counts={groupCounts}
+            facets={facetIndex}
+            onChange={(next) => void setGraphGroups(next)}
+            theme={theme}
+          />
           {groups.length > 0 && (
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
               <Text style={{ color: theme.text, fontSize: 13 }}>Afficher la légende</Text>
