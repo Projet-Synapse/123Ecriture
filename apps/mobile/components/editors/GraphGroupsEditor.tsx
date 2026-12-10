@@ -2,13 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ColorField } from '../properties/ColorField';
+import type { FacetIndex } from '../../lib/graph/graphFacets';
 import {
   GRAPH_GROUP_COLORS,
   MAX_GRAPH_GROUPS,
+  appendQueryToken,
   createGraphGroup,
   moveGraphGroup,
+  propertyQueryToken,
+  tagQueryToken,
   type GraphGroup,
 } from '../../lib/graph/graphGroups';
+import { insertSearchOperator, SEARCH_OPERATOR_HINTS } from '../../lib/search/queryParser';
 import type { Theme } from '../../theme';
 import { ShapePicker } from './graph/ShapePicker';
 
@@ -29,16 +34,24 @@ import { ShapePicker } from './graph/ShapePicker';
 //   • Le texte local n'est écrasé par la valeur reçue que si elle vient
 //     d'AILLEURS (synchro, autre appareil), jamais par l'écho de sa propre
 //     propagation (sinon la frappe en cours serait rognée).
+//   • « Options de recherche » (⚙, comme Obsidian) : liste des opérateurs
+//     (path:, file:, tag:, line:, section:, [propriété]) et, parmi les tags
+//     et propriétés qui existent dans les notes lues, des pastilles qui
+//     insèrent `tag:…` / `[propriété]` dans la requête — on filtre par
+//     propriétés sans rien connaître de la syntaxe.
 //
 //////////////////////////////////////////////////////////////////////////////
 
 const COMMIT_DELAY_MS = 500;
+// Pastilles de suggestion affichées par catégorie (tags / propriétés).
+const SUGGESTIONS_SHOWN = 12;
 
 function GroupRow({
   group,
   index,
   total,
   count,
+  facets,
   theme,
   onChange,
   onRemove,
@@ -48,12 +61,15 @@ function GroupRow({
   index: number;
   total: number;
   count: number;
+  facets: FacetIndex | undefined;
   theme: Theme;
   onChange: (patch: Partial<Pick<GraphGroup, 'query' | 'color' | 'shape'>>) => void;
   onRemove: () => void;
   onMove: (delta: number) => void;
 }) {
   const [draft, setDraft] = useState(group.query);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const inputRef = useRef<TextInput>(null);
   const committed = useRef(group.query);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Le minuteur peut partir d'un rendu ancien : il passe par la DERNIÈRE
@@ -77,6 +93,21 @@ function GroupRow({
     [],
   );
 
+  // Frappe (ou insertion depuis les options) : texte local tout de suite,
+  // propagation après la pause de frappe.
+  const edit = (text: string) => {
+    setDraft(text);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => commit(text), COMMIT_DELAY_MS);
+  };
+
+  // Opérateur (`path:`) : à la suite de la requête ; pastille (`tag:perso`) :
+  // remplace un opérateur resté vide.
+  const insert = (token: string, operator = false) => {
+    edit(operator ? insertSearchOperator(draft, token) : appendQueryToken(draft, token));
+    inputRef.current?.focus();
+  };
+
   const commit = (text: string) => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
@@ -89,12 +120,9 @@ function GroupRow({
     <View style={{ gap: 4 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         <TextInput
+          ref={inputRef}
           value={draft}
-          onChangeText={(text) => {
-            setDraft(text);
-            if (timer.current) clearTimeout(timer.current);
-            timer.current = setTimeout(() => commit(text), COMMIT_DELAY_MS);
-          }}
+          onChangeText={edit}
           onBlur={() => commit(draft)}
           onSubmitEditing={() => commit(draft)}
           placeholder="Entrer une requête…"
@@ -104,6 +132,16 @@ function GroupRow({
           accessibilityLabel={`Requête du groupe ${index + 1}`}
           style={[styles.input, { color: theme.text, borderColor: theme.border }]}
         />
+        <Pressable
+          onPress={() => setHelpOpen((open) => !open)}
+          accessibilityRole="button"
+          accessibilityLabel={`Options de recherche du groupe ${index + 1}`}
+          accessibilityState={{ expanded: helpOpen }}
+          hitSlop={6}
+          style={[styles.iconButton, helpOpen && { backgroundColor: `${theme.accent}33`, borderRadius: 6 }]}
+        >
+          <Text style={{ color: helpOpen ? theme.accent : theme.textMuted, fontSize: 14 }}>⚙</Text>
+        </Pressable>
         <ColorField
           compact
           label={`Couleur du groupe ${index + 1}`}
@@ -122,6 +160,7 @@ function GroupRow({
           <Text style={{ color: theme.textMuted, fontSize: 14 }}>✕</Text>
         </Pressable>
       </View>
+      {helpOpen && <QueryHelp facets={facets} onInsert={insert} theme={theme} />}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 2 }}>
         <Text style={{ color: theme.textMuted, fontSize: 11 }}>Forme</Text>
         <ShapePicker
@@ -161,15 +200,72 @@ function GroupRow({
   );
 }
 
+// Aide à la requête : opérateurs + tags / propriétés existants (un appui
+// insère le morceau de requête correspondant).
+function QueryHelp({ facets, onInsert, theme }: { facets: FacetIndex | undefined; onInsert: (token: string, operator?: boolean) => void; theme: Theme }) {
+  const tags = (facets?.tags ?? []).slice(0, SUGGESTIONS_SHOWN);
+  const props = (facets?.props ?? []).slice(0, SUGGESTIONS_SHOWN);
+  const chip = (key: string, label: string, token: string, a11y: string) => (
+    <Pressable
+      key={key}
+      onPress={() => onInsert(token)}
+      accessibilityRole="button"
+      accessibilityLabel={a11y}
+      style={[styles.chip, { borderColor: theme.border }]}
+    >
+      <Text style={{ color: theme.text, fontSize: 12 }}>{label}</Text>
+    </Pressable>
+  );
+  return (
+    <View style={[styles.help, { borderColor: theme.border }]}>
+      <Text style={{ color: theme.textMuted, fontSize: 11, fontWeight: '600' }}>Options de recherche</Text>
+      {SEARCH_OPERATOR_HINTS.map((op) => (
+        <Pressable
+          key={op.token}
+          onPress={() => onInsert(op.insert, true)}
+          accessibilityRole="button"
+          accessibilityLabel={`Insérer ${op.token}`}
+          style={{ flexDirection: 'row', gap: 8, paddingVertical: 2 }}
+        >
+          <Text style={{ color: theme.accent, fontSize: 12, fontWeight: '600', minWidth: 78 }}>{op.token}</Text>
+          <Text style={{ color: theme.textMuted, fontSize: 12, flex: 1 }}>{op.hint}</Text>
+        </Pressable>
+      ))}
+      {tags.length > 0 && (
+        <>
+          <Text style={{ color: theme.textMuted, fontSize: 11, marginTop: 4 }}>Tags des notes</Text>
+          <View style={styles.chips}>
+            {tags.map((t) => chip(`t:${t.name}`, `#${t.name} · ${t.count}`, tagQueryToken(t.name), `Insérer tag:${t.name}`))}
+          </View>
+        </>
+      )}
+      {props.length > 0 && (
+        <>
+          <Text style={{ color: theme.textMuted, fontSize: 11, marginTop: 4 }}>Propriétés des notes</Text>
+          <View style={styles.chips}>
+            {props.map((p) => chip(`p:${p.key}`, `${p.label} · ${p.count}`, propertyQueryToken(p.label), `Insérer la propriété ${p.label}`))}
+          </View>
+        </>
+      )}
+      <Text style={{ color: theme.textMuted, fontSize: 11, marginTop: 4 }}>
+        {'Exemples : path:"Personnages" · tag:perso · [statut:brouillon] · tag:perso -path:Brouillons · lieu OR ville'}
+      </Text>
+    </View>
+  );
+}
+
 export function GraphGroupsEditor({
   groups,
   counts,
+  facets,
   onChange,
   theme,
 }: {
   groups: GraphGroup[];
   // Nœuds dont le groupe de même rang est le premier gagnant.
   counts: number[];
+  // Tags et propriétés des notes lues (suggestions de requête), si connus.
+  facets?: FacetIndex;
   onChange: (groups: GraphGroup[]) => void;
   theme: Theme;
 }) {
@@ -188,6 +284,7 @@ export function GraphGroupsEditor({
           index={index}
           total={groups.length}
           count={counts[index] ?? 0}
+          facets={facets}
           theme={theme}
           onChange={(patch) => onChange(groups.map((g) => (g.id === group.id ? { ...g, ...patch } : g)))}
           onRemove={() => onChange(groups.filter((g) => g.id !== group.id))}
@@ -215,6 +312,23 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     paddingHorizontal: 10,
     fontSize: 13,
+  },
+  help: {
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: 8,
+    gap: 2,
+  },
+  chips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  chip: {
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
   },
   iconButton: {
     width: 22,

@@ -4,6 +4,7 @@ import { generateSyntheticVault } from '../search/syntheticVault';
 
 import {
   GRAPH_GROUP_COLORS,
+  appendQueryToken,
   classifyGraphEntry,
   compileGroupQuery,
   computeGroupMatches,
@@ -13,8 +14,10 @@ import {
   createGraphGroup,
   moveGraphGroup,
   normalizeGraphGroups,
+  propertyQueryToken,
   resolveGroupColors,
   resolveGroupIndex,
+  tagQueryToken,
   type GraphGroup,
   type GraphGroupEntry,
 } from './graphGroups';
@@ -330,5 +333,135 @@ describe("forme d'un groupe", () => {
     expect(colorByPath.get('N3')).toBe('#333333');
     expect(shapeByPath.has('N3')).toBe(false); // groupe sans forme : forme globale
     expect(shapeByPath.has('N4')).toBe(false);
+  });
+});
+
+//////// Évaluateur complet (syntaxe d'Obsidian) ///////////////////////////////
+
+describe('évaluateur de groupes — tags et propriétés du frontmatter', () => {
+  const vault: Record<string, string> = {
+    'Personnages/Kyani.md': '---\ntags: [perso, Héros]\nstatut: Brouillon\nrôle: ["mage", "guide"]\n---\n# Kyani\nElle parle aux dragons.',
+    'Personnages/Prénom.md': '---\nprénom: Léa\ntags: personnage\n---\nTexte #perso/secondaire en bas.',
+    'Lieux/Luméville.md': '---\ntag: "#lieu, ville"\nécrit: 2026-12-10\nstatut: fini\n---\nLa ville du cœur.\n## Marché\nLe marché ouvre à l’aube.',
+    'Journal/Jour 1.md': 'Pas de frontmatter. #journal\n\n# Bilan\nrien à dire',
+    'Divers/Idée.md': '---\ntags:\n  - idée\n---\n',
+  };
+  const list = Object.keys(vault).map((p) => entry(p));
+  const run = (query: string, source: Record<string, string> = vault) =>
+    [...(computeGroupMatches(list, [query], createGraphDocResolver(source))[0] ?? [])].sort();
+
+  it('tag: lit les tags du frontmatter (liste, texte, avec # ou non, clé tag)', () => {
+    expect(run('tag:perso')).toEqual(['Personnages/Kyani.md', 'Personnages/Prénom.md']);
+    expect(run('tag:#perso')).toEqual(['Personnages/Kyani.md', 'Personnages/Prénom.md']);
+    expect(run('#lieu')).toEqual(['Lieux/Luméville.md']);
+    expect(run('tag:ville')).toEqual(['Lieux/Luméville.md']);
+    expect(run('tag:idée')).toEqual(['Divers/Idée.md']);
+  });
+
+  it('tag: est exact (casse et accents ignorés) et reconnaît les sous-tags', () => {
+    expect(run('tag:héros')).toEqual(['Personnages/Kyani.md']);
+    expect(run('tag:HEROS')).toEqual(['Personnages/Kyani.md']);
+    // « perso » ne reconnaît pas « personnage » (frontmatter de Prénom.md)…
+    expect(run('tag:perso -path:Kyani')).toEqual(['Personnages/Prénom.md']); // …mais #perso/secondaire (texte)
+    expect(run('tag:personnage')).toEqual(['Personnages/Prénom.md']);
+    expect(run('tag:perso/secondaire')).toEqual(['Personnages/Prénom.md']);
+    expect(run('tag:perso/sec')).toEqual([]);
+    expect(run('tag:per')).toEqual([]);
+  });
+
+  it('[propriété] : clé exacte, [propriété:valeur] insensible à la casse/accents, listes, dates', () => {
+    expect(run('[statut]')).toEqual(['Lieux/Luméville.md', 'Personnages/Kyani.md']);
+    expect(run('[statut:brouillon]')).toEqual(['Personnages/Kyani.md']);
+    expect(run('[STATUT:FINI]')).toEqual(['Lieux/Luméville.md']);
+    expect(run('[nom]')).toEqual([]); // « prénom » n'est pas « nom »
+    expect(run('[prenom:lea]')).toEqual(['Personnages/Prénom.md']);
+    expect(run('[rôle:guide]')).toEqual(['Personnages/Kyani.md']);
+    expect(run('[role]')).toEqual(['Personnages/Kyani.md']);
+    expect(run('[écrit:2026-12-10]')).toEqual(['Lieux/Luméville.md']);
+    expect(run('[tags:heros]')).toEqual(['Personnages/Kyani.md']);
+    expect(run('[statut:ouillon]')).toEqual(['Personnages/Kyani.md']); // la valeur est cherchée partiellement
+  });
+
+  it('combinaisons : ET implicite, OR, négation, parenthèses', () => {
+    expect(run('tag:perso [statut:brouillon]')).toEqual(['Personnages/Kyani.md']);
+    expect(run('tag:perso [statut:fini]')).toEqual([]);
+    expect(run('tag:lieu OR tag:journal')).toEqual(['Journal/Jour 1.md', 'Lieux/Luméville.md']);
+    expect(run('path:Personnages -[statut]')).toEqual(['Personnages/Prénom.md']);
+    expect(run('(tag:lieu OR tag:perso) -path:Personnages')).toEqual(['Lieux/Luméville.md']);
+    expect(run('-path:Personnages -path:Lieux -path:Divers')).toEqual(['Journal/Jour 1.md']);
+  });
+
+  it('path:, file:, texte libre, guillemets, casse, accents, apostrophes', () => {
+    const apo = [entry("L'ENCHANTERESSE DES TÉNÈBRES/Chapitre 1.md"), entry('Autre/Note.md')];
+    const run2 = (q: string) => [...(computeGroupMatches(apo, [q], createGraphDocResolver({}))[0] ?? [])];
+    expect(run2("path:L'ENCHANTERESSE")).toHaveLength(1);
+    expect(run2('path:l’enchanteresse')).toHaveLength(1); // apostrophe typographique, casse
+    expect(run2('path:"l\'enchanteresse des tenebres"')).toHaveLength(1); // guillemets, accents
+    expect(run2("path:L'ENCHANTERESSE DES TÉNÈBRES")).toHaveLength(1); // espaces sans guillemets
+    expect(run2('file:"chapitre 1"')).toHaveLength(1);
+    expect(run2('file:chapitre1')).toHaveLength(0);
+    expect(run2('chapitre')).toHaveLength(1);
+    expect(run2('path:autre OR path:enchanteresse')).toHaveLength(2);
+  });
+
+  it('line: et section: lisent le texte', () => {
+    expect(run('line:(ville cœur)')).toEqual(['Lieux/Luméville.md']);
+    expect(run('line:(ville marché)')).toEqual([]);
+    expect(run('section:(marché aube)')).toEqual(['Lieux/Luméville.md']);
+    expect(run('section:(bilan dire)')).toEqual(['Journal/Jour 1.md']);
+    expect(run('"parle aux dragons"')).toEqual(['Personnages/Kyani.md']);
+  });
+
+  it('note sans contenu chargé : path:/file: oui, tag:/propriétés non, sans exception', () => {
+    expect(run('path:Lieux', {})).toEqual(['Lieux/Luméville.md']);
+    expect(run('file:kyani', {})).toEqual(['Personnages/Kyani.md']);
+    expect(run('tag:perso', {})).toEqual([]);
+    expect(run('[statut]', {})).toEqual([]);
+    // Frontmatter illisible : le texte compte comme corps, pas d'exception.
+    expect(run('tag:journal', { 'Journal/Jour 1.md': '---\n: [oups\n---\n#journal' })).toEqual(['Journal/Jour 1.md']);
+  });
+
+  it('classifyGraphEntry donne le même verdict que computeGroupMatches', () => {
+    const queries = ['tag:perso', '[statut:fini]', 'path:Journal', 'section:(marché aube)', '-path:Personnages'];
+    const compiled = queries.map(compileGroupQuery);
+    const sets = computeGroupMatches(list, queries, createGraphDocResolver(vault));
+    for (const e of list) {
+      expect(classifyGraphEntry(e, vault[e.relPath], compiled), e.relPath).toBe(resolveGroupIndex(e.relPath, sets));
+    }
+  });
+
+  it('le premier groupe qui correspond gagne, avec les tags du frontmatter', () => {
+    const groups = [g('a', 'tag:perso', '#111111'), g('b', 'path:Personnages', '#222222'), g('c', '[statut]', '#333333')];
+    const sets = computeGroupMatches(list, groups.map((x) => x.query), createGraphDocResolver(vault));
+    const { colorByPath } = resolveGroupColors(Object.keys(vault), groups, sets);
+    expect(colorByPath.get('Personnages/Kyani.md')).toBe('#111111');
+    expect(colorByPath.get('Personnages/Prénom.md')).toBe('#111111');
+    expect(colorByPath.get('Lieux/Luméville.md')).toBe('#333333');
+    expect(colorByPath.has('Journal/Jour 1.md')).toBe(false);
+  });
+});
+
+describe('morceaux de requête proposés par l’éditeur', () => {
+  it('tagQueryToken et propertyQueryToken', () => {
+    expect(tagQueryToken('perso')).toBe('tag:perso');
+    expect(tagQueryToken('#perso')).toBe('tag:perso');
+    expect(tagQueryToken('mon tag')).toBe('tag:"mon tag"');
+    expect(propertyQueryToken('statut')).toBe('[statut]');
+    expect(propertyQueryToken('mon champ', 'à faire')).toBe('[mon champ:à faire]');
+  });
+
+  it('les jetons produits se relisent comme prévu par le parseur', () => {
+    expect(compileGroupQuery(tagQueryToken('mon tag'))?.ast).toEqual({ type: 'term', value: 'mon tag', phrase: true, field: 'tag' });
+    expect(compileGroupQuery(propertyQueryToken('statut', 'fini'))?.ast).toEqual({ type: 'property', name: 'statut', value: 'fini' });
+  });
+
+  it('appendQueryToken ajoute en ET et remplace un opérateur resté vide', () => {
+    expect(appendQueryToken('', 'tag:a')).toBe('tag:a');
+    expect(appendQueryToken('path:Lieux', 'tag:a')).toBe('path:Lieux tag:a');
+    expect(appendQueryToken('path:Lieux ', '[statut]')).toBe('path:Lieux [statut]');
+    expect(appendQueryToken('path:Lieux tag:', 'tag:a')).toBe('path:Lieux tag:a');
+    expect(appendQueryToken('[', '[statut]')).toBe('[statut]');
+    expect(appendQueryToken('[sta', '[statut]')).toBe('[statut]');
+    expect(appendQueryToken('tag:', 'tag:a')).toBe('tag:a');
   });
 });
