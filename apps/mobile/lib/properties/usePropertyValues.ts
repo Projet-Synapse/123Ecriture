@@ -2,6 +2,7 @@ import { useCallback, useMemo } from 'react';
 
 import { frontmatterBlockOf, parseFrontmatter, reorderFrontmatterData, replaceFrontmatterData, type FrontmatterData } from './frontmatter';
 import { defaultValueForType } from './propertyTypes';
+import { findDateAlias, isAppDateValue } from './systemDates';
 
 // ✒️ 123ECRITURE — lib/properties/usePropertyValues.ts — édition des valeurs de propriétés d'une note
 //////////////////////////////////////////////////////////////////////////////
@@ -76,15 +77,27 @@ export function usePropertyValues(
   // TOUTES les clés du frontmatter, dans l'ordre réel du fichier (ordre
   // d'insertion de l'objet parsé) — enrichies de la définition du schéma
   // quand il en existe une portant exactement ce nom.
+  // Doublon « Modifié » (bug v0.5.6) : quand la note porte sa propre clé
+  // de date de modification (`Modifié`, `✏️ Modifié`... — voir
+  // systemDates.ts), la clé système `modified` écrite par une ancienne
+  // version n'est plus affichée — elle est retirée du fichier à la
+  // prochaine sauvegarde (ensureTimestamps). Une valeur non-date est
+  // gardée visible (jamais de donnée cachée sans être retirée proprement).
+  const hideSystemModified = useMemo(
+    () => findDateAlias(data, 'modified') !== null && 'modified' in data && isAppDateValue(data.modified),
+    [data],
+  );
   const lines = useMemo<PropertyLine[]>(
     () =>
-      Object.entries(data).map(([name, value]) => ({
-        name,
-        value,
-        definition: definitions.find((def) => def.name === name) ?? null,
-        isSystemDate: name === 'created' || name === 'modified',
-      })),
-    [data, definitions],
+      Object.entries(data)
+        .filter(([name]) => !(hideSystemModified && name === 'modified'))
+        .map(([name, value]) => ({
+          name,
+          value,
+          definition: definitions.find((def) => def.name === name) ?? null,
+          isSystemDate: name === 'created' || name === 'modified',
+        })),
+    [data, definitions, hideSystemModified],
   );
 
   const availableToAdd = useMemo(

@@ -24,6 +24,7 @@ import {
   parseFrontmatter,
   replaceFrontmatterData,
   splitFrontmatter,
+  type FrontmatterData,
 } from '../../lib/properties/frontmatter';
 import { applyPathChange, isPathAffected, mergeRestoredOpenTabs, tabScrollOffset, visibleOpenTabs } from '../../lib/notes/openTabs';
 import { aiLockMenuItem, normalizeLockedPaths } from '../../lib/ai/aiLock';
@@ -611,6 +612,13 @@ export function NotesScreen({
   // getTimestamps (adaptateur natif Android) : pas de matérialisation.
   // Déclaré ICI (avant openNote qui l'appelle au flush de changement de
   // note) : react-hooks exige que le hook précède sa capture.
+  // Frontmatter de chaque note tel que l'ÉDITEUR l'avait à l'ouverture
+  // puis à chaque sauvegarde (par chemin) : permet à ensureTimestamps de
+  // savoir si l'utilisatrice vient de modifier À LA MAIN sa propre clé de
+  // date (`Modifié`...) — sa valeur est alors respectée au lieu d'être
+  // remplacée par l'heure de la sauvegarde (bug v0.5.6, voir
+  // lib/properties/systemDates.ts).
+  const savedFrontmatterRef = useRef(new Map<string, FrontmatterData>());
   const materializeTimestamps = useCallback(
     // kind passé par chaque appelant (kind de la note SAUVEGARDÉE, qui peut
     // différer de la note active pendant un flush) : la matérialisation est
@@ -622,7 +630,10 @@ export function NotesScreen({
       try {
         const { data } = parseFrontmatter(text);
         const timestamps = await vault.getTimestamps(relPath).catch(() => null);
-        const next = ensureTimestamps(data, timestamps?.createdAt ?? Date.now(), Date.now());
+        const next = ensureTimestamps(data, timestamps?.createdAt ?? Date.now(), Date.now(), {
+          previous: savedFrontmatterRef.current.get(relPath) ?? null,
+        });
+        savedFrontmatterRef.current.set(relPath, data);
         // Seul le bloc est réécrit (BOM, CRLF et corps conservés).
         const serialized = replaceFrontmatterData(text, next);
         return serialized === text ? text : serialized;
@@ -1060,6 +1071,7 @@ export function NotesScreen({
         }
         const leftRelPath = activeNoteRef.current?.relPath ?? null;
         const text = await vault.readNote(node.relPath);
+        savedFrontmatterRef.current.set(node.relPath, parseFrontmatter(text).data);
         if (navigatingBackRef.current) navigatingBackRef.current = false;
         else setNoteHistory((history) => pushNoteHistory(history, leftRelPath, node.relPath));
         setActiveNote(node);
