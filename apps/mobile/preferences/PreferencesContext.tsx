@@ -168,6 +168,8 @@ type PreferencesContextValue = {
   setEditorFontFamily: (family: EditorFontFamily) => Promise<void>;
   setEditorDefaultMode: (mode: EditorViewMode) => Promise<void>;
   setEditorCloseBrackets: (value: boolean) => Promise<void>;
+  // Aperçu des occurrences (fusion avec la valeur actuelle).
+  setOccurrencePreview: (patch: { delayMs?: number; mouseHover?: boolean; underline?: boolean }) => Promise<void>;
   setNotifySaveSuccess: (value: boolean) => Promise<void>;
   setEditorInlineTitle: (value: boolean) => Promise<void>;
   setSidebarPanelLayout: (id: SidebarPanelId, layout: SidebarPanelLayout) => Promise<void>;
@@ -635,6 +637,11 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     (mode: EditorViewMode) => persist({ editorDefaultMode: mode }),
     [persist],
   );
+  const setOccurrencePreview = useCallback(
+    (patch: { delayMs?: number; mouseHover?: boolean; underline?: boolean }) =>
+      persist({ occurrencePreview: { ...preferences.occurrencePreview, ...patch } }),
+    [persist, preferences.occurrencePreview],
+  );
   const setEditorCloseBrackets = useCallback(
     (value: boolean) => persist({ editorCloseBrackets: value }),
     [persist],
@@ -827,6 +834,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       setEditorFontFamily,
       setEditorDefaultMode,
       setEditorCloseBrackets,
+      setOccurrencePreview,
       setNotifySaveSuccess,
       setEditorInlineTitle,
       setSidebarPanelLayout,
@@ -888,6 +896,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       setEditorFontFamily,
       setEditorDefaultMode,
       setEditorCloseBrackets,
+      setOccurrencePreview,
       setNotifySaveSuccess,
       setEditorInlineTitle,
       setSidebarPanelLayout,

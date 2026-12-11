@@ -27,6 +27,7 @@ export const STRUCTURED_CONFIG_FILES = [
   '.123ecriture/tasklists.json',
   '.123ecriture/events.json',
   '.123ecriture/properties.json',
+  '.123ecriture/occurrences.json',
   '.123ecriture/preferences.json',
   ELLIE_CONVERSATIONS_FILE,
 ];

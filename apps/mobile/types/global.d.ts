@@ -333,11 +333,22 @@ declare global {
     word: string;
     description: string;
     createdAt: string;
+    // Depuis les occurrences reconnues dans le texte (2026-12) : mots-clés
+    // (absents = le nom seul), note liée et couleur facultatives, date de
+    // dernière modification (fusion de synchro). Voir
+    // apps/mobile/lib/occurrences/occurrenceModel.ts.
+    keywords?: string[];
+    notePath?: string;
+    color?: string;
+    updatedAt?: string;
   }
 
   interface OccurrencePatch {
     word?: string;
     description?: string;
+    keywords?: string[];
+    notePath?: string | null;
+    color?: string | null;
   }
 
   interface OccurrencesBridge {
@@ -677,6 +688,11 @@ declare global {
     // l'heure configurée. `tasksNotifyTime` est « HH:MM ».
     tasksNotifyEnabled: boolean;
     tasksNotifyTime: string;
+    // Aperçu des occurrences sous le curseur (apps/mobile/lib/editor/
+    // occurrencePreview.ts) : délai (ms), survol souris, soulignement en
+    // pointillés. Facultatif : absent = valeurs par défaut (1500 ms, survol
+    // activé, soulignement désactivé).
+  occurrencePreview?: { delayMs?: number; mouseHover?: boolean; underline?: boolean };
     defaultOpenMode: DefaultOpenMode;
     // relPath du fichier à ouvrir quand defaultOpenMode==='specific' — '' si
     // aucun choisi (repli silencieux sur l'écran "Sélectionne ou crée une

@@ -35,6 +35,7 @@ import { createPropertyScanMerger } from '../properties/propertyScanMerge';
 import { type FsaDirectoryHandleLike, listNoteRelPaths, readFileText, writeFileText } from './webFs';
 
 import { getActiveConfigDir, webVaultRegistry } from './webVaultRegistry';
+import { applyOccurrencePatch, createOccurrenceRecord, normalizeOccurrenceRecords } from '../occurrences/occurrenceModel';
 
 //////// 1. Helpers JSON et résolution du coffre actif ////////////////////////////////
 
@@ -665,7 +666,7 @@ function escapeRegExp(text: string): string {
 }
 
 async function readOccurrences(configDir: FsaDirectoryHandleLike): Promise<OccurrenceEntry[]> {
-  return (await readJson<OccurrenceEntry[]>(configDir, 'occurrences.json')) ?? [];
+  return normalizeOccurrenceRecords((await readJson<unknown>(configDir, 'occurrences.json')) ?? []);
 }
 
 // Renomme {{ancien}} → {{nouveau}} dans tous les .mdx (mot exact, espaces
@@ -694,19 +695,7 @@ export const webOccurrencesAdapter = {
 
   create: async (word: string, description?: string): Promise<OccurrenceEntry[]> => {
     const configDir = await requireConfigDir();
-    const trimmed = (word ?? '').trim();
-    if (!trimmed) throw new Error('Le mot ne peut pas être vide.');
-
-    const occurrences = await readOccurrences(configDir);
-    if (occurrences.some((entry) => entry.word.toLowerCase() === trimmed.toLowerCase())) {
-      throw new Error('Ce mot existe déjà dans le dictionnaire.');
-    }
-    occurrences.push({
-      id: randomUUID(),
-      word: trimmed,
-      description: (description ?? '').trim(),
-      createdAt: new Date().toISOString(),
-    });
+    const occurrences = createOccurrenceRecord(await readOccurrences(configDir), word, description, randomUUID());
     await writeJson(configDir, 'occurrences.json', occurrences);
     return occurrences;
   },
@@ -717,24 +706,8 @@ export const webOccurrencesAdapter = {
   update: async (id: string, patch: OccurrencePatch): Promise<OccurrenceEntry[]> => {
     const configDir = await requireConfigDir();
     const root = await requireActiveRoot();
-    const occurrences = await readOccurrences(configDir);
-    const existing = occurrences.find((entry) => entry.id === id);
-    if (!existing) throw new Error('Occurrence introuvable.');
-
-    if (patch?.word !== undefined) {
-      const trimmed = patch.word.trim();
-      if (!trimmed) throw new Error('Le mot ne peut pas être vide.');
-      if (occurrences.some((entry) => entry.id !== id && entry.word.toLowerCase() === trimmed.toLowerCase())) {
-        throw new Error('Ce mot existe déjà dans le dictionnaire.');
-      }
-      if (trimmed !== existing.word) {
-        await renameOccurrenceEverywhere(root, existing.word, trimmed);
-        existing.word = trimmed;
-      }
-    }
-    if (patch?.description !== undefined) {
-      existing.description = patch.description;
-    }
+    const { entries: occurrences, renamed } = applyOccurrencePatch(await readOccurrences(configDir), id, patch);
+    if (renamed) await renameOccurrenceEverywhere(root, renamed.from, renamed.to);
     await writeJson(configDir, 'occurrences.json', occurrences);
     return occurrences;
   },

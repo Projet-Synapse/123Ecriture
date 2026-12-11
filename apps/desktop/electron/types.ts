@@ -199,11 +199,22 @@ export interface OccurrenceEntry {
   word: string;
   description: string;
   createdAt: string;
+  // Depuis les occurrences reconnues dans le texte (2026-12) : mots-clés
+  // (absents = le nom seul), note liée et couleur facultatives, date de
+  // dernière modification (fusion de synchro). Voir
+  // apps/mobile/lib/occurrences/occurrenceModel.ts.
+  keywords?: string[];
+  notePath?: string;
+  color?: string;
+  updatedAt?: string;
 }
 
 export interface OccurrencePatch {
   word?: string;
   description?: string;
+  keywords?: string[];
+  notePath?: string | null;
+  color?: string | null;
 }
 
 export type ThemeMode = 'system' | 'light' | 'dark';
@@ -285,6 +296,11 @@ export interface Preferences {
   // antérieure ne les a pas encore. explorerCollapsedRelPaths survit aux
   // mises à jour (écrit dans preferences.json du coffre).
   explorerExpandMode?: 'last' | 'all' | 'none';
+  // Aperçu des occurrences sous le curseur (apps/mobile/lib/editor/
+  // occurrencePreview.ts) : délai (ms), survol souris, soulignement en
+  // pointillés. Facultatif : absent = valeurs par défaut (1500 ms, survol
+  // activé, soulignement désactivé).
+  occurrencePreview?: { delayMs?: number; mouseHover?: boolean; underline?: boolean };
   explorerCollapsedRelPaths?: string[];
   // Écran Tâches : tri par échéance et masquage des terminées — miroir de
   // apps/mobile/types/global.d.ts (types non partagés, à maintenir des deux
