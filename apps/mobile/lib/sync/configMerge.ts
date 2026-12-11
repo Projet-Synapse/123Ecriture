@@ -1,5 +1,7 @@
 import { sha256HexOfText } from './nativeSha256';
 import { ELLIE_CONVERSATIONS_FILE, mergeEllieConversationsText } from './ellieMerge';
+import { SUPERTAGS_PATH } from '../supertags/supertags';
+import { mergeSupertagsWithoutBase } from '../supertags/supertagsMerge';
 // ✒️ 123ECRITURE — lib/sync/configMerge.ts — fusion STRUCTURÉE des fichiers de configuration
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -27,6 +29,7 @@ export const STRUCTURED_CONFIG_FILES = [
   '.123ecriture/tasklists.json',
   '.123ecriture/events.json',
   '.123ecriture/properties.json',
+  SUPERTAGS_PATH,
   '.123ecriture/preferences.json',
   ELLIE_CONVERSATIONS_FILE,
 ];
@@ -208,6 +211,17 @@ export function mergeConfigJson(baseText: string | null, localText: string, remo
   const r = parse(remoteText);
   if (!l.ok || !r.ok) return { kind: 'remote-wins', reason: 'unparseable' };
   const b = parse(baseText);
+  // Supertags sans base : union par supertag (supertagsMerge.ts) plutôt
+  // que « le plus récent écrase tout ».
+  if (!b.ok && relPath === SUPERTAGS_PATH) {
+    const text = mergeSupertagsWithoutBase(localText, remoteText, newer);
+    if (text !== null) {
+      const value = JSON.parse(text) as unknown;
+      if (deepEqual(value, r.value)) return { kind: 'merged', text: remoteText, value };
+      if (deepEqual(value, l.value)) return { kind: 'merged', text: localText, value };
+      return { kind: 'merged', text, value };
+    }
+  }
   // Base absente ou illisible = pas de référence : le plus récent gagne.
   if (!b.ok) return { kind: 'side-wins', side: newer, reason: 'no-base' };
   const value = mergeValue(b.value, l.value, r.value, newer) ?? null;

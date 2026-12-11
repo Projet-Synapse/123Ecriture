@@ -23,12 +23,13 @@ import type { Theme } from '../../theme';
 //
 //////////////////////////////////////////////////////////////////////////////
 
-export type SidebarTab = 'properties' | 'occurrences' | 'outline' | 'ellie';
+export type SidebarTab = 'properties' | 'supertags' | 'occurrences' | 'outline' | 'ellie';
 
 type SidebarTabConfig = { id: SidebarTab; icon: string; label: string };
 
 const TABS: SidebarTabConfig[] = [
   { id: 'properties', icon: '🏷️', label: 'Propriétés' },
+  { id: 'supertags', icon: '＃', label: 'Supertags' },
   { id: 'occurrences', icon: '🔤', label: 'Occurrences' },
   { id: 'outline', icon: '📑', label: 'Plan' },
   { id: 'ellie', icon: '💬', label: 'Assistant' },

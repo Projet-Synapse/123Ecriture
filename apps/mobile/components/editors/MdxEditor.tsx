@@ -14,6 +14,8 @@ import { enableOsEmojiInsertion } from '../../lib/editor/osEmojiInsertion';
 import { occurrenceCompletionSource } from '../../lib/editor/occurrenceAutocomplete';
 import { wikilinkCompletionSource } from '../../lib/editor/wikilinkAutocomplete';
 import { editorHighlightExtensions } from '../../lib/editor/codemirrorHighlight';
+import { createSupertagHighlight } from '../../lib/editor/supertagHighlight';
+import { useSupertags } from '../../lib/supertags';
 import type { FormattingResult, Selection } from '../../lib/editor/mdxFormatting';
 import type { Theme } from '../../theme';
 
@@ -351,6 +353,19 @@ export function MdxEditor({
   // et ces derniers gagnent de toute façon via Prec.highest ci-dessus.
   const searchExtensions = useMemo(() => [searchExtension({ top: true }), keymap.of(searchKeymap)], []);
 
+  // #tags portant un supertag : couleur discrète (lib/editor/
+  // supertagHighlight.ts). Clé = noms + couleurs : pas recréée à la frappe.
+  const { file: supertagsFile } = useSupertags();
+  const supertagKey = supertagsFile.supertags.map((t) => `${t.name.toLowerCase()}=${t.color ?? ''}`).join('|');
+  const supertagExtension = useMemo(
+    () =>
+      createSupertagHighlight(
+        supertagKey ? supertagKey.split('|').map((s) => ({ name: s.slice(0, s.lastIndexOf('=')), color: s.slice(s.lastIndexOf('=') + 1) || undefined })) : [],
+        theme.accent,
+      ),
+    [supertagKey, theme.accent],
+  );
+
   const extensions = useMemo(() => {
     const base = [markdown(), EditorView.lineWrapping, enableOsEmojiInsertion, completionExtension, ...searchExtensions];
     const paste = attachmentPasteIfSupported();
@@ -360,8 +375,8 @@ export function MdxEditor({
     // Titres SANS soulignement (voir lib/codemirrorHighlight.ts) — un
     // seul style, pas un override en cascade (l'union des classes
     // laissait le soulignement dépendre de l'ordre des feuilles CSS).
-    return [...withLive, ...editorHighlightExtensions];
-  }, [livePreview, liveExtension, completionExtension, shortcutsExtension, searchExtensions]);
+    return [...withLive, ...editorHighlightExtensions, supertagExtension];
+  }, [livePreview, liveExtension, completionExtension, shortcutsExtension, searchExtensions, supertagExtension]);
 
   return (
     <View style={[styles.container, { backgroundColor: theme.editorBackground ?? theme.background }]}>

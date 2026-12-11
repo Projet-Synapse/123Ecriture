@@ -101,6 +101,7 @@ import { EllieAmpouleButton } from '../vault/EllieAmpouleButton';
 import { ElliePanel } from '../vault/ElliePanel';
 import { OutlinePanel } from '../vault/OutlinePanel';
 import { LocalGraphPanel } from '../vault/LocalGraphPanel';
+import { SupertagsPanel } from '../supertags/SupertagsPanel';
 import { withFocus } from '../../lib/graph/graphSettings';
 import { ExplorerSearch } from '../vault/ExplorerSearch';
 import { formatMarkdown, normalizeFormattingSettings } from '../../lib/editor/formatter';
@@ -4163,6 +4164,8 @@ export function NotesScreen({
                             getContent={getContent}
                         tree={tree}
                       />
+                    ) : sidebarTab === 'supertags' ? (
+                      <SupertagsPanel theme={theme} onOpenNote={openNoteByRelPath} />
                     ) : sidebarTab === 'outline' ? (
                       // Plan de la note (v0.4.44) : titres cliquables = saut
                       // dans l'éditeur (Source/Intermédiaire via l'EditorView ;

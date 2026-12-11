@@ -1,4 +1,5 @@
 import { installedAppVersion } from '../updaterAndroid';
+import { reloadSupertags } from '../supertags';
 import { checkAppUpdate, hydrateSyncSettings, loadSyncSettings, subscribeSyncSettings, type SyncSettings } from './syncSettings';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
@@ -327,6 +328,7 @@ export function SyncStatusProvider({ children }: { children: ReactNode }) {
       if (summary.pulled > 0) {
         reloadVaultAppearance();
         reloadVaultPreferences();
+        reloadSupertags();
       }
       // v0.4.29 : annoncer aux autres appareils du compte qu'un cycle a
       // change le cloud — ils lanceront un cycle ~3 s plus tard au lieu
