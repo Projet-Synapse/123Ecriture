@@ -28,21 +28,23 @@ function hashKey(key: string): string {
   return (h >>> 0).toString(36);
 }
 
-export function createLinkIndexStorage(): LinkIndexStorage {
+// `prefix` : un autre cache hors coffre peut réutiliser le même stockage
+// (ex. positions du graphe, components/editors/GraphView.tsx).
+export function createLinkIndexStorage(prefix = 'link-index'): LinkIndexStorage {
   if (Platform.OS === 'web') {
     return {
       load: async (vaultKey) => {
         if (typeof indexedDB === 'undefined') return null;
-        const value = await idbGet<string>(META_STORE, `link-index:${vaultKey}`);
+        const value = await idbGet<string>(META_STORE, `${prefix}:${vaultKey}`);
         return typeof value === 'string' ? value : null;
       },
       save: async (vaultKey, json) => {
         if (typeof indexedDB === 'undefined') return;
-        await idbPut(META_STORE, json, `link-index:${vaultKey}`);
+        await idbPut(META_STORE, json, `${prefix}:${vaultKey}`);
       },
     };
   }
-  const pathOf = (vaultKey: string) => `${FileSystem.documentDirectory}link-index-${hashKey(vaultKey)}.json`;
+  const pathOf = (vaultKey: string) => `${FileSystem.documentDirectory}${prefix}-${hashKey(vaultKey)}.json`;
   return {
     load: async (vaultKey) => {
       const path = pathOf(vaultKey);

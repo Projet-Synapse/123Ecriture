@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from 'react-native';
-import Svg, { Circle, ClipPath, Defs, Image as SvgImage, Line, Text as SvgText } from 'react-native-svg';
+import Svg, { Circle, ClipPath, Defs, Image as SvgImage, Path, Text as SvgText } from 'react-native-svg';
 
 import { extractWikiLinks } from '../../lib/graph/linkIndex';
 import {
@@ -18,6 +18,16 @@ import {
 } from '../../lib/graph/graphModel';
 import { loadGraphLinks, planGraphReads, type GraphLoadProgress, type GraphReadPlan } from '../../lib/graph/graphLoader';
 import { useVaultLinkIndex, vaultLinkIndex } from '../../lib/linkIndex';
+import { createLinkIndexStorage } from '../../lib/linkIndex/linkIndexStorage';
+import {
+  applyCachedPositions,
+  batchEdges,
+  pickLabels,
+  pointInRect,
+  screenRect,
+  serializePositions,
+  type EdgeSegment,
+} from '../../lib/graph/graphRender';
 import type { LinkIndexSnapshot } from '../../lib/linkIndex/vaultLinkIndex';
 import {
   BUTTON_ZOOM_STEP,
@@ -102,6 +112,13 @@ import type { Theme } from '../../theme';
 // déplacement au glisser et panneau de
 // réglages redimensionnable (recherche, filtre orphelins, groupes de
 // couleurs, tailles, 4 forces).
+//
+// FLUIDITÉ (grands coffres, téléphones modestes) : répulsion de Barnes-Hut
+// et arrêt de la simulation une fois stable (graphModel.ts), une tranche
+// de calcul par image (requestAnimationFrame), positions lues EN PLACE
+// (aucune copie des nœuds), filtrage indépendant des positions, culling,
+// arêtes groupées en quelques <Path> et budget d'étiquettes
+// (lib/graph/graphRender.ts), positions mémorisées par coffre hors coffre.
 //
 // Invariants du fichier :
 //   • AUCUN écran de chargement bloquant : les nœuds apparaissent dès que
@@ -206,6 +223,23 @@ const IMAGE_READ_CONCURRENCY = 3;
 // groupes qui interrogent le contenu (tags, propriétés, texte).
 const GROUP_REFRESH_MS = 2000;
 const INDEX_APPLY_MS = 2000;
+// Simulation : tranche de calcul par image (requestAnimationFrame) et
+// intervalle minimal entre deux dessins — le dessin de milliers d'éléments
+// SVG coûte bien plus qu'une itération de Barnes-Hut.
+const SIM_SLICE_MS = 8;
+const PUBLISH_MS = 50;
+// Positions mémorisées par coffre (hors coffre, comme l'index des liens) :
+// le graphe réapparaît déjà placé. Si au moins 80 % des nœuds ont une
+// position connue, la simulation repart « froide » (simple ajustement).
+const POSITIONS_SAVE_MS = 1500;
+const CACHED_START_HEAT = 0.25;
+const positionStorage = createLinkIndexStorage('graph-positions');
+const raf: (cb: () => void) => unknown =
+  typeof requestAnimationFrame === 'function' ? (cb) => requestAnimationFrame(cb) : (cb) => setTimeout(cb, 16);
+const cancelRaf = (handle: unknown) => {
+  if (typeof cancelAnimationFrame === 'function' && typeof handle === 'number') cancelAnimationFrame(handle);
+  clearTimeout(handle as ReturnType<typeof setTimeout>);
+};
 let nodeImageCache: { vaultKey: string; cache: ReturnType<typeof createImageCache> } | null = null;
 function imageCacheFor(vaultKey: string) {
   if (!nodeImageCache || nodeImageCache.vaultKey !== vaultKey) {
@@ -449,40 +483,61 @@ export function GraphView({ theme, onOpenNote }: Props) {
   const modelRef = useRef<GraphModel | null>(null);
   const simRef = useRef<ForceSimulation | null>(null);
   const simNodesRef = useRef<GraphNode[]>([]);
-  const pumpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pumpTimer = useRef<unknown>(null);
+  const positionsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Compteur d'images : les positions sont lues EN PLACE dans les nœuds de
+  // la simulation (aucune copie) ; incrémenter ce compteur redessine.
+  const [, setFrame] = useState(0);
   const lastPublish = useRef(0);
   // Glisser de la poignée du panneau de réglages — x de prise + largeur de
   // départ (voir onResponderGrant plus bas).
   const resizeDrag = useRef<{ startX: number; startWidth: number } | null>(null);
 
-  // Simulation : avance par tranches de ~10 ms toutes les ~30 ms (la saisie
-  // et le dessin passent entre deux), publie les positions au plus toutes
-  // les 100 ms, s'arrête une fois refroidie.
+  // Positions de la simulation stable → cache du coffre (différé, groupé).
+  const scheduleSavePositions = () => {
+    if (positionsTimer.current) clearTimeout(positionsTimer.current);
+    positionsTimer.current = setTimeout(() => {
+      positionsTimer.current = null;
+      const key = vaultKeyRef.current;
+      if (!key || simNodesRef.current.length === 0) return;
+      positionStorage.save(key, serializePositions(simNodesRef.current)).catch((error: unknown) => {
+        console.warn('[graphe] positions non enregistrées :', error);
+      });
+    }, POSITIONS_SAVE_MS);
+  };
+  // Simulation : une tranche de ~8 ms par image (requestAnimationFrame ; le
+  // reste de l'image va à la saisie et au dessin), un dessin au plus toutes
+  // les 50 ms, ARRÊT complet une fois stable (graphModel : refroidissement
+  // + arrêt anticipé). Elle ne repart que sur interaction (glisser, épingle,
+  // nouveaux liens, curseurs de forces).
   const pump = useRef<() => void>(() => undefined);
   useEffect(() => {
     pump.current = () => {
       pumpTimer.current = null;
       const sim = simRef.current;
       if (!sim) return;
-      const done = sim.step(10);
+      const done = sim.step(SIM_SLICE_MS);
       const nowMs = Date.now();
-      if (done || nowMs - lastPublish.current >= 100) {
+      if (done || nowMs - lastPublish.current >= PUBLISH_MS) {
         lastPublish.current = nowMs;
-        setNodes(simNodesRef.current.map((n) => ({ ...n })));
+        setFrame((frame) => frame + 1);
       }
-      if (!done) pumpTimer.current = setTimeout(() => pump.current(), 30);
+      if (!done) pumpTimer.current = raf(() => pump.current());
+      else scheduleSavePositions();
     };
   }, []);
   const kick = () => {
-    if (!pumpTimer.current) pumpTimer.current = setTimeout(() => pump.current(), 0);
+    if (!pumpTimer.current) pumpTimer.current = raf(() => pump.current());
   };
   // Repart d'une copie FRAÎCHE des positions de base (liens à jour).
-  const restartSimulation = (options: ForceOptions) => {
+  const restartSimulation = (options: ForceOptions, startHeat = 1) => {
     const model = modelRef.current;
     if (!model) return;
     simNodesRef.current = model.nodes.map((n) => ({ ...n }));
     applyPins(simNodesRef.current, pinsRef.current);
-    simRef.current = createForceSimulation(simNodesRef.current, () => model.edges, options);
+    simRef.current = createForceSimulation(simNodesRef.current, () => model.edges, options, undefined, undefined, startHeat);
+    // Les nœuds AFFICHÉS sont ceux de la simulation (lus en place).
+    setNodes(simNodesRef.current);
     kick();
   };
 
@@ -584,6 +639,11 @@ export function GraphView({ theme, onOpenNote }: Props) {
         // 1. LES NŒUDS TOUT DE SUITE : une note = un nœud, sans lire un seul
         //    fichier. La simulation démarre aussitôt.
         const model = createGraphModel(tree);
+        // Positions mémorisées pour ce coffre : le graphe apparaît déjà placé.
+        const cachedJson = vaultKeyRef.current ? await positionStorage.load(vaultKeyRef.current).catch(() => null) : null;
+        if (signal.aborted) return;
+        const placed = cachedJson ? applyCachedPositions(model.nodes, cachedJson) : 0;
+        const startHeat = model.nodes.length > 0 && placed / model.nodes.length >= 0.8 ? CACHED_START_HEAT : 1;
         modelRef.current = model;
         const plan: GraphReadPlan = planGraphReads(tree);
         const nodeEntries = model.nodes.map((n) => ({
@@ -595,10 +655,9 @@ export function GraphView({ theme, onOpenNote }: Props) {
         // Groupes : requêtes sur le chemin/nom utilisables dès maintenant ;
         // celles qui lisent le contenu sont recalculées à la fin de la lecture.
         setGroupSource({ docOf: createGraphDocResolver({}), entries: nodeEntries });
-        setNodes(model.nodes.map((n) => ({ ...n })));
         setEdges([]);
         setPhase('ready');
-        restartSimulation(forcesRef.current);
+        restartSimulation(forcesRef.current, startHeat);
 
         // 2. LIENS, TAGS, PROPRIÉTÉS, IMAGES DEPUIS L'INDEX DES LIENS de l'app
         //    (lib/linkIndex) : aucune lecture de fichier ici. Ce qui est déjà
@@ -645,8 +704,10 @@ export function GraphView({ theme, onOpenNote }: Props) {
     return () => {
       control.abort();
       if (recomputeTimer.current) clearTimeout(recomputeTimer.current);
-      if (pumpTimer.current) clearTimeout(pumpTimer.current);
+      if (pumpTimer.current) cancelRaf(pumpTimer.current);
       pumpTimer.current = null;
+      if (positionsTimer.current) clearTimeout(positionsTimer.current);
+      positionsTimer.current = null;
       simRef.current = null;
     };
     // restartSimulation/kick ne lisent que des refs et des setters stables.
@@ -701,7 +762,12 @@ export function GraphView({ theme, onOpenNote }: Props) {
   const hideOutOfFocus = Boolean(focusDist && focus?.mode === 'hide');
   const setFocus = (next: GraphFocus | undefined) => void updateGraphSettings((cur) => withFocus(cur, next));
   const filterOn = isFilterActive(graphFilter);
-  const { visibles, visibleById, edgesVisibles, bounds } = useMemo(() => {
+  // FILTRAGE (orphelins, recherche, filtre, focus, types de liens) : ne
+  // dépend que de l'identité des nœuds et des liens, PAS des positions — la
+  // simulation qui avance ne refiltre rien. Les positions sont lues en
+  // place dans les nœuds de la simulation, et les bornes recalculées à
+  // chaque dessin (O(n), négligeable).
+  const { visibles, visibleById, edgesVisibles } = useMemo(() => {
     const orphelinIds = new Set(nodes.filter((n) => n.links === 0).map((n) => n.id));
     const shown = nodes.filter(
       (n) =>
@@ -714,19 +780,19 @@ export function GraphView({ theme, onOpenNote }: Props) {
     const shownEdges = edges.filter(
       (e) => byId.has(e.source) && byId.has(e.target) && isEdgeVisible(linkTypes.table.get(pairKey(e.source, e.target)), hiddenTypes),
     );
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const n of shown) {
-      if (n.x < minX) minX = n.x;
-      if (n.y < minY) minY = n.y;
-      if (n.x > maxX) maxX = n.x;
-      if (n.y > maxY) maxY = n.y;
-    }
-    const box = shown.length === 0 ? { minX: -100, minY: -100, maxX: 100, maxY: 100 } : { minX, minY, maxX, maxY };
-    return { visibles: shown, visibleById: byId, edgesVisibles: shownEdges, bounds: box };
+    return { visibles: shown, visibleById: byId, edgesVisibles: shownEdges };
   }, [nodes, edges, showOrphans, q, searchHighlight, filterOn, facets, graphFilter, hideOutOfFocus, focusDist, linkTypes, hiddenTypes]);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const n of visibles) {
+    if (n.x < minX) minX = n.x;
+    if (n.y < minY) minY = n.y;
+    if (n.x > maxX) maxX = n.x;
+    if (n.y > maxY) maxY = n.y;
+  }
+  const bounds = visibles.length === 0 ? { minX: -100, minY: -100, maxX: 100, maxY: 100 } : { minX, minY, maxX, maxY };
   const spanX = Math.max(1, bounds.maxX - bounds.minX);
   const spanY = Math.max(1, bounds.maxY - bounds.minY);
   const fitScale = Math.min((width - (panneau ? panneauEffectif + 40 : 80)) / spanX, (height - 150) / spanY, 3);
@@ -748,6 +814,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
     setBoxNode(node);
   }, []);
   const boxSize = useRef({ w: 0, h: 0 });
+  // Même taille, en ÉTAT : sert au culling pendant le rendu.
+  const [boxDims, setBoxDims] = useState({ w: 0, h: 0 });
   const boxOrigin = useRef<Point>({ x: 0, y: 0 });
   const gesture = useRef<{
     mode: 'none' | 'pan' | 'pinch' | 'node';
@@ -969,8 +1037,44 @@ export function GraphView({ theme, onOpenNote }: Props) {
     }
   };
 
+  // CE QUI SERA DESSINÉ (lib/graph/graphRender.ts) : seulement ce qui
+  // touche l'écran (culling), arêtes regroupées en quelques <Path>, et au
+  // plus LABEL_BUDGET noms (les plus liés) en plus des noms imposés — en
+  // dézoomant, les petits nœuds perdent leur nom.
+  const viewRect = boxDims.w > 0 ? screenRect(boxDims.w, boxDims.h) : null;
+  const drawNodes: { n: GraphNode; sx: number; sy: number; look: NodeLook; dimmed: boolean; inFocus: boolean; forced: boolean; eligible: boolean }[] = [];
+  for (const n of visibles) {
+    const sx = toScreenX(n.x);
+    const sy = toScreenY(n.y);
+    if (viewRect && !pointInRect(sx, sy, viewRect)) continue;
+    const look = lookOf(n);
+    const isMatch = Boolean(q) && (n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q));
+    const dimmed = focusDist !== null && !focusDist.has(n.id);
+    const inFocus = Boolean(focus?.ids.includes(n.id));
+    const forced = Boolean(look.forceLabel) || inFocus || (!dimmed && isMatch);
+    const eligible = !forced && !dimmed && (zoom >= textThreshold || n.links >= 5);
+    drawNodes.push({ n, sx, sy, look, dimmed, inFocus, forced, eligible });
+  }
+  const labelled = pickLabels(drawNodes.filter((d) => d.eligible).map((d) => ({ id: d.n.id, links: d.n.links })));
+  const edgeSegments: EdgeSegment[] = [];
+  for (const e of edgesVisibles) {
+    const a = visibleById.get(e.source);
+    const b = visibleById.get(e.target);
+    if (!a || !b) continue;
+    const edgeDimmed = focusDist !== null && !(focusDist.has(e.source) && focusDist.has(e.target));
+    edgeSegments.push({
+      x1: toScreenX(a.x),
+      y1: toScreenY(a.y),
+      x2: toScreenX(b.x),
+      y2: toScreenY(b.y),
+      width: linkWidth * linkFactor(linkSizeFn, pairCount(linkStats.directed, e.source, e.target)),
+      opacity: edgeDimmed ? 0.08 : 0.55,
+    });
+  }
+  const edgeBatches = batchEdges(edgeSegments, viewRect);
+
   useEffect(() => {
-    hitNodesRef.current = visibles.map((n) => ({ id: n.id, x: toScreenX(n.x), y: toScreenY(n.y), r: lookOf(n).r }));
+    hitNodesRef.current = drawNodes.map((d) => ({ id: d.n.id, x: d.sx, y: d.sy, r: d.look.r }));
   });
 
   return (
@@ -1069,6 +1173,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
             ]}
             onLayout={(e) => {
               boxSize.current = { w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height };
+              const { width: lw, height: lh } = e.nativeEvent.layout;
+              setBoxDims((prev) => (prev.w === lw && prev.h === lh ? prev : { w: lw, h: lh }));
             }}
             // Le point de départ est noté en phase de CAPTURE (toujours
             // appelée) ; le glisser ne « vole » le geste à un nom de nœud
@@ -1154,7 +1260,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
                   sim.vx = 0;
                   sim.vy = 0;
                   sim.pinned = true;
-                  setNodes(simNodesRef.current.map((n) => ({ ...n })));
+                  setFrame((frame) => frame + 1);
                   simRef.current?.reheat();
                   kick();
                 }
@@ -1174,31 +1280,12 @@ export function GraphView({ theme, onOpenNote }: Props) {
             onResponderTerminate={() => endGesture()}
           >
             <Svg width="100%" height="100%">
-              {edgesVisibles.map((e, i) => {
-                const a = visibleById.get(e.source);
-                const b = visibleById.get(e.target);
-                if (!a || !b) return null;
-                const edgeDimmed = focusDist !== null && !(focusDist.has(e.source) && focusDist.has(e.target));
-                return (
-                  <Line
-                    key={i}
-                    x1={toScreenX(a.x)}
-                    y1={toScreenY(a.y)}
-                    x2={toScreenX(b.x)}
-                    y2={toScreenY(b.y)}
-                    stroke="#c98a9a"
-                    strokeWidth={linkWidth * linkFactor(linkSizeFn, pairCount(linkStats.directed, e.source, e.target))}
-                    opacity={edgeDimmed ? 0.08 : 0.55}
-                  />
-                );
-              })}
-              {visibles.map((n, index) => {
-                const look = lookOf(n);
+              {edgeBatches.map((batch) => (
+                <Path key={batch.key} d={batch.d} stroke="#c98a9a" strokeWidth={batch.width} opacity={batch.opacity} fill="none" />
+              ))}
+              {drawNodes.map(({ n, sx, sy, look, dimmed, inFocus, forced }, index) => {
                 const r = look.r;
-                const isMatch = q && (n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q));
-                const dimmed = focusDist !== null && !focusDist.has(n.id);
-                const inFocus = Boolean(focus?.ids.includes(n.id));
-                const showLabel = look.forceLabel || inFocus || (!dimmed && (zoom >= textThreshold || Boolean(isMatch) || n.links >= 5));
+                const showLabel = forced || labelled.has(n.id);
                 return (
                   <Fragment key={n.id}>
                     {imagesOn && imageUrls.get(n.id) ? (
@@ -1207,13 +1294,13 @@ export function GraphView({ theme, onOpenNote }: Props) {
                       <>
                         <Defs>
                           <ClipPath id={`gimg-${index}`}>
-                            <Circle cx={toScreenX(n.x)} cy={toScreenY(n.y)} r={Math.max(r, 8)} />
+                            <Circle cx={sx} cy={sy} r={Math.max(r, 8)} />
                           </ClipPath>
                         </Defs>
                         <SvgImage
                           href={imageUrls.get(n.id) ?? ''}
-                          x={toScreenX(n.x) - Math.max(r, 8)}
-                          y={toScreenY(n.y) - Math.max(r, 8)}
+                          x={sx - Math.max(r, 8)}
+                          y={sy - Math.max(r, 8)}
                           width={Math.max(r, 8) * 2}
                           height={Math.max(r, 8) * 2}
                           preserveAspectRatio="xMidYMid slice"
@@ -1221,8 +1308,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
                           opacity={nodeOpacity(dimmed, look)}
                         />
                         <Circle
-                          cx={toScreenX(n.x)}
-                          cy={toScreenY(n.y)}
+                          cx={sx}
+                          cy={sy}
                           r={Math.max(r, 8)}
                           fill="none"
                           stroke={look.stroke ?? colorByPath.get(n.id) ?? folderColor(n.folder)}
@@ -1233,8 +1320,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
                     ) : (
                       <GraphNodeShape
                         shape={shapeOf(n.id)}
-                        cx={toScreenX(n.x)}
-                        cy={toScreenY(n.y)}
+                        cx={sx}
+                        cy={sy}
                         r={r}
                         fill={look.fill}
                         stroke={look.stroke}
@@ -1243,14 +1330,14 @@ export function GraphView({ theme, onOpenNote }: Props) {
                       />
                     )}
                     {graphSettings.pins?.[n.id] && (
-                      <SvgText x={toScreenX(n.x) + r * 0.5} y={toScreenY(n.y) - r * 0.5} fontSize={10}>
+                      <SvgText x={sx + r * 0.5} y={sy - r * 0.5} fontSize={10}>
                         📌
                       </SvgText>
                     )}
                     {showLabel && (
                       <SvgText
-                        x={toScreenX(n.x) + r + 4}
-                        y={toScreenY(n.y) + 4}
+                        x={sx + r + 4}
+                        y={sy + 4}
                         fill={theme.text}
                         fontSize={11}
                         fontWeight={inFocus || look.bold ? 'bold' : 'normal'}
