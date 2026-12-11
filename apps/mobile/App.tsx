@@ -14,6 +14,7 @@ import { TasksScreen } from './components/screens/TasksScreen';
 import { toIsoDate } from './lib/calendar/calendarDates';
 import { ToastHost } from './components/ToastHost';
 import { UpdateGate } from './components/UpdateGate';
+import { VaultLinkIndexLoader } from './components/vault/VaultLinkIndexLoader';
 import { VaultTreeLoader } from './components/vault/VaultTreeLoader';
 import { AuthProvider } from './lib/sync/AuthContext';
 import { SyncStatusProvider } from './lib/sync/SyncStatusContext';
@@ -312,6 +313,9 @@ export default function App() {
                 niveau de l'app, quel que soit l'écran affiché (voir
                 VaultTreeLoader.tsx). */}
             <VaultTreeLoader />
+            {/* Index des liens internes (lib/linkIndex) : construit et tenu
+                à jour en arrière-plan, sans dépendre du graphe. */}
+            <VaultLinkIndexLoader />
             <RootErrorBoundary>
               <Root />
             </RootErrorBoundary>

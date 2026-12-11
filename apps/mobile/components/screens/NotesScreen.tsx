@@ -119,6 +119,7 @@ import { VaultTreeView } from '../vault/VaultTreeView';
 import { NoteIconByKind } from '../vault/FileIcons';
 import { FolderPreview } from '../vault/FolderPreview';
 import { errorMessage } from '../../lib/errorMessage';
+import { backlinkCountFor, vaultLinkIndex } from '../../lib/linkIndex';
 
 // Trois modes d'affichage d'une note — "Source" (CodeMirror nu, texte brut,
 // façon éditeur de code), "Intermédiaire" (même éditeur CodeMirror + le
@@ -266,6 +267,8 @@ async function loadPathPropertyNames(): Promise<string[]> {
   }
 }
 
+const LINK_INDEX_EDIT_DELAY_MS = 1500;
+
 export function NotesScreen({
   pendingOpenRelPath,
   pendingOpenFolderRelPath,
@@ -379,6 +382,15 @@ export function NotesScreen({
     contentRef.current = text;
     setContentState(text);
   }, []);
+  // Index des liens internes (lib/linkIndex) : la note ouverte est
+  // réanalysée depuis l'éditeur (pas de relecture du disque) après une
+  // pause de frappe — rien n'est republié si ses liens/tags n'ont pas bougé.
+  useEffect(() => {
+    if (!activeNote) return;
+    const relPath = activeNote.relPath;
+    const timer = setTimeout(() => vaultLinkIndex.updateFromContent(relPath, contentRef.current), LINK_INDEX_EDIT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [activeNote, content]);
   // Frappe dans l'éditeur : ref immédiate ; état React publié après une
   // courte pause sur desktop/web, tout de suite sur Android (éditeur en
   // WebView, fil séparé : le re-rendu n'y freine pas la frappe).
@@ -648,7 +660,7 @@ export function NotesScreen({
         const nowMs = Date.now();
         let next = data;
         if (formulaNames.length > 0) {
-          const ctx = formulaContext(relPath, body, { createdAt: timestamps?.createdAt, modifiedAt: nowMs }, nowMs);
+          const ctx = { ...formulaContext(relPath, body, { createdAt: timestamps?.createdAt, modifiedAt: nowMs }, nowMs), backlinks: backlinkCountFor(relPath) };
           next = applyFormulas(data, ctx, ['sauvegarde']).data;
         }
         if (vault?.getTimestamps) {
@@ -1118,7 +1130,7 @@ export function NotesScreen({
           try {
             const { data, body } = parseFrontmatter(text);
             const times = vault.getTimestamps ? await vault.getTimestamps(node.relPath).catch(() => null) : null;
-            const result = applyFormulas(data, formulaContext(node.relPath, body, times, Date.now()), ['ouverture']);
+            const result = applyFormulas(data, { ...formulaContext(node.relPath, body, times, Date.now()), backlinks: backlinkCountFor(node.relPath) }, ['ouverture']);
             if (result.changed) {
               const updated = replaceFrontmatterData(text, result.data);
               noteOwnEdit(node.relPath);

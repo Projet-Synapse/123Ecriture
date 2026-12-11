@@ -17,6 +17,8 @@ import {
   type GraphNode,
 } from '../../lib/graph/graphModel';
 import { loadGraphLinks, planGraphReads, type GraphLoadProgress, type GraphReadPlan } from '../../lib/graph/graphLoader';
+import { useVaultLinkIndex, vaultLinkIndex } from '../../lib/linkIndex';
+import type { LinkIndexSnapshot } from '../../lib/linkIndex/vaultLinkIndex';
 import {
   BUTTON_ZOOM_STEP,
   panBy,
@@ -46,7 +48,6 @@ import {
 import { DEFAULT_NODE_SHAPE, shapeFromProperties, type NodeShape } from '../../lib/graph/graphShapes';
 import {
   collectFacetIndex,
-  extractNoteFacets,
   isFilterActive,
   noteMatchesFilter,
   type NoteFacets,
@@ -64,8 +65,8 @@ import {
   type Directed,
 } from '../../lib/graph/graphStats';
 import { focusNeighborhood, toggleFocusNote, type GraphFocus } from '../../lib/graph/graphFocus';
-import { createImageCache, noteImageRef, type NoteImageRef } from '../../lib/graph/graphImages';
-import { addTypedLinks, isEdgeVisible, pairKey, TEXT_LINK_TYPE, typedLinks } from '../../lib/graph/graphLinkTypes';
+import { createImageCache, type NoteImageRef } from '../../lib/graph/graphImages';
+import { addTypedLinks, isEdgeVisible, pairKey, TEXT_LINK_TYPE } from '../../lib/graph/graphLinkTypes';
 import { SliderField } from '../properties/SliderField';
 import { ChoiceChips } from './graph/ChoiceChips';
 import { GraphFilterEditor } from './graph/GraphFilterEditor';
@@ -204,6 +205,7 @@ const IMAGE_READ_CONCURRENCY = 3;
 // Pendant la lecture des notes, intervalle minimal entre deux recalculs des
 // groupes qui interrogent le contenu (tags, propriétés, texte).
 const GROUP_REFRESH_MS = 2000;
+const INDEX_APPLY_MS = 2000;
 let nodeImageCache: { vaultKey: string; cache: ReturnType<typeof createImageCache> } | null = null;
 function imageCacheFor(vaultKey: string) {
   if (!nodeImageCache || nodeImageCache.vaultKey !== vaultKey) {
@@ -484,6 +486,73 @@ export function GraphView({ theme, onOpenNote }: Props) {
     kick();
   };
 
+  // Index des liens (lib/linkIndex) appliqué au modèle courant : chaque note
+  // indexée n'est ajoutée qu'UNE fois (arêtes, tags/propriétés, types de
+  // liens, image, taille) ; les nouveautés publiées par l'index pendant que
+  // le graphe est ouvert s'ajoutent au fil de l'eau.
+  const linkIndex = useVaultLinkIndex();
+  const indexStateRef = useRef<{
+    model: GraphModel;
+    applied: Set<string>;
+    markdown: number;
+    facets: Map<string, NoteFacets>;
+    images: Map<string, NoteImageRef>;
+    typeTable: Map<string, Set<string>>;
+    typeCounts: Map<string, number>;
+  } | null>(null);
+  const lastIndexApply = useRef(0);
+  const applyIndex = (snap: LinkIndexSnapshot) => {
+    const st = indexStateRef.current;
+    if (!st || modelRef.current !== st.model) return;
+    const { model } = st;
+    let added = 0;
+    let newEdges = false;
+    for (const [relPath, entry] of snap.entries) {
+      if (st.applied.has(relPath)) continue;
+      st.applied.add(relPath);
+      added += 1;
+      if (model.addTargets(relPath, entry.links.map((l) => l.target)).length > 0) newEdges = true;
+      st.facets.set(relPath, { tags: entry.tags, props: entry.props, data: entry.data });
+      addTypedLinks(st.typeTable, st.typeCounts, relPath, entry.links, model.resolve);
+      if (entry.image) st.images.set(relPath, entry.image);
+      fileSizesRef.current.set(relPath, entry.size);
+    }
+    const done = Math.min(st.markdown, st.applied.size);
+    setProgress({ done, total: st.markdown, failed: 0, truncated: false, finished: !snap.progress.running || done >= st.markdown });
+    if (added === 0) return;
+    if (newEdges) {
+      model.nodes.forEach((n, i) => {
+        const sim = simNodesRef.current[i];
+        if (sim) sim.links = n.links;
+      });
+      setEdges([...model.edges]);
+      simRef.current?.reheat();
+      kick();
+    }
+    setFacets(new Map(st.facets));
+    setLinkTypes({ table: new Map(st.typeTable), counts: new Map(st.typeCounts) });
+    setLinkStats((prev) => ({ directed: model.directed, version: prev.version + 1 }));
+    setImageRefs(new Map(st.images));
+  };
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    // Pendant une indexation, les nouveautés sont appliquées au plus toutes
+    // les 2 s : chaque application redessine et réchauffe la simulation.
+    const wait = linkIndex.progress.running ? Math.max(0, lastIndexApply.current + INDEX_APPLY_MS - Date.now()) : 0;
+    if (wait === 0) {
+      lastIndexApply.current = Date.now();
+      applyIndex(linkIndex);
+      return;
+    }
+    const timer = setTimeout(() => {
+      lastIndexApply.current = Date.now();
+      applyIndex(vaultLinkIndex.getSnapshot());
+    }, wait);
+    return () => clearTimeout(timer);
+    // applyIndex ne lit que des refs et des setters stables.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkIndex, phase]);
+
   // Épingles modifiées (ici ou par un autre appareil, via la synchro) : les
   // nœuds de la simulation suivent et le reste se réorganise.
   useEffect(() => {
@@ -529,68 +598,42 @@ export function GraphView({ theme, onOpenNote }: Props) {
         setNodes(model.nodes.map((n) => ({ ...n })));
         setEdges([]);
         setPhase('ready');
-        setProgress({ done: 0, total: plan.notes.length, failed: 0, truncated: plan.truncated, finished: plan.notes.length === 0 });
         restartSimulation(forcesRef.current);
 
-        // 2. LES LIENS PAR LOTS, au fil des lectures.
+        // 2. LIENS, TAGS, PROPRIÉTÉS, IMAGES DEPUIS L'INDEX DES LIENS de l'app
+        //    (lib/linkIndex) : aucune lecture de fichier ici. Ce qui est déjà
+        //    indexé s'affiche tout de suite ; le reste arrive au fil de
+        //    l'indexation en arrière-plan (effet « linkIndex » plus bas).
+        indexStateRef.current = {
+          model,
+          applied: new Set(),
+          markdown: model.nodes.filter((n) => n.kind === 'markdown').length,
+          facets: new Map(),
+          images: new Map(),
+          typeTable: new Map(),
+          typeCounts: new Map(),
+        };
+        applyIndex(vaultLinkIndex.getSnapshot());
+
+        // 3. Groupes de couleur qui interrogent le TEXTE des notes : lecture
+        //    en arrière-plan comme avant (le graphe est déjà affiché).
+        if (!groupsNeedContentRef.current) return;
         const contents: Record<string, string> = {};
-        const facetsFound = new Map<string, NoteFacets>();
-        const imageRefsFound = new Map<string, NoteImageRef>();
-        const typeTable = new Map<string, Set<string>>();
-        const typeCounts = new Map<string, number>();
-        let facetsDirty = false;
         let lastGroupPublish = Date.now();
-        const final = await loadGraphLinks(model, plan, {
+        await loadGraphLinks(createGraphModel([]), plan, {
           readNote: (relPath) => vault.readNote(relPath),
           onContent: (relPath, content) => {
             contents[relPath] = content;
-            // Tags, propriétés (filtre) et propriété `forme` : une seule analyse.
-            const noteFacets = extractNoteFacets(content, /\.(md|markdown)$/i.test(relPath));
-            facetsFound.set(relPath, noteFacets);
-            if (/\.(md|markdown)$/i.test(relPath)) {
-              addTypedLinks(typeTable, typeCounts, relPath, typedLinks(content), model.resolve);
-              const ref = noteImageRef(noteFacets.data, content);
-              if (ref) imageRefsFound.set(relPath, ref);
-            }
-            facetsDirty = true;
-            fileSizesRef.current.set(relPath, content.length);
           },
           signal,
-          onFlush: ({ edges: added, progress: p, final: isFinal }) => {
-            if (signal.aborted) return;
-            if (added.length > 0) {
-              // Degrés à jour (taille des nœuds, orphelins), nouvelles arêtes,
-              // et la simulation se réchauffe : les notes liées se rapprochent.
-              model.nodes.forEach((n, i) => {
-                const sim = simNodesRef.current[i];
-                if (sim) sim.links = n.links;
-              });
-              setEdges([...model.edges]);
-              simRef.current?.reheat();
-              kick();
-            }
-            if (facetsDirty) {
-              facetsDirty = false;
-              // Groupes à contenu : au plus un recalcul toutes les 2 s pendant
-              // la lecture (la source change → calcul par tranches, abandonné
-              // s'il est périmé) ; le dernier est publié après la lecture.
-              if (!isFinal && groupsNeedContentRef.current && Date.now() - lastGroupPublish >= GROUP_REFRESH_MS) {
-                lastGroupPublish = Date.now();
-                setGroupSource({ docOf: createGraphDocResolver({ ...contents }), entries: nodeEntries });
-              }
-              setFacets(new Map(facetsFound));
-              setLinkTypes({ table: new Map(typeTable), counts: new Map(typeCounts) });
-              setLinkStats((prev) => ({ directed: model.directed, version: prev.version + 1 }));
-            }
-            setProgress({ ...p, truncated: plan.truncated, finished: isFinal });
+          onFlush: ({ final: isFinal }) => {
+            if (signal.aborted || isFinal || Date.now() - lastGroupPublish < GROUP_REFRESH_MS) return;
+            lastGroupPublish = Date.now();
+            setGroupSource({ docOf: createGraphDocResolver({ ...contents }), entries: nodeEntries });
           },
         });
         if (signal.aborted) return;
-        // 3. Contenus complets : les groupes qui interrogent le texte se calculent.
         setGroupSource({ docOf: createGraphDocResolver(contents), entries: nodeEntries });
-        setFacets(new Map(facetsFound));
-        setImageRefs(new Map(imageRefsFound));
-        setProgress({ ...final, truncated: plan.truncated, finished: true });
       } catch (error) {
         if (signal.aborted) return;
         console.error('[graphe] chargement impossible :', error);
