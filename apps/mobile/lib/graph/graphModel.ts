@@ -22,6 +22,9 @@
 //   • Une arête est NON ORIENTÉE et unique (A→B et B→A = une seule) ; un lien
 //     vers soi-même ou vers une note inconnue n'est pas une arête.
 //   • `links` d'un nœud = son nombre de VOISINS distincts.
+//   • Répulsion EXACTE sous BARNES_HUT_MIN_NODES nœuds, Barnes-Hut (quadtree,
+//     O(n log n)) au-delà ; la simulation s'arrête d'elle-même une fois
+//     stable et ne repart que si on la réchauffe.
 //   • La simulation est synchrone PAR TRANCHE et bornée (nombre d'itérations,
 //     refroidissement, pas borné) : jamais de boucle infinie, même sur un
 //     graphe dégénéré (tous les nœuds au même point, 0 nœud, 1 nœud).
@@ -30,7 +33,7 @@
 //
 // SOMMAIRE :
 //   1. Modèle (nœuds, arêtes, ajout incrémental des liens)
-//   2. Simulation de forces (une itération, tranche, réchauffement)
+//   2. Simulation de forces (Barnes-Hut, une itération, tranche, arrêt)
 //   3. Couleur des dossiers
 //
 //////////////////////////////////////////////////////////////////////////////
@@ -175,15 +178,16 @@ export type ForceOptions = { centrale: number; repulsion: number; liaison: numbe
 
 export const DEFAULT_FORCES: ForceOptions = { centrale: 1, repulsion: 16, liaison: 0.43, distance: 80 };
 
-// UNE itération : répulsion entre toutes les paires, ressorts des arêtes,
-// attraction centrale, puis déplacement borné. `cooling` ∈ [0, 1].
-export function forceStep(
-  nodes: GraphNode[],
-  edges: readonly GraphEdge[],
-  byId: ReadonlyMap<string, GraphNode>,
-  options: ForceOptions,
-  cooling: number,
-): void {
+// Au-delà de ce nombre de nœuds, la répulsion passe par l'approximation de
+// Barnes-Hut (quadtree, O(n log n)) ; en dessous, calcul exact par paires
+// (graphe local, petits coffres, tests : résultats inchangés).
+export const BARNES_HUT_MIN_NODES = 200;
+// θ² : une cellule vue sous un angle plus petit que θ (taille / distance)
+// compte comme UN corps placé à son centre de masse. θ = 0,9 comme d3-force.
+const THETA2 = 0.81;
+
+// Répulsion EXACTE (toutes les paires) : O(n²).
+function repulseExact(nodes: GraphNode[], k: number): void {
   for (let i = 0; i < nodes.length; i++) {
     for (let j = i + 1; j < nodes.length; j++) {
       const a = nodes[i];
@@ -191,13 +195,140 @@ export function forceStep(
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const dist = Math.max(1, Math.hypot(dx, dy));
-      const force = (options.repulsion * 60 * cooling) / (dist * dist);
+      const force = k / (dist * dist);
       a.vx -= (dx / dist) * force;
       a.vy -= (dy / dist) * force;
       b.vx += (dx / dist) * force;
       b.vy += (dy / dist) * force;
     }
   }
+}
+
+// Répulsion de BARNES-HUT : un quadtree (tableaux plats, aucun objet par
+// cellule — moins de travail pour le ramasse-miettes sur un téléphone
+// modeste) regroupe les nœuds lointains ; même loi de force que l'exacte.
+export function repulseBarnesHut(nodes: GraphNode[], k: number): void {
+  const n = nodes.length;
+  if (n < 2) return;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of nodes) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  // Cellules : coin (x0, y0), côté, masse, somme des positions, corps
+  // (≥ 0 : feuille d'un corps ; -1 : vide ; -2 : interne), 1er enfant.
+  const x0: number[] = [];
+  const y0: number[] = [];
+  const side: number[] = [];
+  const mass: number[] = [];
+  const sx: number[] = [];
+  const sy: number[] = [];
+  const body: number[] = [];
+  const child: number[] = [];
+  const cell = (cx: number, cy: number, size: number) => {
+    x0.push(cx);
+    y0.push(cy);
+    side.push(size);
+    mass.push(0);
+    sx.push(0);
+    sy.push(0);
+    body.push(-1);
+    child.push(-1);
+    return x0.length - 1;
+  };
+  const quadrant = (c: number, x: number, y: number) => {
+    const half = side[c] / 2;
+    return child[c] + (x >= x0[c] + half ? 1 : 0) + (y >= y0[c] + half ? 2 : 0);
+  };
+  cell(minX, minY, Math.max(maxX - minX, maxY - minY) + 1);
+  for (let i = 0; i < n; i++) {
+    const { x, y } = nodes[i];
+    let c = 0;
+    for (;;) {
+      if (body[c] === -1 && mass[c] === 0) {
+        body[c] = i;
+        mass[c] = 1;
+        sx[c] = x;
+        sy[c] = y;
+        break;
+      }
+      if (body[c] >= 0) {
+        // Feuille minuscule (nœuds quasi confondus) : on cumule sans diviser
+        // — profondeur bornée, jamais de boucle infinie.
+        if (side[c] < 0.01) {
+          mass[c] += 1;
+          sx[c] += x;
+          sy[c] += y;
+          break;
+        }
+        const other = body[c];
+        const half = side[c] / 2;
+        child[c] = x0.length;
+        cell(x0[c], y0[c], half);
+        cell(x0[c] + half, y0[c], half);
+        cell(x0[c], y0[c] + half, half);
+        cell(x0[c] + half, y0[c] + half, half);
+        body[c] = -2;
+        const oc = quadrant(c, nodes[other].x, nodes[other].y);
+        body[oc] = other;
+        mass[oc] = mass[c];
+        sx[oc] = sx[c];
+        sy[oc] = sy[c];
+      }
+      mass[c] += 1;
+      sx[c] += x;
+      sy[c] += y;
+      c = quadrant(c, x, y);
+    }
+  }
+  const stack: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = nodes[i];
+    let fx = 0;
+    let fy = 0;
+    stack.length = 0;
+    stack.push(0);
+    while (stack.length > 0) {
+      const c = stack.pop() as number;
+      const m = mass[c];
+      if (m === 0 || body[c] === i) continue;
+      const dx = sx[c] / m - a.x;
+      const dy = sy[c] / m - a.y;
+      const d2 = dx * dx + dy * dy;
+      if (body[c] >= 0 || side[c] * side[c] < THETA2 * d2) {
+        const dist = Math.max(1, Math.sqrt(d2));
+        const force = (k * m) / (dist * dist);
+        fx -= (dx / dist) * force;
+        fy -= (dy / dist) * force;
+        continue;
+      }
+      const first = child[c];
+      stack.push(first, first + 1, first + 2, first + 3);
+    }
+    a.vx += fx;
+    a.vy += fy;
+  }
+}
+
+// UNE itération : répulsion (exacte ou Barnes-Hut selon la taille), ressorts
+// des arêtes, attraction centrale, puis déplacement borné. `cooling` ∈ [0, 1]
+// (l'« alpha » de la simulation). Renvoie le plus grand déplacement (unités
+// du monde) : la simulation s'arrête quand il devient négligeable.
+export function forceStep(
+  nodes: GraphNode[],
+  edges: readonly GraphEdge[],
+  byId: ReadonlyMap<string, GraphNode>,
+  options: ForceOptions,
+  cooling: number,
+): number {
+  const k = options.repulsion * 60 * cooling;
+  if (nodes.length >= BARNES_HUT_MIN_NODES) repulseBarnesHut(nodes, k);
+  else repulseExact(nodes, k);
   for (const e of edges) {
     const a = byId.get(e.source);
     const b = byId.get(e.target);
@@ -211,6 +342,7 @@ export function forceStep(
     b.vx -= (dx / dist) * force;
     b.vy -= (dy / dist) * force;
   }
+  let maxMove = 0;
   for (const n of nodes) {
     if (n.pinned) {
       n.vx = 0;
@@ -219,11 +351,16 @@ export function forceStep(
     }
     n.vx += -n.x * 0.003 * options.centrale;
     n.vy += -n.y * 0.003 * options.centrale;
-    n.x += Math.max(-10, Math.min(10, n.vx * 0.6));
-    n.y += Math.max(-10, Math.min(10, n.vy * 0.6));
+    const mx = Math.max(-10, Math.min(10, n.vx * 0.6));
+    const my = Math.max(-10, Math.min(10, n.vy * 0.6));
+    n.x += mx;
+    n.y += my;
+    const move = Math.abs(mx) + Math.abs(my);
+    if (move > maxMove) maxMove = move;
     n.vx *= 0.85;
     n.vy *= 0.85;
   }
+  return maxMove;
 }
 
 // Layout complet d'un coup (tests, petits graphes).
@@ -253,15 +390,26 @@ export type ForceSimulation = {
 
 // Simulation par TRANCHES : `nodes` est modifié sur place ; `getEdges` est
 // relu à chaque itération (les arêtes arrivent au fil des lectures).
+// Arrêt anticipé : plus aucun nœud ne bouge de plus de STABLE_MOVE (unités
+// du monde) pendant STABLE_STEPS itérations de suite → la simulation est
+// stable, elle s'arrête (plus aucun calcul ni dessin) jusqu'à la prochaine
+// interaction (glisser, épingle, nouveaux liens, curseurs de forces).
+const STABLE_MOVE = 0.05;
+const STABLE_STEPS = 5;
+
 export function createForceSimulation(
   nodes: GraphNode[],
   getEdges: () => readonly GraphEdge[],
   options: ForceOptions,
   iterations = 250,
   now: () => number = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
+  // Chaleur de départ ∈ ]0, 1] : < 1 quand les positions viennent du cache
+  // (graphe déjà placé, il ne faut que l'ajuster).
+  startHeat = 1,
 ): ForceSimulation {
   const byId = new Map(nodes.map((n) => [n.id, n]));
-  let iter = 0;
+  let iter = Math.round(iterations * (1 - Math.max(0.05, Math.min(1, startHeat))));
+  let calm = 0;
   const sim: ForceSimulation = {
     step(budgetMs) {
       const start = now();
@@ -269,14 +417,17 @@ export function createForceSimulation(
       // que la tranche n'est pas écoulée.
       do {
         if (iter >= iterations) break;
-        forceStep(nodes, getEdges(), byId, options, 1 - iter / iterations);
+        const moved = forceStep(nodes, getEdges(), byId, options, 1 - iter / iterations);
         iter += 1;
+        calm = moved < STABLE_MOVE ? calm + 1 : 0;
+        if (calm >= STABLE_STEPS) iter = iterations;
       } while (now() - start < budgetMs);
       return iter >= iterations;
     },
     reheat() {
       // Jamais plus froid que la moitié du refroidissement initial.
       iter = Math.min(iter, Math.round(iterations * 0.5));
+      calm = 0;
     },
     get done() {
       return iter >= iterations;
