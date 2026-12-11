@@ -91,6 +91,7 @@ import { MdxEditorWeb } from '../editors/MdxEditorWeb';
 import { MoveDialog } from '../dialogs/MoveDialog';
 import { NoteRenderer } from '../vault/NoteRenderer';
 import { OccurrencesPanel } from '../OccurrencesPanel';
+import { resolveOccurrencePreviewSettings } from '../../lib/editor/occurrencePreview';
 import { PropertiesBlock } from '../properties/PropertiesBlock';
 import { PropertiesPanel } from '../properties/PropertiesPanel';
 import { ResizeHandle } from '../ResizeHandle';
@@ -994,11 +995,29 @@ export function NotesScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [occurrencesBridge, vaultPath]);
 
+  // Dictionnaire modifié sur un AUTRE appareil : la synchro entrante
+  // rafraîchit l'arborescence — on relit alors le petit occurrences.json
+  // (lecture seule, aucune écriture).
+  useEffect(() => {
+    if (!occurrencesBridge || !vaultPath) return;
+    const timer = setTimeout(() => {
+      void refreshOccurrences().catch(() => undefined);
+    }, 500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tree]);
+
   const knownOccurrenceWords = useMemo(
     () => new Set(occurrenceEntries.map((entry) => entry.word.toLowerCase())),
     [occurrenceEntries],
   );
   const occurrenceWordList = useMemo(() => occurrenceEntries.map((entry) => entry.word), [occurrenceEntries]);
+  // Aperçu des définitions sous le curseur (lib/editor/occurrencePreview.ts) :
+  // délai, survol souris et soulignement réglables (Paramètres → Éditeur).
+  const occurrencePreviewSettings = useMemo(
+    () => resolveOccurrencePreviewSettings(preferences.occurrencePreview),
+    [preferences.occurrencePreview],
+  );
   // Noms des notes pour l'autocomplétion `[[` (voir MdxEditor.tsx/
   // lib/wikilinkAutocomplete.ts) — recalculé quand l'arbre change
   // (création/renommage/déplacement), pas à la frappe.
@@ -3993,7 +4012,10 @@ export function NotesScreen({
                             onChange={handleChangeBody}
                             onOpenWikilink={(t) => void handleOpenWikilink(t)}
                             onCreateOccurrence={handleCreateOccurrence}
+                            onOpenOccurrence={handleOpenOccurrence}
                             occurrenceWords={occurrenceWordList}
+                            occurrenceEntries={occurrenceEntries}
+                            occurrencePreview={occurrencePreviewSettings}
                             noteNames={noteNameList}
                             notePaths={notePathList}
                             currentRelPath={activeNoteRelPath}
@@ -4023,7 +4045,10 @@ export function NotesScreen({
                             onChange={handleChangeContent}
                             onOpenWikilink={(t) => void handleOpenWikilink(t)}
                             onCreateOccurrence={handleCreateOccurrence}
+                            onOpenOccurrence={handleOpenOccurrence}
                             occurrenceWords={occurrenceWordList}
+                            occurrenceEntries={occurrenceEntries}
+                            occurrencePreview={occurrencePreviewSettings}
                             noteNames={noteNameList}
                             importAttachment={vault?.importAttachmentData ? importAttachmentFile : undefined}
                             onAttachmentError={setAttachmentError}
@@ -4061,6 +4086,8 @@ export function NotesScreen({
                             onOpenWikilink={(t) => void handleOpenWikilink(t)}
                             onOpenOccurrence={handleOpenOccurrence}
                             occurrenceWords={occurrenceWordList}
+                            occurrenceEntries={occurrenceEntries}
+                            occurrencePreview={occurrencePreviewSettings}
                             onCreateOccurrence={handleCreateOccurrence}
                             noteNames={noteNameList}
                             resolveEmbedUrl={embedUrlResolver}
@@ -4089,6 +4116,8 @@ export function NotesScreen({
                             onOpenWikilink={(t) => void handleOpenWikilink(t)}
                             onOpenOccurrence={handleOpenOccurrence}
                             occurrenceWords={occurrenceWordList}
+                            occurrenceEntries={occurrenceEntries}
+                            occurrencePreview={occurrencePreviewSettings}
                             onCreateOccurrence={handleCreateOccurrence}
                             noteNames={noteNameList}
                             fontSize={preferences.editorFontSize}

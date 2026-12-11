@@ -27,6 +27,8 @@ import { formatMarkdown, normalizeFormattingSettings } from '../lib/editor/forma
 import { applyTextCommand, parseEditorCommand } from '../lib/editor/editorCommands';
 import { createLivePreviewExtension } from '../lib/editor/mdxLivePreview';
 import { occurrenceCompletionSource } from '../lib/editor/occurrenceAutocomplete';
+import { occurrencePreviewExtension, resolveOccurrencePreviewSettings, type OccurrencePreviewSettings } from '../lib/editor/occurrencePreview';
+import type { OccurrenceRecord } from '../lib/occurrences/occurrenceModel';
 import { wikilinkCompletionSource } from '../lib/editor/wikilinkAutocomplete';
 import { createWikilinkResolver } from '../lib/notes/wikilinkResolution';
 import { editorHighlightExtensions } from '../lib/editor/codemirrorHighlight';
@@ -57,6 +59,11 @@ type EntryConfig = {
   fontFamily: string;
   closeBrackets: boolean;
   occurrenceWords: string[];
+  // Dictionnaire complet + réglages : aperçu de la définition sous le
+  // curseur (lib/editor/occurrencePreview.ts) — déclenché par la position
+  // du curseur après un appui (pas de souris sur téléphone).
+  occurrenceEntries?: OccurrenceRecord[];
+  occurrencePreview?: Partial<OccurrencePreviewSettings>;
   noteNames: string[];
   // Chemins des notes du coffre + note courante : résolution des [[liens]]
   // pour atténuer ceux qui visent une fiche inexistante (même logique que
@@ -294,6 +301,17 @@ function EditorApp() {
       keymap.of(searchKeymap),
       caretReporter,
       ...(config.attachments ? [attachmentPaste] : []),
+      ...(config.occurrenceEntries && config.occurrenceEntries.length
+        ? [
+            occurrencePreviewExtension({
+              entries: config.occurrenceEntries,
+              settings: resolveOccurrencePreviewSettings(config.occurrencePreview),
+              colors: config.colors,
+              allowMouseHover: false,
+              onOpenEntry: (entry) => send('openOccurrence', { word: entry.word }),
+            }),
+          ]
+        : []),
     ];
     // Mode Intermédiaire uniquement : l'aperçu vivant (marqueurs masqués,
     // titres stylés, pastilles). Le mode Source passe `livePreview: false`

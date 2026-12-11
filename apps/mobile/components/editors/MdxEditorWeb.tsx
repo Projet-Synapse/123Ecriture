@@ -19,7 +19,7 @@ import type { Theme } from '../../theme';
 //
 // Invariants du fichier :
 //   • Pont bidirectionnel : web → RN postMessage {type: 'change'|
-//     'wikilink'|'createOccurrence'|'ready'|'height'|'configApplied'}
+//     'wikilink'|'createOccurrence'|'openOccurrence'|'ready'|'height'|'configApplied'}
 //     (frappe throttlée côté web, 300 ms + flush au blur) ; RN → web via
 //     injectJavaScript vers window.__editorApi (applyDoc, applyConfig,
 //     runCommand — barre d'outils native, voir commandRef).
@@ -47,6 +47,12 @@ type Props = {
   onOpenWikilink: (target: string) => void;
   onCreateOccurrence?: (word: string) => Promise<void>;
   occurrenceWords: string[];
+  // Aperçu de la définition sous le curseur (lib/editor/occurrencePreview.ts,
+  // exécuté DANS la WebView) : dictionnaire + réglages envoyés par applyConfig ;
+  // le nom cliqué dans la bulle ouvre l'entrée dans la barre latérale.
+  occurrenceEntries?: OccurrenceEntry[];
+  occurrencePreview?: { delayMs: number; mouseHover: boolean; underline: boolean };
+  onOpenOccurrence?: (word: string) => void;
   noteNames: string[];
   // Liens non résolus atténués : la WebView refait la résolution chez elle
   // (lib/notes/wikilinkResolution.ts, la même que le clic côté RN) à partir
@@ -88,6 +94,9 @@ export function MdxEditorWeb({
   onOpenWikilink,
   onCreateOccurrence,
   occurrenceWords,
+  occurrenceEntries,
+  occurrencePreview,
+  onOpenOccurrence,
   noteNames,
   notePaths,
   currentRelPath,
@@ -122,6 +131,7 @@ export function MdxEditorWeb({
   const onChangeRef = useRef(onChange);
   const onOpenWikilinkRef = useRef(onOpenWikilink);
   const onCreateOccurrenceRef = useRef(onCreateOccurrence);
+  const onOpenOccurrenceRef = useRef(onOpenOccurrence);
   const resolveEmbedUrlRef = useRef(resolveEmbedUrl);
   const importAttachmentRef = useRef(importAttachment);
   const onAttachmentErrorRef = useRef(onAttachmentError);
@@ -129,10 +139,11 @@ export function MdxEditorWeb({
     onChangeRef.current = onChange;
     onOpenWikilinkRef.current = onOpenWikilink;
     onCreateOccurrenceRef.current = onCreateOccurrence;
+    onOpenOccurrenceRef.current = onOpenOccurrence;
     resolveEmbedUrlRef.current = resolveEmbedUrl;
     importAttachmentRef.current = importAttachment;
     onAttachmentErrorRef.current = onAttachmentError;
-  }, [onChange, onOpenWikilink, onCreateOccurrence, resolveEmbedUrl, importAttachment, onAttachmentError]);
+  }, [onChange, onOpenWikilink, onCreateOccurrence, onOpenOccurrence, resolveEmbedUrl, importAttachment, onAttachmentError]);
 
   const inject = useCallback((script: string) => {
     webRef.current?.injectJavaScript(`${script}; true;`);
@@ -165,6 +176,8 @@ export function MdxEditorWeb({
       embeds: Boolean(resolveEmbedUrl),
       attachments: Boolean(importAttachment),
       occurrenceWords,
+      occurrenceEntries: occurrenceEntries ?? [],
+      occurrencePreview: occurrencePreview ?? null,
       noteNames,
       notePaths: notePaths ?? null,
       currentRelPath: currentRelPath ?? null,
@@ -183,7 +196,7 @@ export function MdxEditorWeb({
     });
     inject(`window.__editorApi && window.__editorApi.applyConfig(${JSON.stringify(payload)});`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inject, fontSize, fontFamily, closeBrackets, livePreview, occurrenceWords, noteNames, notePaths, currentRelPath, theme, resolveEmbedUrl, importAttachment]);
+  }, [inject, fontSize, fontFamily, closeBrackets, livePreview, occurrenceWords, occurrenceEntries, occurrencePreview, noteNames, notePaths, currentRelPath, theme, resolveEmbedUrl, importAttachment]);
 
 //////// 2. Pont web → RN (messages) et synchronisation externe ////////////
 
@@ -280,6 +293,10 @@ export function MdxEditorWeb({
       }
       if (message.type === 'attachmentError' && typeof message.message === 'string') {
         onAttachmentErrorRef.current?.(message.message);
+        return;
+      }
+      if (message.type === 'openOccurrence' && typeof message.word === 'string') {
+        onOpenOccurrenceRef.current?.(message.word);
         return;
       }
       if (message.type === 'createOccurrence' && typeof message.word === 'string') {

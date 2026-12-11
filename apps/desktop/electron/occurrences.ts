@@ -11,6 +11,12 @@ import crypto from 'crypto';
 import * as vaults from './ponts-desktop/vaults';
 import type { OccurrenceEntry, OccurrencePatch } from './types';
 import { normalizeRelPath } from '../../mobile/lib/sync/relPath';
+import {
+  applyOccurrencePatch,
+  createOccurrenceRecord,
+  normalizeOccurrenceRecords,
+  serializeOccurrences,
+} from '../../mobile/lib/occurrences/occurrenceModel';
 
 // Module "Occurrences" (voir docs/ARCHITECTURE.md §4/§8, panneau
 // OccurrencesPanel.tsx dans la barre latérale) : dictionnaire personnel de
@@ -35,7 +41,9 @@ function getOccurrencesFilePath(vaultPath: string): string {
 
 function readOccurrences(vaultPath: string): OccurrenceEntry[] {
   try {
-    return JSON.parse(fsSync.readFileSync(getOccurrencesFilePath(vaultPath), 'utf8')) as OccurrenceEntry[];
+    // Lecture tolérante (occurrenceModel.ts) : champs facultatifs (mots-clés,
+    // note liée, couleur) validés, entrées invalides ignorées.
+    return normalizeOccurrenceRecords(JSON.parse(fsSync.readFileSync(getOccurrencesFilePath(vaultPath), 'utf8')));
   } catch {
     return [];
   }
@@ -44,7 +52,14 @@ function readOccurrences(vaultPath: string): OccurrenceEntry[] {
 async function writeOccurrences(vaultPath: string, occurrences: OccurrenceEntry[]): Promise<OccurrenceEntry[]> {
   const filePath = getOccurrencesFilePath(vaultPath);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.writeFile(filePath, JSON.stringify(occurrences, null, 2), 'utf8');
+  const text = serializeOccurrences(occurrences);
+  // Fichier synchronisé : jamais réécrit à l'identique (mtime → faux conflit).
+  try {
+    if ((await fs.readFile(filePath, 'utf8')) === text) return occurrences;
+  } catch {
+    // absent : on écrit
+  }
+  await fs.writeFile(filePath, text, 'utf8');
   return occurrences;
 }
 
@@ -118,44 +133,16 @@ export function registerOccurrencesHandlers(): void {
   ipcMain.handle('occurrences:create', async (_event, word: string, description: string | undefined) => {
     const vaultPath = getVaultPath();
     if (!vaultPath) throw new Error('Aucun vault sélectionné');
-    const trimmed = (word ?? '').trim();
-    if (!trimmed) throw new Error('Le mot ne peut pas être vide.');
-
-    const occurrences = readOccurrences(vaultPath);
-    if (occurrences.some((o) => o.word.toLowerCase() === trimmed.toLowerCase())) {
-      throw new Error('Ce mot existe déjà dans le dictionnaire.');
-    }
-    occurrences.push({
-      id: crypto.randomUUID(),
-      word: trimmed,
-      description: (description ?? '').trim(),
-      createdAt: new Date().toISOString(),
-    });
-    return writeOccurrences(vaultPath, occurrences);
+    return writeOccurrences(vaultPath, createOccurrenceRecord(readOccurrences(vaultPath), word, description, crypto.randomUUID()));
   });
 
   ipcMain.handle('occurrences:update', async (_event, id: string, patch: OccurrencePatch | undefined) => {
     const vaultPath = getVaultPath();
     if (!vaultPath) throw new Error('Aucun vault sélectionné');
-    const occurrences = readOccurrences(vaultPath);
-    const existing = occurrences.find((o) => o.id === id);
-    if (!existing) throw new Error('Occurrence introuvable.');
-
-    if (patch?.word !== undefined) {
-      const trimmed = patch.word.trim();
-      if (!trimmed) throw new Error('Le mot ne peut pas être vide.');
-      if (occurrences.some((o) => o.id !== id && o.word.toLowerCase() === trimmed.toLowerCase())) {
-        throw new Error('Ce mot existe déjà dans le dictionnaire.');
-      }
-      if (trimmed !== existing.word) {
-        await renameOccurrenceEverywhere(vaultPath, existing.word, trimmed);
-        existing.word = trimmed;
-      }
-    }
-    if (patch?.description !== undefined) {
-      existing.description = patch.description;
-    }
-    return writeOccurrences(vaultPath, occurrences);
+    const { entries, renamed } = applyOccurrencePatch(readOccurrences(vaultPath), id, patch);
+    // Syntaxe historique {{mot}} : réécrite AVANT de persister le renommage.
+    if (renamed) await renameOccurrenceEverywhere(vaultPath, renamed.from, renamed.to);
+    return writeOccurrences(vaultPath, entries);
   });
 
   ipcMain.handle('occurrences:remove', async (_event, id: string) => {
