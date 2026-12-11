@@ -71,6 +71,9 @@ export type GraphModel = {
   // Ajoute les liens `[[...]]` trouvés dans le contenu d'UNE note ; renvoie
   // les arêtes réellement nouvelles (déjà dédoublonnées).
   addLinks: (relPath: string, content: string) => GraphEdge[];
+  // Même chose à partir de cibles `[[...]]` déjà extraites (index des liens
+  // de l'app, lib/linkIndex) : aucune lecture ni analyse de contenu.
+  addTargets: (relPath: string, targets: readonly string[]) => GraphEdge[];
   // Liens ORIENTÉS et leur nombre d'occurrences : source → (cible → n).
   // Sert aux tailles statistiques (liens entrants/sortants, PageRank,
   // épaisseur selon le nombre de liens entre deux notes).
@@ -116,12 +119,22 @@ export function createGraphModel(tree: VaultTreeNode[], random: () => number = M
   const seen = new Set<string>();
   const directed = new Map<string, Map<string, number>>();
 
+  const resolve = (rawTarget: string) => {
+    const key = rawTarget.trim().toLowerCase();
+    // Lien Markdown `[t](dossier/Note.md)` : chemin complet, sinon nom seul.
+    if (byId.has(rawTarget.trim())) return rawTarget.trim();
+    return byName.get(key) ?? byName.get(key.slice(key.lastIndexOf('/') + 1)) ?? null;
+  };
   const addLinks = (relPath: string, content: string): GraphEdge[] => {
+    if (!content) return [];
+    return addTargets(relPath, extractWikiLinks(content));
+  };
+  const addTargets = (relPath: string, targets: readonly string[]): GraphEdge[] => {
     const source = byId.get(relPath);
-    if (!source || !content) return [];
+    if (!source) return [];
     const added: GraphEdge[] = [];
-    for (const link of extractWikiLinks(content)) {
-      const target = byName.get(link.toLowerCase());
+    for (const link of targets) {
+      const target = resolve(link);
       if (!target || target === relPath) continue;
       const out = directed.get(relPath) ?? new Map<string, number>();
       out.set(target, (out.get(target) ?? 0) + 1);
@@ -139,8 +152,7 @@ export function createGraphModel(tree: VaultTreeNode[], random: () => number = M
     return added;
   };
 
-  const resolve = (rawTarget: string) => byName.get(rawTarget.trim().toLowerCase()) ?? null;
-  return { nodes, edges, addLinks, directed, resolve };
+  return { nodes, edges, addLinks, addTargets, directed, resolve };
 }
 
 // Construction d'un coup (tous les contenus déjà lus) — même résultat que

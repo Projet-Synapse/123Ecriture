@@ -601,7 +601,11 @@ export function buildTreeFromIndex(index: Map<string, { isDirectory: boolean }> 
     const target = builderFor(parentRelPath, isMeta);
     const kind = extensionKind(name);
     if (!kind) continue;
-    target.notes.push({ type: 'note', relPath, name: baseNameOf(name), modifiedAt: Date.now(), kind });
+    // Date réelle quand l'index la connaît (module VaultFs : `mtime`), sinon
+    // « maintenant » (ancien pont SAF). L'index des liens s'en sert pour ne
+    // relire que les notes modifiées.
+    const mtime = (entry as { mtime?: number }).mtime;
+    target.notes.push({ type: 'note', relPath, name: baseNameOf(name), modifiedAt: typeof mtime === 'number' && mtime > 0 ? mtime : Date.now(), kind });
   }
   const toNodes = (builder: Builder): VaultTreeNode[] => {
     const nodes: VaultTreeNode[] = [];

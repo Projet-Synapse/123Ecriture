@@ -31,7 +31,8 @@ import {
   type LocalGraphData,
   type LocalGraphNode,
 } from '../../lib/graph/localGraph';
-import { loadLocalGraphData, refreshFromContent } from '../../lib/graph/localGraphIndex';
+import { groupsNeedContent, loadLocalGraphData, localGraphDataFromIndex, refreshFromContent } from '../../lib/graph/localGraphIndex';
+import { useVaultLinkIndex } from '../../lib/linkIndex';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import type { Theme } from '../../theme';
 
@@ -130,7 +131,18 @@ function LocalGraphBody({ theme, vaultKey, tree, activePath, activeContent, onOp
   const boxHeight = Math.round(Math.max(180, Math.min(300, windowHeight * 0.35)));
 
   // 1. Index du coffre (lecture UNE fois, en cache), annulé si on referme.
-  const [data, setData] = useState<LocalGraphData | null>(null);
+  const [readData, setData] = useState<LocalGraphData | null>(null);
+  // INDEX DES LIENS de l'app (lib/linkIndex) : graphe local sans aucune
+  // lecture de fichier, disponible dès le cache — sauf si un groupe de
+  // couleur interroge le contenu des notes (lecture comme avant).
+  const linkIndex = useVaultLinkIndex();
+  const indexMode = !groupsNeedContent(groups);
+  const indexData = useMemo(
+    () => (indexMode && linkIndex.files.length > 0 ? localGraphDataFromIndex(linkIndex, groups) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `groups` suivi par son texte
+    [indexMode, linkIndex, groupsKey],
+  );
+  const data = indexMode ? indexData : readData;
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
@@ -143,7 +155,7 @@ function LocalGraphBody({ theme, vaultKey, tree, activePath, activeContent, onOp
   const first = useRef(true);
   useEffect(() => {
     const vault = typeof window === 'undefined' ? undefined : window.vault;
-    if (!vault?.readNote || tree.length === 0) {
+    if (!vault?.readNote || tree.length === 0 || indexMode) {
       return;
     }
     const control = new AbortController();
@@ -176,18 +188,18 @@ function LocalGraphBody({ theme, vaultKey, tree, activePath, activeContent, onOp
       clearTimeout(timer);
       control.abort();
     };
-  }, [vaultKey, tree, groupsKey, retry]);
+  }, [vaultKey, tree, groupsKey, retry, indexMode]);
 
   // 2. La note ouverte est modifiée dans l'éditeur : son index n'est retouché
   //    que si ses liens / tags / pièces jointes ont changé, après un délai.
   useEffect(() => {
-    if (!data || !activePath) return;
+    if (indexMode || !data || !activePath) return;
     const timer = setTimeout(() => {
       const next = refreshFromContent(data, treeRef.current, activePath, activeContent, groupsRef.current);
       if (next !== data) setData(next);
     }, CONTENT_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [data, activePath, activeContent]);
+  }, [indexMode, data, activePath, activeContent]);
 
   // 3. Sous-graphe et mise en page (recalculés seulement si l'un d'eux change).
   const subgraph = useMemo(
@@ -321,7 +333,7 @@ function LocalGraphBody({ theme, vaultKey, tree, activePath, activeContent, onOp
   let message: string | null = null;
   if (!activePath) message = 'Ouvrez une note pour voir son graphe.';
   else if (loadError) message = `Lecture du coffre impossible : ${loadError}`;
-  else if (!data) message = loading ? 'Lecture des notes…' : null;
+  else if (!data) message = indexMode || loading ? 'Lecture des notes…' : null;
   else if (!subgraph) message = 'Cette note n’est pas encore indexée.';
   else if (lonely) message = options.tags || options.attachments ? 'Aucun lien, tag ou pièce jointe pour cette note.' : 'Aucun lien pour cette note.';
 
@@ -490,7 +502,12 @@ function LocalGraphBody({ theme, vaultKey, tree, activePath, activeContent, onOp
           Affichage limité aux {MAX_LOCAL_NOTES} notes les plus connectées : réduisez la profondeur ou ouvrez le graphe complet.
         </Text>
       )}
-      {data && data.unreadNotes > 0 && (
+      {indexMode && linkIndex.progress.running && (
+        <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+          Indexation des liens : {linkIndex.progress.done}/{linkIndex.progress.total}
+        </Text>
+      )}
+      {!indexMode && data && data.unreadNotes > 0 && (
         <Text style={{ color: theme.textMuted, fontSize: 11 }}>
           {data.unreadNotes} notes du coffre ne sont pas lues (limite) : leurs liens manquent.
         </Text>

@@ -252,3 +252,42 @@ export function refreshFromContent(
   lastBuilt = { key: buildKeyOf(cache.vaultKey, cache.groupsKey, all), data: rebuilt };
   return rebuilt;
 }
+
+// Graphe local depuis l'INDEX DES LIENS de l'app (lib/linkIndex) : aucune
+// lecture de fichier. Les groupes de couleur qui ne regardent que le chemin
+// ou le nom sont évalués ici ; ceux qui interrogent le CONTENU
+// (`groupsNeedContent`) restent servis par loadLocalGraphData (lecture).
+export function groupsNeedContent(groups?: readonly GraphGroup[]): boolean {
+  return groupsOf(groups).compiled.some((q) => q?.needsContent);
+}
+
+export function localGraphDataFromIndex(
+  snapshot: { files: readonly { relPath: string; name: string; kind: VaultEntryKind; modifiedAt: number }[]; entries: ReadonlyMap<string, { links: { target: string }[]; embeds: string[]; tags: string[]; data: Record<string, unknown> }> },
+  groups?: readonly GraphGroup[],
+): LocalGraphData {
+  const { compiled } = groupsOf(groups);
+  const all = [...snapshot.files].sort((a, b) => a.relPath.localeCompare(b.relPath));
+  const cached = new Map<string, CachedNote>();
+  let unread = 0;
+  for (const note of all) {
+    const entry = snapshot.entries.get(note.relPath);
+    if (!entry && note.kind === 'markdown') unread += 1;
+    const groupEntry: GraphGroupEntry = {
+      relPath: note.relPath,
+      name: baseNameOf(note.name),
+      fileName: note.relPath.slice(note.relPath.lastIndexOf('/') + 1),
+      kind: note.kind,
+    };
+    cached.set(note.relPath, {
+      modifiedAt: note.modifiedAt,
+      readAt: 0,
+      mtimeUnreliable: false,
+      links: entry ? entry.links.map((l) => l.target) : [],
+      embeds: entry?.embeds ?? [],
+      tags: entry?.tags ?? [],
+      group: compiled.length > 0 ? classifyGraphEntry(groupEntry, undefined, compiled) : -1,
+      shape: entry ? shapeFromProperties(entry.data) : null,
+    });
+  }
+  return assemble(all, cached, unread);
+}
