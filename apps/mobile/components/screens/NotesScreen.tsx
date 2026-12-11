@@ -4226,6 +4226,8 @@ export function NotesScreen({
                         onFocusWord={setFocusedOccurrenceWord}
                         onOpenNote={openNoteByRelPath}
                         onChanged={() => void refreshOccurrences()}
+                        notePaths={notePathList}
+                        onOpenWikilink={(target) => void handleOpenWikilink(target)}
                       />
                     )}
                   </RightSidebar>
