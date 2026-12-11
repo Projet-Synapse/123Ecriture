@@ -1,0 +1,30 @@
+# Supertags
+
+Un **supertag** est un tag qui porte un modèle de champs (inspiré de Tana). Exemple : `#personnage` avec Âge (nombre), Espèce (choix), Faction (lien vers une note). Toute note qui porte le tag, via la propriété `tags` du frontmatter ou un `#personnage` écrit dans le texte, affiche ces champs en tête du panneau **Propriétés**.
+
+## Utiliser
+
+- Barre latérale droite → onglet **＃ Supertags** : créer un supertag, choisir son icône et sa couleur, son parent (« Hérite de »), et ses champs. Chaque champ a un type (texte, nombre, date, case à cocher, choix, liste, lien vers une note, formule) et, en option, une valeur par défaut, des options (pour un choix) ou une formule.
+- Héritage : `#mage` hérite de `#personnage` et reprend ses champs. Un champ du même nom redéfini chez l'enfant remplace celui du parent. Les boucles (A hérite de B qui hérite de A) sont refusées.
+- Panneau **Propriétés** d'une note : remplir un champ écrit sa valeur dans le frontmatter, sous le nom du champ (clé YAML simple, lisible par Obsidian). Un champ vide n'écrit **rien**. « ＃ Ajouter un supertag » ajoute le tag à `tags` et écrit les valeurs par défaut et les formules des champs encore absents, sans jamais écraser une valeur existante.
+- Formules : même moteur et même syntaxe que les propriétés dynamiques ([PROPRIETES-DYNAMIQUES.md](PROPRIETES-DYNAMIQUES.md)). La valeur est calculée à l'affichage ; « Écrire » la pose dans la note avec sa formule dans `_formules`, et elle est ensuite recalculée à la sauvegarde.
+- ▦ **Tableau des notes** : une ligne par note portant le supertag (ou un de ses descendants), une colonne par champ, tri par clic sur l'en-tête, filtre texte, clic sur une ligne pour ouvrir la note. Les données viennent de l'index des liens : le coffre n'est pas relu.
+- Éditeur (PC) : les `#tags` qui portent un supertag prennent sa couleur, avec un soulignement pointillé discret.
+
+## Où c'est rangé
+
+`.123ecriture/supertags.json`, dans le coffre : caché de l'explorateur et synchronisé, comme `properties.json`.
+
+```json
+{ "version": 1, "supertags": [ { "id": "st-…", "name": "mage", "extends": "st-…", "color": "#7c6cf0", "icon": "🧙",
+  "fields": [ { "id": "st-…", "name": "École", "type": "choice", "options": ["Feu", "Eau"], "default": "Feu" } ] } ] }
+```
+
+Conflit de synchro : s'il existe une base commune, la fusion se fait par supertag, puis par clé et par champ. Sinon, c'est une union par supertag, et pour un même supertag la version modifiée le plus récemment gagne. Un supertag supprimé sur un appareil peut alors revenir, mais rien n'est perdu. Le fichier n'est écrit que lorsque son contenu change, et un JSON cassé est sauvegardé en `.corrupt-*` avant d'être réécrit.
+
+## Limites
+
+- Renommer un supertag ou un champ ne renomme pas les tags et les clés déjà écrits dans les notes. Supprimer un supertag ne touche aucune note.
+- Les sous-tags ne comptent pas : `#personnage/mage` n'est pas `#personnage`. Il faut utiliser l'héritage.
+- Le tableau dépend de l'index des liens : une note aux propriétés très volumineuses (> 4000 caractères en JSON) y apparaît avec des cellules vides.
+- La couleur des tags dans l'éditeur n'est pas encore appliquée dans l'éditeur Android (WebView).

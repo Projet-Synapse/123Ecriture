@@ -127,6 +127,8 @@ class TokenPillWidget extends WidgetType {
     span.style.padding = '0 4px';
     span.style.fontSize = '0.9em';
     span.style.cursor = this.type === 'wikilink' || this.type === 'occurrence' ? 'pointer' : 'default';
+    // Tag : nom exposé pour la couleur des supertags (supertagHighlight.ts).
+    if (this.type === 'tag') span.dataset.tag = this.label.replace(/^#/, '').toLowerCase();
     if (this.unresolved) {
       span.style.opacity = UNRESOLVED_LINK_OPACITY;
       span.style.borderStyle = 'dashed';

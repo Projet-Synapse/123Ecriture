@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { usePropertyDefinitions } from "../../lib/properties/usePropertyDefinitions";
@@ -15,6 +15,14 @@ import { AddPropertyButton } from "./AddPropertyButton";
 import { FormulaEditor } from "./FormulaEditor";
 import { DraftTextField } from "../editors/DraftTextField";
 import { PropertyValueField } from "./PropertyValueField";
+import { replaceFrontmatterData, splitFrontmatter } from "../../lib/properties/frontmatter";
+import { useSupertags } from "../../lib/supertags";
+import { supertagsOfNote } from "../../lib/supertags/supertags";
+import { keysShownBySupertags, supertagGroups } from "../../lib/supertags/noteFields";
+import {
+  AddSupertagButton,
+  SupertagFieldsSection,
+} from "../supertags/SupertagFieldsSection";
 
 // ✒️ 123ECRITURE — components/properties/PropertiesPanel.tsx — l'onglet « Propriétés »
 //////////////////////////////////////////////////////////////////////////////
@@ -92,6 +100,7 @@ export function PropertiesPanel({
     typeof window !== "undefined" ? window.properties : undefined;
   const { definitions, update, create } = usePropertyDefinitions();
   const {
+    data,
     lines,
     availableToAdd,
     setValue,
@@ -102,6 +111,25 @@ export function PropertiesPanel({
   } = usePropertyValues(content, onChangeContent, definitions, getContent);
   // Ligne dont l'éditeur de formule (ƒ) est déplié.
   const [openFormula, setOpenFormula] = useState<string | null>(null);
+  // Supertags (lib/supertags) : ceux que porte la note (tags du
+  // frontmatter ou #tag du texte) affichent leurs champs en tête ; leurs
+  // clés déjà remplies ne sont pas répétées dans la liste ordinaire.
+  const { file: supertagsFile } = useSupertags();
+  const allSupertags = supertagsFile.supertags;
+  const matchedSupertags = useMemo(
+    () => supertagsOfNote(allSupertags, content),
+    [allSupertags, content],
+  );
+  const shownBySupertags = useMemo(
+    () =>
+      keysShownBySupertags(supertagGroups(allSupertags, matchedSupertags, data)),
+    [allSupertags, matchedSupertags, data],
+  );
+  const bodyText = useMemo(() => splitFrontmatter(content).body, [content]);
+  const commitSupertagData = (next: Record<string, unknown>) =>
+    onChangeContent(
+      replaceFrontmatterData(getContent ? getContent() : content, next),
+    );
 
   if (!propertiesBridge) {
     return (
@@ -136,7 +164,21 @@ export function PropertiesPanel({
         </Text>
       ) : (
         <>
-          {lines.map((line) => (
+          {matchedSupertags.length > 0 && (
+            <SupertagFieldsSection
+              theme={theme}
+              relPath={activeNote?.relPath ?? ""}
+              supertags={allSupertags}
+              matched={matchedSupertags}
+              data={data}
+              body={bodyText}
+              tree={tree}
+              onCommitData={commitSupertagData}
+            />
+          )}
+          {lines
+            .filter((line) => !shownBySupertags.has(line.name))
+            .map((line) => (
             <Fragment key={line.name}>
               <View style={styles.valueRow}>
                 <Text style={{ fontSize: 12 }}>
@@ -249,6 +291,15 @@ export function PropertiesPanel({
               addValue(makePropertyDefinition(`new-${name}`, name, type));
             }}
             theme={theme}
+          />
+          <AddSupertagButton
+            theme={theme}
+            relPath={activeNote?.relPath ?? ""}
+            supertags={allSupertags}
+            matched={matchedSupertags}
+            data={data}
+            body={bodyText}
+            onCommitData={commitSupertagData}
           />
         </>
       )}

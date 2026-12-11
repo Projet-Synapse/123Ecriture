@@ -1,0 +1,441 @@
+import { useMemo, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+
+import { useVaultLinkIndex } from '../../lib/linkIndex';
+import { errorMessage } from '../../lib/errorMessage';
+import { newSupertagId, supertagsStore, useSupertags } from '../../lib/supertags';
+import {
+  addField,
+  createSupertag,
+  descendantIds,
+  FIELD_TYPE_ICONS,
+  FIELD_TYPE_LABELS,
+  FIELD_TYPES,
+  findSupertag,
+  foldTag,
+  isInCycle,
+  moveField,
+  removeField,
+  removeSupertag,
+  resolveFields,
+  SUPERTAG_COLORS,
+  updateField,
+  updateSupertag,
+  wouldCreateCycle,
+  type Supertag,
+  type SupertagField,
+  type SupertagFieldType,
+  type SupertagsFile,
+} from '../../lib/supertags/supertags';
+import type { Theme } from '../../theme';
+import { DraftTextField } from '../editors/DraftTextField';
+import { SupertagTable } from './SupertagTable';
+
+// ✒️ 123ECRITURE — components/supertags/SupertagsPanel.tsx — onglet « Supertags » de la barre latérale
+//////////////////////////////////////////////////////////////////////////////
+//
+// Liste des supertags du coffre (avec leur nombre de notes, lu dans l'index
+// des liens), création, et pour le supertag choisi : nom, icône, couleur,
+// parent (héritage, cycles refusés), champs typés (ajout, type, options,
+// valeur par défaut, formule, ordre, suppression) et accès au tableau des
+// notes (SupertagTable).
+//
+// Invariants du fichier :
+//   • Toute modification passe par supertagsStore.update (relit le disque,
+//     écrit seulement si le texte change) ; une erreur (nom pris, cycle…)
+//     s'affiche en clair, rien n'est écrit.
+//   • Modifier le modèle ne réécrit JAMAIS les notes : renommer un champ
+//     ne renomme pas les clés déjà écrites (dit dans l'interface).
+//
+// SOMMAIRE :
+//   1. SupertagsPanel (liste + création)
+//   2. SupertagEditor (un supertag)
+//   3. FieldEditor (un champ)
+//   4. Styles
+//
+//////////////////////////////////////////////////////////////////////////////
+
+type Props = {
+  theme: Theme;
+  onOpenNote: (relPath: string) => void;
+};
+
+const now = () => new Date().toISOString();
+
+//////// 1. SupertagsPanel (liste + création) ////////////////////////////////////
+
+export function SupertagsPanel({ theme, onOpenNote }: Props) {
+  const { file, vaultKey } = useSupertags();
+  const index = useVaultLinkIndex();
+  const [draft, setDraft] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [tableId, setTableId] = useState<string | null>(null);
+  const supertags = file.supertags;
+  const selected = findSupertag(supertags, selectedId ?? undefined);
+
+  // Nombre de notes par supertag (descendants compris), depuis l'index.
+  const counts = useMemo(() => {
+    const byTag = new Map<string, number>();
+    for (const entry of index.entries.values()) for (const t of entry.tags) byTag.set(t, (byTag.get(t) ?? 0) + 1);
+    const out = new Map<string, number>();
+    for (const t of supertags) {
+      let n = 0;
+      for (const id of [t.id, ...descendantIds(supertags, t.id)]) {
+        const s = findSupertag(supertags, id);
+        if (s) n += byTag.get(foldTag(s.name)) ?? 0;
+      }
+      out.set(t.id, n);
+    }
+    return out;
+  }, [index.entries, supertags]);
+
+  const run = async (change: (f: SupertagsFile) => SupertagsFile): Promise<boolean> => {
+    setError(null);
+    try {
+      await supertagsStore.update(change);
+      return true;
+    } catch (err) {
+      setError(errorMessage(err));
+      return false;
+    }
+  };
+
+  if (!vaultKey) {
+    return (
+      <View style={styles.container}>
+        <Text style={[styles.muted, { color: theme.textMuted }]}>Ouvre un coffre pour gérer ses supertags.</Text>
+      </View>
+    );
+  }
+
+  const create = async () => {
+    const id = newSupertagId();
+    if (await run((f) => createSupertag(f, draft, id, now()))) {
+      setDraft('');
+      setSelectedId(id);
+    }
+  };
+
+  return (
+    <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <Text style={[styles.sectionTitle, { color: theme.text }]}>Supertags</Text>
+      <Text style={[styles.muted, { color: theme.textMuted }]}>
+        Un supertag est un tag qui porte des champs. Toute note avec ce tag (propriété tags ou #tag dans le texte) affiche ses champs dans Propriétés.
+      </Text>
+      <View style={styles.row}>
+        <TextInput
+          value={draft}
+          onChangeText={setDraft}
+          onSubmitEditing={() => void create()}
+          placeholder="#nouveau-supertag"
+          placeholderTextColor={theme.textMuted}
+          autoCapitalize="none"
+          style={[styles.input, styles.grow, { color: theme.text, borderColor: theme.border }]}
+        />
+        <Pressable onPress={() => void create()} accessibilityRole="button" style={[styles.button, { borderColor: theme.accent }]}>
+          <Text style={{ color: theme.accent, fontSize: 12 }}>Créer</Text>
+        </Pressable>
+      </View>
+      {error && <Text style={[styles.error, { color: theme.danger }]}>{error}</Text>}
+
+      {supertags.length === 0 && <Text style={[styles.muted, { color: theme.textMuted }]}>Aucun supertag pour l’instant.</Text>}
+      {supertags.map((t) => {
+        const depth = Math.max(0, resolveDepth(supertags, t));
+        const active = t.id === selectedId;
+        return (
+          <View key={t.id}>
+            <Pressable
+              onPress={() => setSelectedId(active ? null : t.id)}
+              style={[styles.listRow, { paddingLeft: 6 + depth * 12, backgroundColor: active ? theme.surface : 'transparent' }]}
+            >
+              <Text style={[styles.flex, { color: t.color ?? theme.text, fontSize: 13, fontWeight: active ? '700' : '500' }]} numberOfLines={1}>
+                {t.icon ? `${t.icon} ` : ''}#{t.name}
+                {isInCycle(supertags, t.id) ? ' ⚠️' : ''}
+              </Text>
+              <Text style={{ color: theme.textMuted, fontSize: 11 }}>{counts.get(t.id) ?? 0}</Text>
+              <Text
+                onPress={() => setTableId(t.id)}
+                accessibilityRole="button"
+                accessibilityLabel={`Tableau des notes #${t.name}`}
+                style={[styles.tableLink, { color: theme.accent }]}
+              >
+                ▦
+              </Text>
+            </Pressable>
+            {active && selected && (
+              <SupertagEditor theme={theme} supertags={supertags} tag={selected} run={run} onOpenTable={() => setTableId(t.id)} onDeleted={() => setSelectedId(null)} />
+            )}
+          </View>
+        );
+      })}
+      <SupertagTable theme={theme} supertags={supertags} supertagId={tableId} onClose={() => setTableId(null)} onOpenNote={onOpenNote} />
+    </ScrollView>
+  );
+}
+
+function resolveDepth(supertags: readonly Supertag[], tag: Supertag): number {
+  let depth = 0;
+  const seen = new Set<string>([tag.id]);
+  let parent = findSupertag(supertags, tag.extends);
+  while (parent && !seen.has(parent.id) && depth < 6) {
+    seen.add(parent.id);
+    depth += 1;
+    parent = findSupertag(supertags, parent.extends);
+  }
+  return depth;
+}
+
+//////// 2. SupertagEditor (un supertag) ////////////////////////////////////////
+
+type Run = (change: (f: SupertagsFile) => SupertagsFile) => Promise<boolean>;
+
+function SupertagEditor({
+  theme,
+  supertags,
+  tag,
+  run,
+  onOpenTable,
+  onDeleted,
+}: {
+  theme: Theme;
+  supertags: readonly Supertag[];
+  tag: Supertag;
+  run: Run;
+  onOpenTable: () => void;
+  onDeleted: () => void;
+}) {
+  const [parentOpen, setParentOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [fieldName, setFieldName] = useState('');
+  const inherited = resolveFields(supertags, tag.id).filter((f) => f.fromId !== tag.id);
+  const parent = findSupertag(supertags, tag.extends);
+  const parentChoices = supertags.filter((t) => t.id !== tag.id && !wouldCreateCycle(supertags, tag.id, t.id));
+
+  const addNewField = async () => {
+    const name = fieldName;
+    if (await run((f) => addField(f, tag.id, { name, type: 'text' }, newSupertagId(), now()))) setFieldName('');
+  };
+
+  return (
+    <View style={[styles.editor, { borderColor: theme.border }]}>
+      <View style={styles.row}>
+        <Text style={[styles.label, { color: theme.textMuted }]}>Nom</Text>
+        <DraftTextField
+          initialValue={tag.name}
+          onCommit={(v) => {
+            if (v.trim() && v.trim() !== tag.name) void run((f) => updateSupertag(f, tag.id, { name: v }, now()));
+          }}
+          theme={theme}
+          style={[styles.input, styles.grow, { color: theme.text, borderColor: theme.border }]}
+        />
+      </View>
+      <Text style={[styles.hint, { color: theme.textMuted }]}>Renommer le supertag ne modifie pas les tags déjà écrits dans les notes.</Text>
+      <View style={styles.row}>
+        <Text style={[styles.label, { color: theme.textMuted }]}>Icône</Text>
+        <DraftTextField
+          initialValue={tag.icon ?? ''}
+          placeholder="ex. 🧙"
+          onCommit={(v) => void run((f) => updateSupertag(f, tag.id, { icon: v }, now()))}
+          theme={theme}
+          style={[styles.input, { width: 60, color: theme.text, borderColor: theme.border }]}
+        />
+      </View>
+      <View style={styles.row}>
+        <Text style={[styles.label, { color: theme.textMuted }]}>Couleur</Text>
+        <View style={styles.swatches}>
+          <Pressable onPress={() => void run((f) => updateSupertag(f, tag.id, { color: undefined }, now()))} style={[styles.swatch, { borderColor: theme.border }]}>
+            <Text style={{ fontSize: 10, color: theme.textMuted }}>∅</Text>
+          </Pressable>
+          {SUPERTAG_COLORS.map((c) => (
+            <Pressable
+              key={c}
+              accessibilityLabel={`Couleur ${c}`}
+              onPress={() => void run((f) => updateSupertag(f, tag.id, { color: c }, now()))}
+              style={[styles.swatch, { backgroundColor: c, borderColor: tag.color === c ? theme.text : 'transparent' }]}
+            />
+          ))}
+        </View>
+      </View>
+      <View style={styles.row}>
+        <Text style={[styles.label, { color: theme.textMuted }]}>Hérite de</Text>
+        <Pressable onPress={() => setParentOpen((v) => !v)} style={[styles.input, styles.grow, { borderColor: theme.border }]}>
+          <Text style={{ color: parent ? theme.text : theme.textMuted, fontSize: 12 }}>{parent ? `#${parent.name}` : 'Aucun'}</Text>
+        </Pressable>
+      </View>
+      {parentOpen && (
+        <View style={[styles.picker, { borderColor: theme.border }]}>
+          <Pressable onPress={() => { setParentOpen(false); void run((f) => updateSupertag(f, tag.id, { extends: undefined }, now())); }} style={styles.pickerRow}>
+            <Text style={{ color: theme.textMuted, fontSize: 12 }}>✕ Aucun</Text>
+          </Pressable>
+          {parentChoices.map((t) => (
+            <Pressable key={t.id} onPress={() => { setParentOpen(false); void run((f) => updateSupertag(f, tag.id, { extends: t.id }, now())); }} style={styles.pickerRow}>
+              <Text style={{ color: t.color ?? theme.text, fontSize: 12 }}>#{t.name}</Text>
+            </Pressable>
+          ))}
+          {parentChoices.length < supertags.length - 1 && (
+            <Text style={[styles.hint, { color: theme.textMuted }]}>Les supertags qui héritent déjà de #{tag.name} ne sont pas proposés (boucle).</Text>
+          )}
+        </View>
+      )}
+
+      <Text style={[styles.subTitle, { color: theme.text }]}>Champs</Text>
+      {inherited.map((f) => (
+        <Text key={`h-${f.id}`} style={[styles.inherited, { color: theme.textMuted }]}>
+          {FIELD_TYPE_ICONS[f.type]} {f.name} · {FIELD_TYPE_LABELS[f.type]} (hérité de #{f.fromName})
+        </Text>
+      ))}
+      {tag.fields.map((field, i) => (
+        <FieldEditor key={field.id} theme={theme} tag={tag} field={field} first={i === 0} last={i === tag.fields.length - 1} run={run} />
+      ))}
+      <View style={styles.row}>
+        <TextInput
+          value={fieldName}
+          onChangeText={setFieldName}
+          onSubmitEditing={() => void addNewField()}
+          placeholder="Nouveau champ (ex. Âge)"
+          placeholderTextColor={theme.textMuted}
+          style={[styles.input, styles.grow, { color: theme.text, borderColor: theme.border }]}
+        />
+        <Pressable onPress={() => void addNewField()} accessibilityRole="button" style={[styles.button, { borderColor: theme.accent }]}>
+          <Text style={{ color: theme.accent, fontSize: 12 }}>+ Champ</Text>
+        </Pressable>
+      </View>
+      <Text style={[styles.hint, { color: theme.textMuted }]}>Renommer un champ ne renomme pas les valeurs déjà écrites dans les notes.</Text>
+
+      <View style={[styles.row, styles.footer]}>
+        <Pressable onPress={onOpenTable} accessibilityRole="button" style={[styles.button, { borderColor: theme.accent }]}>
+          <Text style={{ color: theme.accent, fontSize: 12 }}>▦ Tableau des notes</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => {
+            if (!confirmDelete) {
+              setConfirmDelete(true);
+              return;
+            }
+            void run((f) => removeSupertag(f, tag.id, now())).then((ok) => ok && onDeleted());
+          }}
+          accessibilityRole="button"
+          style={[styles.button, { borderColor: theme.danger }]}
+        >
+          <Text style={{ color: theme.danger, fontSize: 12 }}>{confirmDelete ? 'Confirmer la suppression' : 'Supprimer'}</Text>
+        </Pressable>
+      </View>
+      {confirmDelete && (
+        <Text style={[styles.hint, { color: theme.textMuted }]}>Les notes ne sont pas modifiées : leurs tags et valeurs restent en place.</Text>
+      )}
+    </View>
+  );
+}
+
+//////// 3. FieldEditor (un champ) /////////////////////////////////////////////
+
+function FieldEditor({ theme, tag, field, first, last, run }: { theme: Theme; tag: Supertag; field: SupertagField; first: boolean; last: boolean; run: Run }) {
+  const [open, setOpen] = useState(false);
+  const patch = (p: Partial<Omit<SupertagField, 'id'>>) => void run((f) => updateField(f, tag.id, field.id, p, now()));
+  return (
+    <View style={[styles.field, { borderColor: theme.border }]}>
+      <View style={styles.row}>
+        <Text style={styles.fieldIcon}>{FIELD_TYPE_ICONS[field.type]}</Text>
+        <DraftTextField
+          initialValue={field.name}
+          onCommit={(v) => {
+            if (v.trim() && v.trim() !== field.name) patch({ name: v });
+          }}
+          theme={theme}
+          style={[styles.input, styles.grow, { color: theme.text, borderColor: theme.border }]}
+        />
+        <Text onPress={() => setOpen((v) => !v)} style={[styles.icon, { color: theme.textMuted }]} accessibilityLabel="Réglages du champ">
+          {open ? '▾' : '▸'}
+        </Text>
+        {!first && <Text onPress={() => void run((f) => moveField(f, tag.id, field.id, -1, now()))} style={[styles.icon, { color: theme.textMuted }]}>↑</Text>}
+        {!last && <Text onPress={() => void run((f) => moveField(f, tag.id, field.id, 1, now()))} style={[styles.icon, { color: theme.textMuted }]}>↓</Text>}
+        <Text onPress={() => void run((f) => removeField(f, tag.id, field.id, now()))} style={[styles.icon, { color: theme.textMuted }]} accessibilityLabel="Supprimer le champ">
+          ✕
+        </Text>
+      </View>
+      {open && (
+        <View style={styles.fieldBody}>
+          <View style={styles.types}>
+            {FIELD_TYPES.map((type: SupertagFieldType) => (
+              <Pressable
+                key={type}
+                onPress={() => patch({ type })}
+                style={[styles.typeChip, { borderColor: field.type === type ? theme.accent : theme.border, backgroundColor: field.type === type ? theme.surface : 'transparent' }]}
+              >
+                <Text style={{ fontSize: 11, color: field.type === type ? theme.accent : theme.text }}>
+                  {FIELD_TYPE_ICONS[type]} {FIELD_TYPE_LABELS[type]}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          {field.type === 'choice' && (
+            <DraftTextField
+              initialValue={(field.options ?? []).join(', ')}
+              placeholder="Options, séparées par des virgules"
+              onCommit={(v) => patch({ options: v.split(',').map((s) => s.trim()).filter(Boolean) })}
+              theme={theme}
+              style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+            />
+          )}
+          {field.type === 'formula' ? (
+            <>
+              <DraftTextField
+                initialValue={field.formula ?? ''}
+                placeholder='ex. si(prop("Âge") > 100, "ancien", "jeune")'
+                onCommit={(v) => patch({ formula: v })}
+                theme={theme}
+                style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+              />
+              <Text style={[styles.hint, { color: theme.textMuted }]}>Même syntaxe que les propriétés dynamiques (bouton ƒ).</Text>
+            </>
+          ) : (
+            <DraftTextField
+              initialValue={field.default === undefined ? '' : Array.isArray(field.default) ? field.default.join(', ') : String(field.default)}
+              placeholder={field.type === 'checkbox' ? 'Défaut : oui / non' : field.type === 'date' ? 'Défaut : AAAA-MM-JJ' : 'Valeur par défaut (facultative)'}
+              onCommit={(v) => patch({ default: v.trim() === '' ? undefined : v.trim() })}
+              theme={theme}
+              style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+            />
+          )}
+        </View>
+      )}
+    </View>
+  );
+}
+
+//////// 4. Styles ///////////////////////////////////////////////////////////////
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  content: { padding: 12, gap: 8 },
+  flex: { flex: 1 },
+  // Champ de saisie qui rétrécit dans la barre latérale étroite (sans
+  // largeur nulle, un TextInput web garde sa largeur par défaut et pousse
+  // les boutons ↑ ↓ ✕ hors de l'écran).
+  grow: { flexGrow: 1, flexShrink: 1, width: 0, minWidth: 0 },
+  sectionTitle: { fontSize: 13, fontWeight: '600' },
+  subTitle: { fontSize: 12, fontWeight: '700', marginTop: 4 },
+  muted: { fontSize: 12, lineHeight: 18 },
+  hint: { fontSize: 10, lineHeight: 14 },
+  error: { fontSize: 12 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  input: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 4, fontSize: 12, minHeight: 28, justifyContent: 'center' },
+  button: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 5 },
+  listRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 6, paddingRight: 6, borderRadius: 6 },
+  tableLink: { fontSize: 14, paddingHorizontal: 4 },
+  editor: { borderWidth: 1, borderRadius: 8, padding: 8, gap: 6, marginTop: 4, marginBottom: 6 },
+  label: { width: 62, fontSize: 11 },
+  swatches: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, flex: 1 },
+  swatch: { width: 20, height: 20, borderRadius: 10, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
+  picker: { borderWidth: 1, borderRadius: 6, padding: 4, gap: 2 },
+  pickerRow: { paddingVertical: 6, paddingHorizontal: 6 },
+  inherited: { fontSize: 11, paddingLeft: 4 },
+  field: { borderWidth: 1, borderRadius: 6, padding: 6, gap: 6 },
+  fieldIcon: { fontSize: 12, width: 16, textAlign: 'center' },
+  fieldBody: { gap: 6 },
+  icon: { fontSize: 13, paddingHorizontal: 3 },
+  types: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
+  typeChip: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 6, paddingVertical: 3 },
+  footer: { justifyContent: 'space-between', marginTop: 6 },
+});

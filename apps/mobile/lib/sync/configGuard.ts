@@ -86,6 +86,10 @@ export function validateConfigText(relPath: string, text: string): ConfigGuardRe
     if (!Array.isArray(value)) return { ok: false, reason: 'ellie-conversations.json doit être un tableau' };
     const bad = value.findIndex((c) => !isPlainObject(c) || typeof c.id !== 'string' || !c.id || !Array.isArray(c.messages));
     if (bad >= 0) return { ok: false, reason: `conversation n°${bad + 1} sans id ou sans messages` };
+  } else if (relPath === '.123ecriture/supertags.json') {
+    if (!isPlainObject(value) || !Array.isArray(value.supertags)) return { ok: false, reason: 'supertags.json sans tableau « supertags »' };
+    const bad = value.supertags.findIndex((t) => !isPlainObject(t) || typeof t.id !== 'string' || !t.id || typeof t.name !== 'string');
+    if (bad >= 0) return { ok: false, reason: `supertag n°${bad + 1} sans id ou nom` };
   } else if (relPath === '.123ecriture/properties.json') {
     if (!Array.isArray(value)) return { ok: false, reason: 'properties.json doit être un tableau' };
     const bad = value.findIndex((p) => !isPlainObject(p) || typeof p.id !== 'string' || !p.id || typeof p.name !== 'string');
