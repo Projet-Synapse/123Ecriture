@@ -30,6 +30,7 @@ export const STRUCTURED_CONFIG_FILES = [
   '.123ecriture/events.json',
   '.123ecriture/properties.json',
   SUPERTAGS_PATH,
+  '.123ecriture/occurrences.json',
   '.123ecriture/preferences.json',
   ELLIE_CONVERSATIONS_FILE,
 ];

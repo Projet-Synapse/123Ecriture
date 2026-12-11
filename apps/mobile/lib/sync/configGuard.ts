@@ -94,6 +94,10 @@ export function validateConfigText(relPath: string, text: string): ConfigGuardRe
     if (!Array.isArray(value)) return { ok: false, reason: 'properties.json doit être un tableau' };
     const bad = value.findIndex((p) => !isPlainObject(p) || typeof p.id !== 'string' || !p.id || typeof p.name !== 'string');
     if (bad >= 0) return { ok: false, reason: `propriété n°${bad + 1} sans id ou nom` };
+  } else if (relPath === '.123ecriture/occurrences.json') {
+    if (!Array.isArray(value)) return { ok: false, reason: 'occurrences.json doit être un tableau' };
+    const bad = value.findIndex((o) => !isPlainObject(o) || typeof o.id !== 'string' || !o.id || typeof o.word !== 'string');
+    if (bad >= 0) return { ok: false, reason: `occurrence n°${bad + 1} sans id ou nom` };
   } else if (!isPlainObject(value)) {
     return { ok: false, reason: 'objet JSON attendu' };
   }

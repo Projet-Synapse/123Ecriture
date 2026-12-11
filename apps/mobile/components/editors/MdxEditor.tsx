@@ -12,6 +12,7 @@ import { DocSync } from '../../lib/editor/docSync';
 import { createLivePreviewExtension } from '../../lib/editor/mdxLivePreview';
 import { enableOsEmojiInsertion } from '../../lib/editor/osEmojiInsertion';
 import { occurrenceCompletionSource } from '../../lib/editor/occurrenceAutocomplete';
+import { occurrencePreviewExtension, type OccurrencePreviewSettings } from '../../lib/editor/occurrencePreview';
 import { wikilinkCompletionSource } from '../../lib/editor/wikilinkAutocomplete';
 import { editorHighlightExtensions } from '../../lib/editor/codemirrorHighlight';
 import { createSupertagHighlight } from '../../lib/editor/supertagHighlight';
@@ -108,6 +109,11 @@ type Props = {
   // taper `{{` ne propose simplement aucune suggestion.
   occurrenceWords?: string[];
   onCreateOccurrence?: (word: string) => Promise<void>;
+  // Dictionnaire complet (mots-clés, définitions) + réglages : aperçu de la
+  // définition sous le curseur (lib/editor/occurrencePreview.ts). Absent =
+  // pas d'aperçu.
+  occurrenceEntries?: OccurrenceEntry[];
+  occurrencePreview?: OccurrencePreviewSettings;
   // Noms des notes du coffre pour l'autocomplétion `[[` (voir
   // lib/wikilinkAutocomplete.ts) — la résolution d'un wikilink se fait par
   // NOM (comme handleOpenWikilink dans NotesScreen.tsx), pas par chemin.
@@ -182,6 +188,8 @@ export function MdxEditor({
   onOpenOccurrence,
   occurrenceWords,
   onCreateOccurrence,
+  occurrenceEntries,
+  occurrencePreview,
   noteNames,
   resolveEmbedUrl,
   isWikilinkResolved,
@@ -291,6 +299,21 @@ export function MdxEditor({
     [theme, onOpenWikilink, onOpenOccurrence, resolveEmbedUrl, isWikilinkResolved],
   );
 
+  // Aperçu des occurrences sous le curseur : recompilé seulement quand le
+  // dictionnaire, les réglages ou le thème changent (jamais à la frappe).
+  const occurrencePreviewExt = useMemo(
+    () =>
+      occurrenceEntries && occurrencePreview
+        ? occurrencePreviewExtension({
+            entries: occurrenceEntries,
+            settings: occurrencePreview,
+            colors: { accent: theme.accent, surface: theme.surface, border: theme.border, text: theme.text, textMuted: theme.textMuted },
+            onOpenEntry: onOpenOccurrence ? (entry) => onOpenOccurrence(entry.word) : undefined,
+          })
+        : null,
+    [occurrenceEntries, occurrencePreview, theme, onOpenOccurrence],
+  );
+
   // Recréée seulement quand le dictionnaire, la liste de notes ou les
   // callbacks changent VRAIMENT (une mutation — création/renommage/
   // suppression — pas à chaque frappe : ces listes ne bougent pas pendant
@@ -370,13 +393,14 @@ export function MdxEditor({
     const base = [markdown(), EditorView.lineWrapping, enableOsEmojiInsertion, completionExtension, ...searchExtensions];
     const paste = attachmentPasteIfSupported();
     if (paste) base.push(paste);
+    if (occurrencePreviewExt) base.push(occurrencePreviewExt);
     const withShortcuts = shortcutsExtension ? [...base, shortcutsExtension] : base;
     const withLive = livePreview ? [...withShortcuts, liveExtension] : withShortcuts;
     // Titres SANS soulignement (voir lib/codemirrorHighlight.ts) — un
     // seul style, pas un override en cascade (l'union des classes
     // laissait le soulignement dépendre de l'ordre des feuilles CSS).
     return [...withLive, ...editorHighlightExtensions, supertagExtension];
-  }, [livePreview, liveExtension, completionExtension, shortcutsExtension, searchExtensions, supertagExtension]);
+  }, [livePreview, liveExtension, completionExtension, shortcutsExtension, searchExtensions, occurrencePreviewExt, supertagExtension]);
 
   return (
     <View style={[styles.container, { backgroundColor: theme.editorBackground ?? theme.background }]}>

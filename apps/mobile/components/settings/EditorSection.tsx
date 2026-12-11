@@ -1,9 +1,10 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { CANVAS_TOOLBAR_DESCRIPTIONS } from '../../lib/editor/canvasToolbarActions';
 import { EDITOR_FONT_STACKS } from '../editors/MdxEditor';
 import { CHART_TOOLBAR_DESCRIPTIONS } from '../../lib/editor/chartToolbarActions';
 import { NOTES_TOOLBAR_DESCRIPTIONS } from '../../lib/editor/notesToolbarActions';
+import { resolveOccurrencePreviewSettings } from '../../lib/editor/occurrencePreview';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { SettingsToggle } from './SettingsToggle';
 import { settingsStyles as s } from './settingsStyles';
@@ -46,6 +47,14 @@ const FONT_FAMILY_OPTIONS: { value: EditorFontFamily; label: string }[] = [
 //
 //////////////////////////////////////////////////////////////////////////////
 
+// Délais proposés pour l'aperçu des occurrences (ms).
+const OCCURRENCE_DELAY_OPTIONS = [
+  { value: 800, label: '0,8 s' },
+  { value: 1500, label: '1,5 s' },
+  { value: 2500, label: '2,5 s' },
+  { value: 4000, label: '4 s' },
+];
+
 export function EditorSection() {
   const {
     preferences,
@@ -54,10 +63,12 @@ export function EditorSection() {
     setEditorFontFamily,
     setEditorDefaultMode,
     setEditorCloseBrackets,
+    setOccurrencePreview,
     setNotesToolbarGroups,
     setCanvasToolbarOrder,
     setChartToolbarOrder,
   } = usePreferences();
+  const occurrencePreview = resolveOccurrencePreviewSettings(preferences.occurrencePreview);
 
   const adjustFontSize = (delta: 1 | -1) => {
     const next = preferences.editorFontSize + delta;
@@ -148,6 +159,46 @@ export function EditorSection() {
           label="Association automatique de crochets/guillemets"
           value={preferences.editorCloseBrackets}
           onChange={(value) => void setEditorCloseBrackets(value)}
+          theme={theme}
+        />
+      </View>
+
+      <View style={[s.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+        <Text style={[s.cardTitle, { color: theme.text }]}>🔤 Occurrences</Text>
+        <Text style={[s.label, { color: theme.textMuted }]}>
+          Quand le curseur reste sur un mot-clé du dictionnaire des occurrences, sa définition s’affiche juste en dessous.
+          Délai avant l’aperçu :
+        </Text>
+        <View style={s.row}>
+          {OCCURRENCE_DELAY_OPTIONS.map((option) => {
+            const isActive = occurrencePreview.delayMs === option.value;
+            return (
+              <Pressable
+                key={option.value}
+                onPress={() => void setOccurrencePreview({ delayMs: option.value })}
+                style={[
+                  s.modeButton,
+                  { borderColor: theme.border },
+                  isActive && { backgroundColor: theme.accent, borderColor: theme.accent },
+                ]}
+              >
+                <Text style={{ color: isActive ? '#fff' : theme.text }}>{option.label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        {Platform.OS === 'web' && (
+          <SettingsToggle
+            label="Afficher aussi l’aperçu au survol de la souris"
+            value={occurrencePreview.mouseHover}
+            onChange={(value) => void setOccurrencePreview({ mouseHover: value })}
+            theme={theme}
+          />
+        )}
+        <SettingsToggle
+          label="Souligner discrètement les occurrences (pointillés)"
+          value={occurrencePreview.underline}
+          onChange={(value) => void setOccurrencePreview({ underline: value })}
           theme={theme}
         />
       </View>
