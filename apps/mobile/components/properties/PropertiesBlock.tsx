@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { usePropertyDefinitions } from "../../lib/properties/usePropertyDefinitions";
@@ -12,6 +12,7 @@ import { AddPropertyButton } from "./AddPropertyButton";
 import { FormulaEditor } from "./FormulaEditor";
 import { DraftTextField } from "../editors/DraftTextField";
 import { PropertyValueField } from "./PropertyValueField";
+import { ReorderablePropertyList } from "./ReorderablePropertyList";
 
 // ✒️ 123ECRITURE — components/properties/PropertiesBlock.tsx — le bloc « Propriétés » de la note
 //////////////////////////////////////////////////////////////////////////////
@@ -92,6 +93,7 @@ export function PropertiesBlock({
     setValue,
     addValue,
     removeValue,
+    reorder,
     formulas,
     setFormula,
   } = usePropertyValues(content, onChangeContent, definitions, getContent);
@@ -99,7 +101,6 @@ export function PropertiesBlock({
   const [openFormula, setOpenFormula] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
 
-  void interactive;
 
   const fallbackDefinition = (line: PropertyLine): PropertyDefinition =>
     line.definition ??
@@ -126,11 +127,18 @@ export function PropertiesBlock({
 
       {!collapsed && (
         <View>
-          {lines.map((line) => (
-            <Fragment key={line.name}>
+          <ReorderablePropertyList
+            theme={theme}
+            names={lines.map((line) => line.name)}
+            onReorder={reorder}
+            renderRow={(name: string, _index: number, handle: ReactNode) => {
+              const line = lines.find((l) => l.name === name);
+              if (!line) return null;
+              return (
               <View
                 style={[styles.row, { borderBottomColor: `${theme.border}88` }]}
               >
+                {handle}
                 {line.isSystemDate ? (
                   <Text
                     style={[styles.key, { color: theme.textMuted }]}
@@ -208,7 +216,13 @@ export function PropertiesBlock({
                   </Text>
                 )}
               </View>
-              {openFormula === line.name && !line.isSystemDate && (
+              );
+            }}
+            renderBelow={(name: string) => {
+              const line = lines.find((l) => l.name === name);
+              if (!line) return null;
+              return (
+              <>{openFormula === line.name && !line.isSystemDate && (
                 <FormulaEditor
                   theme={theme}
                   name={line.name}
@@ -224,9 +238,10 @@ export function PropertiesBlock({
                   }}
                   onClose={() => setOpenFormula(null)}
                 />
-              )}
-            </Fragment>
-          ))}
+              )}</>
+              );
+            }}
+          />
 
           <AddPropertyButton
             available={availableToAdd}
