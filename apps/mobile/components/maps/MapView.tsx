@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, PanResponder, Platform, StyleSheet, Text, View, type GestureResponderEvent, type LayoutChangeEvent, type PanResponderGestureState } from 'react-native';
 
 import { clampView, fitView, panView, scaleBounds, stepView, toRelative, toScreen, zoomViewAt, type MapView as View2D } from '../../lib/maps/mapViewport';
+import { centerOn } from '../../lib/maps/mapSearch';
 import { labelWidth, placeLabels, type LabelBox } from '../../lib/maps/mapLabels';
 import type { MapPin } from '../../lib/maps/mapsFile';
 import { inkOn, pinSizePx } from '../../lib/maps/mapStyle';
@@ -34,7 +35,8 @@ import type { Theme } from '../../theme';
 
 //////// 1. Props et constantes ////////////////////////////////////////////////
 
-export type PinDisplay = MapPin & { title: string; color: string; autoColor?: string; missing: boolean; tagId?: string | null };
+// dim : estompée (filtre ou recherche) — visible mais discrète, sans étiquette.
+export type PinDisplay = MapPin & { title: string; color: string; autoColor?: string; missing: boolean; tagId?: string | null; dim?: boolean };
 
 type Props = {
   theme: Theme;
@@ -50,6 +52,9 @@ type Props = {
   zoomCmd: { n: number; kind: 'in' | 'out' | 'fit' };
   // Survol à la souris (web) : épingle sous le curseur, ou null.
   onHoverPin?: (pin: PinDisplay | null, x: number, y: number) => void;
+  // Recherche : centrer (animé) sur un point ; épingle mise en évidence.
+  focus?: { n: number; x: number; y: number } | null;
+  highlightId?: string | null;
 };
 
 // Géométrie d'une épingle à l'écran : centre de la tête (cx, cy) par
@@ -63,7 +68,7 @@ export function pinGeom(p: Pick<MapPin, 'shape' | 'size'>): { d: number; cy: num
 const LONG_PRESS_MS = 550;
 const DECODE_CAP = Platform.OS === 'web' ? 32768 : 2048;
 
-export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPinPress, onPinMoved, zoomCmd, onHoverPin }: Props) {
+export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPinPress, onPinMoved, zoomCmd, onHoverPin, focus, highlightId }: Props) {
   //////// 2. Vue animée ///////////////////////////////////////////////////////
   const size = useRef({ w: 0, h: 0 });
   const view = useRef<View2D>({ tx: 0, ty: 0, s: 1 });
@@ -136,6 +141,15 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
     else animateTo(zoomViewAt(base, zoomCmd.kind === 'in' ? 1.6 : 1 / 1.6, w / 2, h / 2, bounds()));
   }, [zoomCmd, animateTo, bounds, imgW, imgH]);
 
+  const seenFocus = useRef(focus?.n ?? 0);
+  useEffect(() => {
+    if (!focus || focus.n === seenFocus.current) return;
+    seenFocus.current = focus.n;
+    const { w, h } = size.current;
+    const fit = fitView(imgW, imgH, w, h).s;
+    animateTo(centerOn(target.current ?? view.current, imgW, imgH, w, h, focus.x, focus.y, Math.min(bounds().max, fit * 3)));
+  }, [focus, animateTo, bounds, imgW, imgH]);
+
   const pinsRef = useRef(pins);
   useEffect(() => {
     pinsRef.current = pins;
@@ -145,6 +159,7 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
       let best: PinDisplay | null = null;
       let bestD = Infinity;
       for (const p of pinsRef.current) {
+        if (p.dim) continue;
         const s = toScreen(view.current, imgW, imgH, p.x, p.y);
         // Forme « épingle » : la tête est dessinée au-dessus du point.
         const g = pinGeom(p);
@@ -324,7 +339,7 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
   return (
     <View ref={hostRef} style={styles.host} onLayout={onLayout} {...responder.panHandlers} testID="carte-vue">
       <Image source={{ uri }} style={imageStyle} resizeMode="stretch" resizeMethod="resize" />
-      {w > 0 && <PinsLayer theme={theme} pins={pins} v={v} w={w} h={h} imgW={imgW} imgH={imgH} drag={drag} hoverId={hoverId} />}
+      {w > 0 && <PinsLayer theme={theme} pins={pins} v={v} w={w} h={h} imgW={imgW} imgH={imgH} drag={drag} hoverId={hoverId} highlightId={highlightId ?? null} />}
     </View>
   );
 }
@@ -333,8 +348,8 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
 // Seules les épingles visibles à l'écran sont dessinées ; les étiquettes
 // gardent une taille constante (coordonnées écran) et celles qui se
 // chevaucheraient sont masquées (placeLabels, grille O(n)).
-type LayerProps = { theme: Theme; pins: PinDisplay[]; v: View2D; w: number; h: number; imgW: number; imgH: number; drag: { id: string; rx: number; ry: number } | null; hoverId: string | null };
-function PinsLayer({ theme, pins, v, w, h, imgW, imgH, drag, hoverId }: LayerProps) {
+type LayerProps = { theme: Theme; pins: PinDisplay[]; v: View2D; w: number; h: number; imgW: number; imgH: number; drag: { id: string; rx: number; ry: number } | null; hoverId: string | null; highlightId: string | null };
+function PinsLayer({ theme, pins, v, w, h, imgW, imgH, drag, hoverId, highlightId }: LayerProps) {
   const items: { p: PinDisplay; x: number; y: number; g: ReturnType<typeof pinGeom>; text: string }[] = [];
   const boxes: LabelBox[] = [];
   for (const p of pins) {
@@ -345,7 +360,8 @@ function PinsLayer({ theme, pins, v, w, h, imgW, imgH, drag, hoverId }: LayerPro
     const text = (p.missing ? '⚠ ' : '') + (p.label || p.title);
     items.push({ p, x: s.x, y: s.y, g, text });
     const mode = p.labelMode ?? 'always';
-    const hot = p.id === hoverId || p.id === drag?.id;
+    const hot = p.id === hoverId || p.id === drag?.id || p.id === highlightId;
+    if (p.dim && !hot) continue;
     if (mode === 'never' && !hot) continue;
     if (mode === 'hover' && !hot) continue;
     const lw = labelWidth(text);
@@ -355,6 +371,9 @@ function PinsLayer({ theme, pins, v, w, h, imgW, imgH, drag, hoverId }: LayerPro
   const boxById = new Map(boxes.map((b) => [b.id, b]));
   return (
     <>
+      {items.map(({ p, x, y, g }) =>
+        p.id === highlightId ? <View key={'h' + p.id} pointerEvents="none" style={[styles.abs, { left: x - g.d / 2 - 9, top: y + g.cy - g.d / 2 - 9, width: g.d + 18, height: g.d + 18, borderRadius: g.d, borderWidth: 3, borderColor: theme.accent }]} /> : null,
+      )}
       {items.map(({ p, x, y, g }) => {
         const color = p.missing ? theme.textMuted : p.color;
         const shape = p.shape ?? 'pin';
@@ -362,14 +381,14 @@ function PinsLayer({ theme, pins, v, w, h, imgW, imgH, drag, hoverId }: LayerPro
         const icon = p.icon ? <Text style={[styles.icon, { fontSize: Math.max(8, Math.round(d * 0.62)), lineHeight: d, width: d, color: inkOn(color) }]}>{p.icon}</Text> : null;
         if (shape === 'pin')
           return (
-            <View key={p.id} pointerEvents="none" style={[styles.abs, styles.center, { left: x - d / 2, top: y - d - 6, width: d }]}>
+            <View key={p.id} pointerEvents="none" style={[styles.abs, styles.center, { left: x - d / 2, top: y - d - 6, width: d, opacity: p.dim ? 0.22 : 1 }]}>
               <View style={[styles.center, { width: d, height: d, borderRadius: d / 2, borderWidth: 2, backgroundColor: color, borderColor: theme.background }]}>{icon}</View>
               <View style={[styles.pinTail, { borderTopColor: color }]} />
             </View>
           );
         const side = shape === 'diamond' ? Math.round(d * 0.8) : d;
         return (
-          <View key={p.id} pointerEvents="none" style={[styles.abs, styles.center, { left: x - d / 2, top: y - d / 2, width: d, height: d }]}>
+          <View key={p.id} pointerEvents="none" style={[styles.abs, styles.center, { left: x - d / 2, top: y - d / 2, width: d, height: d, opacity: p.dim ? 0.22 : 1 }]}>
             <View style={[styles.abs, { width: side, height: side, left: (d - side) / 2, top: (d - side) / 2, borderWidth: 2, borderColor: theme.background, backgroundColor: color, borderRadius: shape === 'dot' ? d / 2 : 3, transform: shape === 'diamond' ? [{ rotate: '45deg' }] : [] }]} />
             {icon}
           </View>

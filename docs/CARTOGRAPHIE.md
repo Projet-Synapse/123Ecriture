@@ -85,6 +85,12 @@ Stockage : champs facultatifs de l'épingle dans .123ecriture/maps.json (icon, c
   Sur PC, un clic n'ouvre donc plus directement la note.
 - **Légende** (en haut à gauche de la carte, repliable avec ▸/▾) : elle liste les supertags présents avec leur icône, leur couleur et leur nombre, ainsi que les icônes et les couleurs propres utilisées. Un appui sur un supertag le masque ou l'affiche, comme les pastilles. Elle est dépliée par défaut sur grand écran et repliée sur téléphone.
 
+## Recherche et estompage
+
+- Le champ **🔎 Lieu…** de la barre d'outils cherche dans le nom de la note, le libellé et le chemin des épingles de la carte. La recherche ignore les accents et la casse, et met en tête les noms qui commencent par le texte tapé. Le compteur affiche les résultats sur le total (par exemple 12/372).
+- Choisir un résultat, ou appuyer sur **Entrée** pour le premier, **centre la carte** dessus avec une animation. Si besoin, la carte zoome jusqu'à environ trois fois la vue d'ensemble, et l'épingle est entourée d'un anneau. **Échap** efface la recherche.
+- Pendant une recherche, les épingles qui ne correspondent pas sont **estompées** au lieu d'être masquées : elles restent visibles comme repères, sans étiquette ni clic. Les filtres de supertags (pastilles et légende) estompent de la même façon.
+
 ## Limites
 
 - Une épingle = une note ; pas d'étiquette libre, d'icône ni de couleur par épingle (hors couleur du supertag).

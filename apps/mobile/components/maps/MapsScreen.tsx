@@ -15,6 +15,7 @@ import { MapCanvas, type PinDisplay } from './MapView';
 import { MapLegend } from './MapLegend';
 import { PinStyleEditor, type PinStylePatch } from './PinStyleEditor';
 import { excerptOf } from '../../lib/maps/noteExcerpt';
+import { searchPins } from '../../lib/maps/mapSearch';
 import { DEFAULT_PIN_COLOR } from '../../lib/maps/mapStyle';
 
 // ✒️ 123ECRITURE — components/maps/MapsScreen.tsx — la section 🗺️ Cartographie
@@ -92,6 +93,10 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
   const [styling, setStyling] = useState(false);
   const [hover, setHover] = useState<{ pin: PinDisplay; x: number; y: number } | null>(null);
   const [mapBox, setMapBox] = useState({ w: 0, h: 0 });
+  const [query, setQuery] = useState('');
+  const [showResults, setShowResults] = useState(false);
+  const [focus, setFocus] = useState<{ n: number; x: number; y: number } | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
   // Rôle « 🗺️ Cartographique » : couleur du supertag, filtre, « À placer ».
   const { file: stFile } = useSupertags();
   const index = useVaultLinkIndex();
@@ -169,7 +174,19 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
   const onHoverPin = useCallback((p: PinDisplay | null, x: number, y: number) => setHover(p ? { pin: p, x, y } : null), []);
   const hoverExcerpt = useNoteExcerpt(hover && !hover.pin.missing ? hover.pin.note : null);
   const cardExcerpt = useNoteExcerpt(card && !card.missing ? card.note : null);
-  const visiblePins = useMemo(() => (hidden.size ? pins.filter((p) => !p.tagId || !hidden.has(p.tagId)) : pins), [pins, hidden]);
+  // Filtres et recherche ESTOMPENT (dim) au lieu de masquer : on garde
+  // le repère géographique. Objets recréés seulement pour les estompées.
+  const matches = useMemo(() => searchPins(pins, query), [pins, query]);
+  const visiblePins = useMemo(() => {
+    const q = query.trim() ? new Set(matches.map((p) => p.id)) : null;
+    if (!q && !hidden.size) return pins;
+    return pins.map((p) => ((p.tagId && hidden.has(p.tagId)) || (q && !q.has(p.id)) ? { ...p, dim: true } : p));
+  }, [pins, hidden, matches, query]);
+  const goTo = useCallback((p: PinDisplay) => {
+    setShowResults(false);
+    setHighlightId(p.id);
+    setFocus((f) => ({ n: (f?.n ?? 0) + 1, x: p.x, y: p.y }));
+  }, []);
 
   //////// 2. Actions ////////////////////////////////////////////////////////
   const run = useCallback((change: Parameters<typeof mapsStore.update>[0]) => {
@@ -252,6 +269,18 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
           <Pressable onPress={() => { setPlaceNote(null); setAddMode((a) => !a); }} style={[styles.btn, { borderColor: addMode ? theme.accent : theme.border, backgroundColor: addMode ? theme.accent + '33' : 'transparent' }]} accessibilityLabel="Ajouter une épingle">
             <Text style={{ color: addMode ? theme.accent : theme.text, fontSize: 12 }}>{addMode ? (placeNote ? '📍 Où placer « ' + baseName(placeNote) + ' » ?' : '📍 Clique sur la carte…') : '📍 Épingle'}</Text>
           </Pressable>
+          <TextInput
+            value={query}
+            onChangeText={(t) => { setQuery(t); setShowResults(true); if (!t.trim()) setHighlightId(null); }}
+            onFocus={() => setShowResults(true)}
+            onSubmitEditing={() => { if (matches[0]) goTo(matches[0]); }}
+            onKeyPress={(e) => { if (e.nativeEvent.key === 'Escape') { setQuery(''); setHighlightId(null); setShowResults(false); } }}
+            placeholder="🔎 Lieu…"
+            placeholderTextColor={theme.textMuted}
+            accessibilityLabel="Rechercher une épingle"
+            style={[styles.search, { color: theme.text, borderColor: query ? theme.accent : theme.border }]}
+          />
+          {query.trim() !== '' && <Text style={{ color: theme.textMuted, fontSize: 11 }}>{matches.length}/{pins.length}</Text>}
           <View style={styles.flex1} />
           <Pressable onPress={() => setZoomCmd((z) => ({ n: z.n + 1, kind: 'out' }))} style={btn} accessibilityLabel="Dézoomer"><Text style={{ color: theme.text }}>−</Text></Pressable>
           <Pressable onPress={() => setZoomCmd((z) => ({ n: z.n + 1, kind: 'in' }))} style={btn} accessibilityLabel="Zoomer"><Text style={{ color: theme.text }}>＋</Text></Pressable>
@@ -289,10 +318,21 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
           ) : 'error' in shownImg ? (
             <View style={styles.empty}><Text style={{ color: theme.danger }}>{shownImg.error}</Text></View>
           ) : (
-            <MapCanvas theme={theme} uri={shownImg.uri} imgW={shownImg.w} imgH={shownImg.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAt} onPinPress={onPinPress} onPinMoved={onPinMoved} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} />
+            <MapCanvas theme={theme} uri={shownImg.uri} imgW={shownImg.w} imgH={shownImg.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAt} onPinPress={onPinPress} onPinMoved={onPinMoved} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} />
           )}
           {active && shownImg && !('error' in shownImg) && (
             <MapLegend key={active.id} theme={theme} tags={tagChips} icons={legendIcons} colors={legendColors} hidden={hidden} onToggleTag={toggleTag} startOpen={wide} />
+          )}
+          {showResults && query.trim() !== '' && (
+            <View style={[styles.results, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+              {matches.length === 0 && <Text style={{ color: theme.textMuted, fontSize: 12 }}>Aucune épingle ne correspond.</Text>}
+              {matches.slice(0, 8).map((p) => (
+                <Pressable key={p.id} onPress={() => goTo(p)} accessibilityLabel={'Aller à ' + (p.label || p.title)} style={styles.pinRow}>
+                  <Text numberOfLines={1} style={{ color: theme.text, fontSize: 12 }}><Text style={{ color: p.color }}>{p.icon ?? '●'}</Text> {p.label || p.title}</Text>
+                </Pressable>
+              ))}
+              {matches.length > 8 && <Text style={{ color: theme.textMuted, fontSize: 11 }}>… et {matches.length - 8} autres (Entrée : la première)</Text>}
+            </View>
           )}
           {hover && !card && (
             <View pointerEvents="none" style={[styles.preview, { left: Math.max(4, Math.min(hover.x + 14, mapBox.w - 264)), top: hover.y + 130 > mapBox.h ? Math.max(4, hover.y - 124) : hover.y + 14, backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -466,6 +506,8 @@ const styles = StyleSheet.create({
   sideWide: { width: 220, flexGrow: 0, borderLeftWidth: 1 },
   sideNarrow: { maxHeight: 130, flexGrow: 0, borderTopWidth: 1 },
   pinRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 3 },
+  search: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4, fontSize: 12, width: 150, minWidth: 90, flexShrink: 1 },
+  results: { position: 'absolute', top: 4, left: 120, width: 240, borderWidth: 1, borderRadius: 8, padding: 6, gap: 2, elevation: 6 },
   preview: { position: 'absolute', width: 250, borderWidth: 1, borderRadius: 8, padding: 8, gap: 2, elevation: 4 },
   card: { position: 'absolute', left: 12, right: 12, bottom: 12, borderWidth: 1, borderRadius: 8, padding: 10, gap: 4, elevation: 4 },
   cardRow: { flexDirection: 'row', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 },
