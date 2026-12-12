@@ -1,7 +1,7 @@
 import { Children, cloneElement, isValidElement, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SvgXml } from 'react-native-svg';
-import Markdown, { type ASTNode, type RenderRules } from 'react-native-markdown-display';
+import Markdown, { renderRules as defaultRules, type ASTNode, type RenderRules } from 'react-native-markdown-display';
 
 import { createConfiguredMarkdownIt } from '../../lib/editor/markdownPlugins';
 import { calloutAccent, calloutLabel, parseCallout } from '../../lib/editor/liveDecorations';
@@ -9,6 +9,7 @@ import { imageSupport, isImageFile, svgTextFromDataUrl, unsupportedImageMessage,
 import { hexToRgba } from '../../lib/theme/appearance';
 import type { Theme } from '../../theme';
 import { AudioEmbed } from './AudioEmbed';
+import { FicheCardView } from '../supertags/FicheCardView';
 
 // ✒️ 123ECRITURE — components/vault/NoteRenderer.tsx — le rendu Markdown des notes
 //////////////////////////////////////////////////////////////////////////////
@@ -378,6 +379,16 @@ export function NoteRenderer({
       embed: (node) => {
         const target = String((node as NodeWithMeta).sourceMeta?.target ?? node.content);
         return <EmbedNode key={node.key} target={target} theme={theme} />;
+      },
+      // Interfaces intelligentes (docs/SMART-INTERFACES.md) : la fiche des
+      // supertags s'affiche en carte ; les autres blocs de code restent
+      // rendus par la lib.
+      fence: (node, children, parent, styles, inherited) => {
+        const info = String((node as ASTNode & { sourceInfo?: string }).sourceInfo ?? '').trim();
+        if (info === '123-fiche') {
+          return <FicheCardView key={node.key} content={String(node.content ?? '')} theme={theme} onOpenWikilink={onOpenWikilink} />;
+        }
+        return defaultRules.fence ? defaultRules.fence(node, children, parent, styles, inherited) : null;
       },
     }),
     [theme, onOpenWikilink, onOpenOccurrence, isWikilinkResolved],
