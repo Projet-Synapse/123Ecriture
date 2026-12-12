@@ -15,4 +15,11 @@ describe('SECTIONS', () => {
     const ids = SECTIONS.map((s) => s.id);
     expect(new Set(ids).size).toBe(ids.length);
   });
+
+  it('contient la section Occurrences (dictionnaire), avant Paramètres', () => {
+    const occ = SECTIONS.find((s) => s.id === 'occurrences');
+    expect(occ?.label).toBe('Occurrences');
+    const ids = SECTIONS.map((s) => s.id);
+    expect(ids.indexOf('occurrences')).toBeLessThan(ids.indexOf('settings'));
+  });
 });

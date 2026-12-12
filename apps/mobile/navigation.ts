@@ -23,6 +23,9 @@ export const SECTIONS: Section[] = [
   // Frise chronologique (supertags au rôle Chronologique) — après les 5
   // premières sections : les raccourcis Alt+1..5 ne bougent pas.
   { id: 'timeline', label: 'Frise', icon: '⏳' },
+  // Dictionnaire des occurrences (avant : seulement un onglet de la barre
+  // latérale droite de Notes, repliée par défaut → introuvable).
+  { id: 'occurrences', label: 'Occurrences', icon: '🔤' },
   { id: 'ellie', label: 'Assistant', icon: '💬' },
   { id: 'settings', label: 'Paramètres', icon: '⚙️' },
 ];
