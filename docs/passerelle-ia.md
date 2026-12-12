@@ -58,6 +58,22 @@ curl -s http://127.0.0.1:37123/mcp \
 Sous Windows PowerShell, utiliser `curl.exe` et échapper les guillemets, ou
 tester directement depuis LM Studio.
 
+## Graphies de chemins
+
+Les comparaisons avec les **dossiers autorisés** et les **verrous** 🔒 ignorent la
+casse, les sélecteurs de variation emoji (U+FE0E / U+FE0F : « ⚙ » = « ⚙️ »), la forme
+Unicode (NFC / NFD) et la forme des apostrophes (’ = '). Un modèle qui recopie mal un
+dossier ne se fait donc plus refuser pour un caractère invisible, et un verrou couvre
+toutes les graphies du même chemin. Les accents ne sont **pas** repliés par la
+politique d'accès (« Prive » ≠ « Privé »). Un chemin approché est résolu vers le
+**vrai chemin du coffre**, qui est celui qu'on lit, journalise et affiche.
+
+Un refus « hors des dossiers autorisés » liste les dossiers autorisés (jamais un
+dossier verrouillé ni rien de ce qu'il contient), pour que l'IA se corrige.
+
+Limite : deux dossiers réels qui ne diffèrent que par l'apostrophe ou un U+FE0F sont
+traités comme le même chemin (un verrou protège les deux ; une autorisation aussi).
+
 ## Limites actuelles
 
 - Lecture seule : les autorisations d'écriture (créer, modifier…) sont
