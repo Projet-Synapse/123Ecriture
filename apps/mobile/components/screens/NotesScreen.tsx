@@ -126,7 +126,7 @@ import { VaultTreeView } from '../vault/VaultTreeView';
 import { NoteIconByKind } from '../vault/FileIcons';
 import { FolderPreview } from '../vault/FolderPreview';
 import { errorMessage } from '../../lib/errorMessage';
-import { backlinkCountFor, useVaultLinkIndex, vaultLinkIndex } from '../../lib/linkIndex';
+import { backlinkCountFor, NOTE_TAGS_SEPARATOR, useNoteTagsKey, vaultLinkIndex } from '../../lib/linkIndex';
 import { useSupertags } from '../../lib/supertags';
 import { supertagGuide } from '../../lib/supertags/guide';
 import { refreshRendus } from '../../lib/smartBlocks/rendu';
@@ -2917,9 +2917,13 @@ export function NotesScreen({
   const bodyOnly = useMemo(() => splitFrontmatter(content).body, [content]);
   // Guide des supertags pour l'Assistant : tags lus dans l'INDEX (mis à jour
   // à la sauvegarde), pas à chaque frappe ; joint seulement avec la note.
+  // Abonnement ÉTROIT (tags de la seule note ouverte, useNoteTagsKey) : un
+  // abonnement à tout l'index redessinait cet écran entier à chaque
+  // publication (jusqu'à 4 fois par seconde pendant une indexation, ex.
+  // après la première synchro, une minute après l'ouverture).
   const { file: supertagsForGuide } = useSupertags();
-  const guideIndex = useVaultLinkIndex();
   const activeRelPath = activeNote?.relPath;
+  const guideTagsKey = useNoteTagsKey(activeRelPath);
   // Version texte des blocs calculés (123-rendu) : sur CLIC (⟳) seulement.
   // Une version retouchée à la main n'est jamais écrasée sans choix.
   const [renduState, setRenduState] = useState<{ relPath: string; blocks: ReadonlySet<number> } | null>(null);
@@ -2948,9 +2952,15 @@ export function NotesScreen({
     [renduEdited, applyRendus],
   );
   const ellieGuide = useMemo(() => {
-    const tags = activeRelPath ? guideIndex.entries.get(activeRelPath)?.tags : undefined;
-    return tags ? supertagGuide(supertagsForGuide.supertags, tags) : '';
-  }, [activeRelPath, guideIndex.entries, supertagsForGuide]);
+    if (!guideTagsKey) return '';
+    try {
+      return supertagGuide(supertagsForGuide.supertags, guideTagsKey.split(NOTE_TAGS_SEPARATOR));
+    } catch (error) {
+      // Fonction secondaire : jamais de quoi faire tomber l'écran Notes.
+      console.error('[supertags] guide de l’Assistant indisponible :', error);
+      return '';
+    }
+  }, [guideTagsKey, supertagsForGuide]);
   // Compteur mots/caractères (barre bas d'éditeur, markdown uniquement) —
   // compté sur le CORPS (frontmatter exclu) quel que soit le mode
   // d'affichage : c'est le texte lu/écrit qui compte, pas la config YAML.
