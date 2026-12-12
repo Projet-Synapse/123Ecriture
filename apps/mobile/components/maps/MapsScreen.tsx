@@ -12,6 +12,8 @@ import { notify } from '../../lib/notify/notify';
 import { useVaults } from '../../lib/sync/VaultsContext';
 import type { Theme } from '../../theme';
 import { MapCanvas, type PinDisplay } from './MapView';
+import { PinStyleEditor, type PinStylePatch } from './PinStyleEditor';
+import { DEFAULT_PIN_COLOR } from '../../lib/maps/mapStyle';
 
 // ✒️ 123ECRITURE — components/maps/MapsScreen.tsx — la section 🗺️ Cartographie
 //////////////////////////////////////////////////////////////////////////////
@@ -32,7 +34,7 @@ import { MapCanvas, type PinDisplay } from './MapView';
 type Props = { theme: Theme; onOpenNote: (relPath: string) => void };
 
 const now = () => new Date().toISOString();
-const PIN_COLOR = '#e5484d';
+const PIN_COLOR = DEFAULT_PIN_COLOR;
 
 function flattenNotes(tree: readonly VaultTreeNode[], out: { relPath: string; name: string }[] = [], images?: Set<string>): { relPath: string; name: string }[] {
   for (const n of tree) {
@@ -60,7 +62,8 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
   const [addMode, setAddMode] = useState(false);
   const [zoomCmd, setZoomCmd] = useState<{ n: number; kind: 'in' | 'out' | 'fit' }>({ n: 0, kind: 'fit' });
   const [dialog, setDialog] = useState<null | { kind: 'map' } | { kind: 'note'; rx: number; ry: number; pinId?: string }>(null);
-  const [card, setCard] = useState<PinDisplay | null>(null);
+  const [cardId, setCardId] = useState<string | null>(null);
+  const [styling, setStyling] = useState(false);
   // Rôle « 🗺️ Cartographique » : couleur du supertag, filtre, « À placer ».
   const { file: stFile } = useSupertags();
   const index = useVaultLinkIndex();
@@ -104,7 +107,7 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
       const n = noteByPath.get(p.note) ?? noteByName.get(baseName(p.note).toLowerCase());
       const rel = n?.relPath ?? p.note;
       const spec = cartoTagOf(index.entries.get(rel)?.tags, specs);
-      return { ...p, note: rel, title: n?.name ?? baseName(p.note), color: spec?.color ?? PIN_COLOR, tagId: spec?.id ?? null, missing: !n && tree.length > 0 };
+      return { ...p, note: rel, title: n?.name ?? baseName(p.note), color: p.color ?? spec?.color ?? PIN_COLOR, autoColor: spec?.color ?? PIN_COLOR, tagId: spec?.id ?? null, missing: !n && tree.length > 0 };
     });
   }, [active, noteByPath, noteByName, tree.length, index.entries, specs]);
   // Notes taguées sans épingle sur cette carte : calcul seulement quand
@@ -122,6 +125,7 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
     }
     return [...m.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
   }, [pins, specs]);
+  const card = useMemo(() => (cardId ? (pins.find((p) => p.id === cardId) ?? null) : null), [pins, cardId]);
   const visiblePins = useMemo(() => (hidden.size ? pins.filter((p) => !p.tagId || !hidden.has(p.tagId)) : pins), [pins, hidden]);
 
   //////// 2. Actions ////////////////////////////////////////////////////////
@@ -145,8 +149,8 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
       // Souris : clic = ouvrir la note. Tactile : petite fiche (ouvrir, supprimer).
       if (Platform.OS === 'web' && wide) {
         if (!p.missing) onOpenNote(p.note);
-        else setCard(p);
-      } else setCard(p);
+        else setCardId(p.id);
+      } else setCardId(p.id);
     },
     [onOpenNote, wide],
   );
@@ -257,8 +261,11 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
             {pins.length === 0 && <Text style={{ color: theme.textMuted, fontSize: 12 }}>Aucune épingle sur cette carte.</Text>}
             {pins.map((p) => (
               <View key={p.id} style={styles.pinRow}>
-                <Pressable style={styles.flex1} onPress={() => (p.missing ? setCard(p) : onOpenNote(p.note))} accessibilityLabel={'Ouvrir ' + p.title}>
-                  <Text numberOfLines={1} style={{ color: p.missing ? theme.textMuted : theme.text, fontSize: 12 }}>📍 {p.missing ? '⚠ ' : ''}{p.title}</Text>
+                <Pressable style={styles.flex1} onPress={() => (p.missing ? setCardId(p.id) : onOpenNote(p.note))} accessibilityLabel={'Ouvrir ' + p.title}>
+                  <Text numberOfLines={1} style={{ color: p.missing ? theme.textMuted : theme.text, fontSize: 12 }}><Text style={{ color: p.color }}>{p.icon ?? '●'}</Text> {p.missing ? '⚠ ' : ''}{p.title}</Text>
+                </Pressable>
+                <Pressable onPress={() => { setCardId(p.id); setStyling(true); }} accessibilityLabel={'Apparence de ' + p.title}>
+                  <Text style={{ color: theme.textMuted, fontSize: 12 }}>🎨</Text>
                 </Pressable>
                 <Pressable onPress={() => run((f) => removePin(f, mapId, p.id, now()))} accessibilityLabel={'Supprimer l’épingle ' + p.title}>
                   <Text style={{ color: theme.textMuted, fontSize: 12 }}>🗑</Text>
@@ -282,14 +289,16 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
       </View>
       {card && (
         <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-          <Text style={{ color: theme.text, fontWeight: '700' }} numberOfLines={2}>📍 {card.title}</Text>
+          <Text style={{ color: theme.text, fontWeight: '700' }} numberOfLines={2}>{card.icon ?? '📍'} {card.title}</Text>
           {card.missing && <Text style={{ color: theme.danger, fontSize: 12 }}>Note introuvable : {card.note}</Text>}
           <View style={styles.cardRow}>
-            {!card.missing && <Pressable onPress={() => { onOpenNote(card.note); setCard(null); }} style={[styles.btn, { borderColor: theme.accent }]}><Text style={{ color: theme.accent, fontSize: 12 }}>Ouvrir la note</Text></Pressable>}
-            <Pressable onPress={() => { setDialog({ kind: 'note', rx: card.x, ry: card.y, pinId: card.id }); setCard(null); }} style={btn}><Text style={{ color: theme.text, fontSize: 12 }}>Changer de note</Text></Pressable>
-            <Pressable onPress={() => { run((f) => removePin(f, mapId, card.id, now())); setCard(null); }} style={btn}><Text style={{ color: theme.danger, fontSize: 12 }}>Supprimer</Text></Pressable>
-            <Pressable onPress={() => setCard(null)} style={btn}><Text style={{ color: theme.textMuted, fontSize: 12 }}>Fermer</Text></Pressable>
+            {!card.missing && <Pressable onPress={() => { onOpenNote(card.note); setCardId(null); }} style={[styles.btn, { borderColor: theme.accent }]}><Text style={{ color: theme.accent, fontSize: 12 }}>Ouvrir la note</Text></Pressable>}
+            <Pressable onPress={() => { setDialog({ kind: 'note', rx: card.x, ry: card.y, pinId: card.id }); setCardId(null); }} style={btn}><Text style={{ color: theme.text, fontSize: 12 }}>Changer de note</Text></Pressable>
+            <Pressable onPress={() => { run((f) => removePin(f, mapId, card.id, now())); setCardId(null); }} style={btn}><Text style={{ color: theme.danger, fontSize: 12 }}>Supprimer</Text></Pressable>
+            <Pressable onPress={() => setStyling((x) => !x)} style={[styles.btn, { borderColor: styling ? theme.accent : theme.border }]} accessibilityLabel="Apparence de l’épingle"><Text style={{ color: theme.text, fontSize: 12 }}>🎨 Apparence</Text></Pressable>
+            <Pressable onPress={() => setCardId(null)} style={btn}><Text style={{ color: theme.textMuted, fontSize: 12 }}>Fermer</Text></Pressable>
           </View>
+          {styling && <PinStyleEditor theme={theme} pin={card} autoColor={card.autoColor ?? PIN_COLOR} onChange={(patch: PinStylePatch) => run((f) => updatePin(f, mapId, card.id, patch, now()))} />}
         </View>
       )}
       {dialog?.kind === 'map' && <ImagePicker theme={theme} tree={tree} taken={new Set(file.maps.map((m) => m.image))} onPick={addMapFrom} onClose={() => setDialog(null)} />}
