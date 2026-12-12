@@ -20,7 +20,7 @@ Un champ de type **lien** (par exemple « Faction » → `[[Les Ailés]]`) peut 
 - La liste est **calculée** depuis l'index des liens (tags + données de chaque note, fiche comprise). Rien n'est écrit dans les fichiers, et le coffre n'est pas relu. Elle n'est recalculée que si l'index ou les supertags changent, jamais à la frappe.
 - Héritage compris : un `#mage` qui hérite de `#personnage` compte aussi.
 - Résolution : nom de note sans dossier, sans casse ni accents (`[[Factions/Les Ailés|alias]]` → « Les Ailés »). La valeur peut être un lien, une liste de liens ou un simple nom.
-- Limite : deux notes homonymes dans des dossiers différents reçoivent la même liste inverse.
+- Homonymes : liens résolus par chemin (voir plus bas), chaque note reçoit sa propre liste inverse.
 
 ## Résolution des liens (relations, cohérence)
 
