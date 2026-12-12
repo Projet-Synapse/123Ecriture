@@ -268,6 +268,16 @@ function SupertagEditor({
         />
       </View>
       <Text style={[styles.hint, { color: theme.textMuted }]}>Les notes hors de ce dossier reçoivent une suggestion de rangement dans leurs Propriétés ; rien n’est déplacé sans clic.</Text>
+      <Text style={[styles.label, { color: theme.textMuted }]}>Guide pour l’Assistant</Text>
+      <DraftTextField
+        initialValue={tag.guide ?? ''}
+        multiline
+        placeholder="Consignes pour l’Assistant sur les notes de ce supertag (ex. respecter l’âge et la faction de la fiche)"
+        onCommit={(v) => void run((f) => updateSupertag(f, tag.id, { guide: v }, now()))}
+        theme={theme}
+        style={[styles.input, { minHeight: 54, color: theme.text, borderColor: theme.border }]}
+      />
+      <Text style={[styles.hint, { color: theme.textMuted }]}>Joint au prompt de l’Assistant avec la note courante (consignes des supertags parents comprises) ; jamais si la note est verrouillée 🔒.</Text>
       <View style={styles.row}>
         <Text style={[styles.label, { color: theme.textMuted }]}>Couleur</Text>
         <View style={styles.swatches}>

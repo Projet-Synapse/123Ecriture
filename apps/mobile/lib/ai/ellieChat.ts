@@ -137,7 +137,9 @@ export function ellieToolDefs(webEnabled: boolean, env?: Pick<EllieToolEnv, 'set
   return disabled && disabled.size > 0 ? all.filter((t) => !disabled.has(t.name)) : all;
 }
 
-export type EllieNoteContext = { relPath: string; name: string; content: string };
+// guide : consignes des supertags de la note (lib/supertags/guide), jointes
+// SEULEMENT avec la note elle-même.
+export type EllieNoteContext = { relPath: string; name: string; content: string; guide?: string };
 
 export type EllieTurnResult = {
   content: string;
@@ -170,6 +172,7 @@ export function buildEllieSystemPrompt(
   } else if (includeNote && note) {
     const body = note.content.length > ELLIE_NOTE_MAX_CHARS ? `${note.content.slice(0, ELLIE_NOTE_MAX_CHARS)}\n… (tronqué)` : note.content;
     parts.push(`Note courante jointe (lecture seule) : « ${note.name} » (${note.relPath}).\n\n${body}`);
+    if (note.guide?.trim()) parts.push(`Consignes de l’autrice pour les notes de ce type (supertags), à respecter :\n${note.guide.trim()}`);
   }
   if (attachmentsBlock?.trim()) parts.push(attachmentsBlock.trim());
   return parts.join('\n\n');
