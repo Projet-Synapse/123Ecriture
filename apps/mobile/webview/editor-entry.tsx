@@ -346,6 +346,7 @@ function EditorApp() {
               colors: config.colors,
               allowMouseHover: false,
               onOpenEntry: (entry) => send('openOccurrence', { word: entry.word }),
+              linkSuggest: { getNoteKey: () => config.currentRelPath },
             }),
           ]
         : []),

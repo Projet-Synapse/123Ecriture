@@ -116,6 +116,9 @@ type Props = {
   // pas d'aperçu.
   occurrenceEntries?: OccurrenceEntry[];
   occurrencePreview?: OccurrencePreviewSettings;
+  // Chemin de la note ouverte : clé du choix « Ignorer » de la suggestion
+  // de lien (lib/occurrences/linkSuggestIgnore.ts).
+  currentRelPath?: string | null;
   // Noms des notes du coffre pour l'autocomplétion `[[` (voir
   // lib/wikilinkAutocomplete.ts) — la résolution d'un wikilink se fait par
   // NOM (comme handleOpenWikilink dans NotesScreen.tsx), pas par chemin.
@@ -197,6 +200,7 @@ export function MdxEditor({
   onCreateOccurrence,
   occurrenceEntries,
   occurrencePreview,
+  currentRelPath,
   noteNames,
   resolveEmbedUrl,
   isWikilinkResolved,
@@ -310,6 +314,8 @@ export function MdxEditor({
 
   // Aperçu des occurrences sous le curseur : recompilé seulement quand le
   // dictionnaire, les réglages ou le thème changent (jamais à la frappe).
+  // Aperçu recompilé aussi au changement de note (clé du « Ignorer » de la
+  // suggestion de lien) — rare, et la compilation du dictionnaire est légère.
   const occurrencePreviewExt = useMemo(
     () =>
       occurrenceEntries && occurrencePreview
@@ -318,9 +324,10 @@ export function MdxEditor({
             settings: occurrencePreview,
             colors: { accent: theme.accent, surface: theme.surface, border: theme.border, text: theme.text, textMuted: theme.textMuted },
             onOpenEntry: onOpenOccurrence ? (entry) => onOpenOccurrence(entry.word) : undefined,
+            linkSuggest: { getNoteKey: () => currentRelPath ?? null },
           })
         : null,
-    [occurrenceEntries, occurrencePreview, theme, onOpenOccurrence],
+    [occurrenceEntries, occurrencePreview, theme, onOpenOccurrence, currentRelPath],
   );
 
   // Recréée seulement quand le dictionnaire, la liste de notes ou les

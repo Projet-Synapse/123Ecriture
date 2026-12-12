@@ -79,6 +79,17 @@ function linkExclusions(line: string): [number, number][] {
   return out;
 }
 
+// La plage [from, to) de `line` est-elle une mention NON liée (hors
+// {{occurrence}}, [[lien]], [texte](url), #tag, code en ligne, URL…) ? Même
+// règle que findMentions — utilisée par la suggestion de lien sous le
+// curseur (lib/editor/occurrencePreview.ts).
+export function isUnlinkedSpan(line: string, from: number, to: number): boolean {
+  for (const [a, b] of [...excludedRangesInLine(line), ...linkExclusions(line)]) {
+    if (from < b && to > a) return false;
+  }
+  return true;
+}
+
 //////// 3. Analyse d'une note /////////////////////////////////////////////////
 
 export type Mention = {

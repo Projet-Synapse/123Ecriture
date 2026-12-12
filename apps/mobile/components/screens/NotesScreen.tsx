@@ -4165,6 +4165,7 @@ export function NotesScreen({
                             onOpenOccurrence={handleOpenOccurrence}
                             occurrenceWords={occurrenceWordList}
                             occurrenceEntries={occurrenceEntries}
+                            currentRelPath={activeNoteRelPath}
                             occurrencePreview={occurrencePreviewSettings}
                             noteNames={noteNameList}
                             importAttachment={vault?.importAttachmentData ? importAttachmentFile : undefined}
@@ -4206,6 +4207,7 @@ export function NotesScreen({
                             onOpenOccurrence={handleOpenOccurrence}
                             occurrenceWords={occurrenceWordList}
                             occurrenceEntries={occurrenceEntries}
+                            currentRelPath={activeNoteRelPath}
                             occurrencePreview={occurrencePreviewSettings}
                             onCreateOccurrence={handleCreateOccurrence}
                             noteNames={noteNameList}
@@ -4237,6 +4239,7 @@ export function NotesScreen({
                             onOpenOccurrence={handleOpenOccurrence}
                             occurrenceWords={occurrenceWordList}
                             occurrenceEntries={occurrenceEntries}
+                            currentRelPath={activeNoteRelPath}
                             occurrencePreview={occurrencePreviewSettings}
                             onCreateOccurrence={handleCreateOccurrence}
                             noteNames={noteNameList}
