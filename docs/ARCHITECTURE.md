@@ -661,6 +661,22 @@ bas) sur le projet Supabase partagé "Projet Synapse".
   [[liens internes]] (nœuds colorés par dossier, taille par nombre de
   liens, layout force-dirigé maison sans dépendance, recherche, clic pour
   ouvrir la note, arêtes atténuées hors recherche).
+- **Graphe : liens sur canvas et placement allégé** (après v1.0.0, 12/12/2026) :
+  sur le WEB (Electron), les liens ne sont plus un `<Path>` SVG mais un
+  calque `<canvas>` 2D sous le SVG des nœuds
+  (`components/editors/graph/GraphEdgesCanvas.tsx`,
+  `lib/graph/graphRender.ts` → `drawEdgeSegments`). Mesure sur 2000 notes /
+  ~24 000 liens : le fil JavaScript n'était occupé qu'à ~15 %, mais la
+  RASTÉRISATION du chemin SVG (rejoué en entier par chaque tuile, à chaque
+  image) saturait 4 fils → 2 à 4 images/s et frappe affichée avec 1 à 1,5 s
+  de retard pendant ~30 s : c'est le « gel » signalé à l'ouverture du graphe.
+  Pendant le placement (simulation active), les liens sont tracés en traits
+  de 1 px (30× moins chers à rastériser) ; l'image finale reprend la vraie
+  épaisseur. Le dessin intermédiaire est espacé si son coût dépasse ~1/3 du
+  fil principal (`publishInterval`), et GraphView s'abonne directement à
+  l'index des liens au lieu de se redessiner à chacune de ses publications.
+  Android garde le SVG. Suite envisagée (comme Obsidian) : simulation dans un
+  Web Worker et nœuds dessinés eux aussi sur canvas/WebGL.
 - **Explorateur refondu** (v0.4.36) : lignes d'arborescence RÉELLES
   (rails verticaux continus style IDE — chaque trait fait toute la hauteur
   de ligne, empilés ils forment une ligne continue) ; icônes VECTORIELLES

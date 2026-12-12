@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import Svg, { Circle, ClipPath, Defs, Image as SvgImage, Path, Text as SvgText } from 'react-native-svg';
 
@@ -17,11 +17,13 @@ import {
   type GraphNode,
 } from '../../lib/graph/graphModel';
 import { loadGraphLinks, planGraphReads, type GraphLoadProgress, type GraphReadPlan } from '../../lib/graph/graphLoader';
-import { useVaultLinkIndex, vaultLinkIndex } from '../../lib/linkIndex';
+import { vaultLinkIndex } from '../../lib/linkIndex';
 import { createLinkIndexStorage } from '../../lib/linkIndex/linkIndexStorage';
 import {
   applyCachedPositions,
   batchEdges,
+  publishInterval,
+  smoothRenderMs,
   pickLabels,
   pointInRect,
   screenRect,
@@ -81,6 +83,7 @@ import { SliderField } from '../properties/SliderField';
 import { ChoiceChips } from './graph/ChoiceChips';
 import { GraphFilterEditor } from './graph/GraphFilterEditor';
 import { GraphNodeMenu } from './graph/GraphNodeMenu';
+import { GraphEdgesCanvas } from './graph/GraphEdgesCanvas';
 import { GraphNodeShape } from './graph/GraphNodeShape';
 import { buildGraphSvg, exportFileName } from '../../lib/graph/graphExport';
 import { baseLook, nodeLook, nodeOpacity, type NodeLook } from '../../lib/graph/graphHighlight';
@@ -226,8 +229,18 @@ const INDEX_APPLY_MS = 2000;
 // Simulation : tranche de calcul par image (requestAnimationFrame) et
 // intervalle minimal entre deux dessins — le dessin de milliers d'éléments
 // SVG coûte bien plus qu'une itération de Barnes-Hut.
+// L'intervalle entre deux dessins s'allonge si le dessin coûte cher
+// (publishInterval, lib/graph/graphRender.ts) : jamais plus d'environ un
+// tiers du fil principal pour l'affichage pendant le placement.
 const SIM_SLICE_MS = 8;
-const PUBLISH_MS = 50;
+// Arêtes : couleur commune (canvas web et <Path> natif) ; sur le web elles
+// sont tracées dans un calque <canvas> (voir lib/graph/graphRender.ts,
+// drawEdgeSegments : le <Path> SVG saturait la rastérisation).
+const EDGE_COLOR = '#c98a9a';
+const nowPerf = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+// Épaisseur maximale des liens pendant le placement (web), voir `placing`.
+const PLACING_EDGE_WIDTH = 1;
+const EDGES_ON_CANVAS = Platform.OS === 'web' && typeof document !== 'undefined';
 // Positions mémorisées par coffre (hors coffre, comme l'index des liens) :
 // le graphe réapparaît déjà placé. Si au moins 80 % des nœuds ont une
 // position connue, la simulation repart « froide » (simple ajustement).
@@ -489,6 +502,29 @@ export function GraphView({ theme, onOpenNote }: Props) {
   // la simulation (aucune copie) ; incrémenter ce compteur redessine.
   const [, setFrame] = useState(0);
   const lastPublish = useRef(0);
+  // Coût mesuré d'un dessin demandé par la simulation (budget adaptatif) :
+  // début noté à la demande, fin dans l'effet de mise en page qui suit.
+  const renderStartRef = useRef(0);
+  // PLACEMENT EN COURS (simulation active) : sur le web, les liens sont
+  // alors tracés en traits fins de 1 px (drawEdgeSegments, widthCap) —
+  // rastériser des milliers de traits épais anticrénelés coûte ~30 fois
+  // plus (mesure : 2,3 s contre 70 ms par image pour 24 000 liens en
+  // rendu logiciel). L'image finale, simulation stable, reprend la vraie
+  // épaisseur : le rendu au repos est inchangé. État mis à jour seulement
+  // aux transitions (pas un rendu de plus par image).
+  const [placing, setPlacing] = useState(false);
+  const placingRef = useRef(false);
+  const setPlacingOnce = (value: boolean) => {
+    if (placingRef.current === value) return;
+    placingRef.current = value;
+    setPlacing(value);
+  };
+  const renderMsRef = useRef(0);
+  useLayoutEffect(() => {
+    if (!renderStartRef.current) return;
+    renderMsRef.current = smoothRenderMs(renderMsRef.current, nowPerf() - renderStartRef.current);
+    renderStartRef.current = 0;
+  });
   // Glisser de la poignée du panneau de réglages — x de prise + largeur de
   // départ (voir onResponderGrant plus bas).
   const resizeDrag = useRef<{ startX: number; startWidth: number } | null>(null);
@@ -515,11 +551,17 @@ export function GraphView({ theme, onOpenNote }: Props) {
     pump.current = () => {
       pumpTimer.current = null;
       const sim = simRef.current;
-      if (!sim) return;
+      if (!sim) {
+        setPlacingOnce(false);
+        return;
+      }
       const done = sim.step(SIM_SLICE_MS);
+      // Image finale : liens dessinés à leur vraie épaisseur.
+      if (done) setPlacingOnce(false);
       const nowMs = Date.now();
-      if (done || nowMs - lastPublish.current >= PUBLISH_MS) {
+      if (done || nowMs - lastPublish.current >= publishInterval(renderMsRef.current)) {
         lastPublish.current = nowMs;
+        renderStartRef.current = nowPerf();
         setFrame((frame) => frame + 1);
       }
       if (!done) pumpTimer.current = raf(() => pump.current());
@@ -528,6 +570,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
   }, []);
   const kick = () => {
     if (!pumpTimer.current) pumpTimer.current = raf(() => pump.current());
+    setPlacingOnce(true);
   };
   // Repart d'une copie FRAÎCHE des positions de base (liens à jour).
   const restartSimulation = (options: ForceOptions, startHeat = 1) => {
@@ -545,7 +588,6 @@ export function GraphView({ theme, onOpenNote }: Props) {
   // indexée n'est ajoutée qu'UNE fois (arêtes, tags/propriétés, types de
   // liens, image, taille) ; les nouveautés publiées par l'index pendant que
   // le graphe est ouvert s'ajoutent au fil de l'eau.
-  const linkIndex = useVaultLinkIndex();
   const indexStateRef = useRef<{
     model: GraphModel;
     applied: Set<string>;
@@ -589,24 +631,38 @@ export function GraphView({ theme, onOpenNote }: Props) {
     setLinkStats((prev) => ({ directed: model.directed, version: prev.version + 1 }));
     setImageRefs(new Map(st.images));
   };
+  // ABONNEMENT DIRECT à l'index (pas useVaultLinkIndex) : l'index publie
+  // jusqu'à 4 fois par seconde pendant une indexation ; un hook ferait
+  // redessiner TOUT le graphe (des milliers d'éléments) à chaque
+  // publication, alors que les nouveautés ne sont appliquées qu'au plus
+  // toutes les 2 s. Mesure (2000 notes) : ces rendus inutiles prenaient le
+  // fil principal pendant le placement. Seules les applications redessinent.
   useEffect(() => {
     if (phase !== 'ready') return;
-    // Pendant une indexation, les nouveautés sont appliquées au plus toutes
-    // les 2 s : chaque application redessine et réchauffe la simulation.
-    const wait = linkIndex.progress.running ? Math.max(0, lastIndexApply.current + INDEX_APPLY_MS - Date.now()) : 0;
-    if (wait === 0) {
-      lastIndexApply.current = Date.now();
-      applyIndex(linkIndex);
-      return;
-    }
-    const timer = setTimeout(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const run = () => {
+      timer = null;
       lastIndexApply.current = Date.now();
       applyIndex(vaultLinkIndex.getSnapshot());
-    }, wait);
-    return () => clearTimeout(timer);
+    };
+    // Pendant une indexation, les nouveautés sont appliquées au plus toutes
+    // les 2 s : chaque application redessine et réchauffe la simulation.
+    const onPublish = () => {
+      if (timer) return;
+      const running = vaultLinkIndex.getSnapshot().progress.running;
+      const wait = running ? Math.max(0, lastIndexApply.current + INDEX_APPLY_MS - Date.now()) : 0;
+      if (wait === 0) run();
+      else timer = setTimeout(run, wait);
+    };
+    onPublish();
+    const unsubscribe = vaultLinkIndex.subscribe(onPublish);
+    return () => {
+      unsubscribe();
+      if (timer) clearTimeout(timer);
+    };
     // applyIndex ne lit que des refs et des setters stables.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linkIndex, phase]);
+  }, [phase]);
 
   // Épingles modifiées (ici ou par un autre appareil, via la synchro) : les
   // nœuds de la simulation suivent et le reste se réorganise.
@@ -615,6 +671,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
     applyPins(simNodesRef.current, graphSettings.pins);
     simRef.current?.reheat();
     kick();
+    // kick ne lit que des refs et des setters stables.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [graphSettings.pins]);
 
   useEffect(() => {
@@ -1071,7 +1129,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
       opacity: edgeDimmed ? 0.08 : 0.55,
     });
   }
-  const edgeBatches = batchEdges(edgeSegments, viewRect);
+  // Web : arêtes sur canvas (GraphEdgesCanvas) — pas de chaîne SVG à bâtir.
+  const edgeBatches = EDGES_ON_CANVAS ? [] : batchEdges(edgeSegments, viewRect);
 
   useEffect(() => {
     hitNodesRef.current = drawNodes.map((d) => ({ id: d.n.id, x: d.sx, y: d.sy, r: d.look.r }));
@@ -1279,9 +1338,19 @@ export function GraphView({ theme, onOpenNote }: Props) {
             onResponderRelease={() => endGesture()}
             onResponderTerminate={() => endGesture()}
           >
-            <Svg width="100%" height="100%">
+            {EDGES_ON_CANVAS && (
+              <GraphEdgesCanvas
+                segments={edgeSegments}
+                rect={viewRect}
+                width={boxDims.w}
+                height={boxDims.h}
+                color={EDGE_COLOR}
+                widthCap={placing ? PLACING_EDGE_WIDTH : undefined}
+              />
+            )}
+            <Svg width="100%" height="100%" style={EDGES_ON_CANVAS ? styles.svgOverCanvas : undefined}>
               {edgeBatches.map((batch) => (
-                <Path key={batch.key} d={batch.d} stroke="#c98a9a" strokeWidth={batch.width} opacity={batch.opacity} fill="none" />
+                <Path key={batch.key} d={batch.d} stroke={EDGE_COLOR} strokeWidth={batch.width} opacity={batch.opacity} fill="none" />
               ))}
               {drawNodes.map(({ n, sx, sy, look, dimmed, inFocus, forced }, index) => {
                 const r = look.r;
@@ -1793,6 +1862,12 @@ const styles = StyleSheet.create({
     flex: 1,
     borderRadius: 10,
     overflow: 'hidden',
+  },
+  // Web : le <Svg> des nœuds se superpose au calque canvas des arêtes.
+  svgOverCanvas: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
   },
   panneau: {
     borderLeftWidth: 1,
