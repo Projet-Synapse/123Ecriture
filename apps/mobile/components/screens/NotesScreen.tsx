@@ -4324,6 +4324,7 @@ export function NotesScreen({
                         onChangeContent={handleChangeContent}
                             getContent={getContent}
                         tree={tree}
+                        onOpenNote={openNoteByRelPath}
                       />
                     ) : sidebarTab === 'supertags' ? (
                       <SupertagsPanel theme={theme} onOpenNote={openNoteByRelPath} onOpenTimeline={onRequestOpenTimeline} />

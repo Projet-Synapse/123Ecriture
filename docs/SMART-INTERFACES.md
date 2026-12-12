@@ -45,6 +45,47 @@ Fonctions utiles : `leadingSmartBlock(corps, type)` pour un bloc en tête, `find
 3. Appeler `updateSmartBlocks` au moment voulu, par exemple à la sauvegarde ou après un renommage. C'est le seul endroit où l'appli réécrit le bloc.
 4. Ajouter son rendu dans l'éditeur.
 
+## Contenu généré lisible hors de l'appli
+
+Ce choix concerne les types dont le contenu est **calculé** par l'appli, comme la requête ou le sommaire. La fiche est déjà lisible telle quelle.
+
+**Décision : la source reste dans le bloc, et un rendu Markdown simple est écrit juste en dessous, entre deux commentaires.**
+
+```markdown
+```123-sommaire
+niveaux: 2
+```
+<!-- 123-rendu:debut -->
+- [Chapitre 1](#chapitre-1)
+- [Chapitre 2](#chapitre-2)
+<!-- 123-rendu:fin empreinte=9f2c41 -->
+```
+
+Pourquoi :
+- **Lisible partout.** Dans Obsidian, à l'export ou sur GitHub, on voit une vraie liste ou un vrai tableau. Les commentaires HTML sont invisibles en lecture.
+- **Source séparée du résultat.** Le bloc garde les paramètres et le rendu peut toujours être régénéré. Dans l'appli, l'ensemble bloc + rendu s'affiche comme une seule carte.
+- **Pas de réécriture à chaque frappe.** Le rendu n'est réécrit que sur un événement : sauvegarde après une pause de frappe, renommage d'une note ou d'un titre, bouton ⟳ de la carte, ou **export**. L'export régénère toujours avant d'écrire. Si le résultat n'a pas changé, le fichier n'est pas touché (`update` renvoie `null`).
+- Un rendu absent, par exemple pour un bloc écrit à la main, est simplement créé à la prochaine mise à jour.
+
+## Retouches manuelles
+
+On peut modifier le rendu à la main. Le commentaire de fin garde une **empreinte** du dernier rendu écrit par l'appli. À la régénération :
+- si le rendu actuel a la même empreinte, il n'a pas été retouché et il est remplacé sans question ;
+- s'il a été retouché, l'appli **avertit avant d'écraser**. La carte affiche « ✏️ Retouché à la main » et propose : **Voir les différences**, **Remplacer** (avec une copie du rendu retouché dans `.123ecriture/sauvegardes/`) ou **Garder mes retouches**. Ce dernier choix fige le rendu : la carte passe en mode manuel et n'est plus mise à jour automatiquement jusqu'à ce qu'on clique sur ⟳.
+- Rien n'est jamais écrasé en silence. On peut aussi modifier les paramètres du bloc lui-même : ils sont relus à la mise à jour suivante.
+
+## Smart templates (gabarits liés)
+
+Un gabarit reste **lié** aux notes créées à partir de lui. Le lien est rangé dans la fiche (`gabarits: [{ id, version }]`, voir [SUPERTAGS.md](SUPERTAGS.md)), jamais dans le frontmatter. **Livré dans la PR des gabarits multiples :** le lien est écrit à chaque application d'un gabarit et la version du gabarit augmente quand son squelette change.
+
+**Propagation en masse (PR suivante)**, sur action explicite dans la section Supertags (« Propager la v3 aux notes ») :
+1. **Aperçu.** Les notes liées dont la version est inférieure à celle du gabarit, avec pour chacune les changements prévus : sections ajoutées, sections déplacées, champs ajoutés à la fiche.
+2. **Changements autorisés : ajouter ou réorganiser, jamais supprimer.** Les sections absentes sont ajoutées, et les sections existantes sont replacées dans l'ordre du gabarit en déplaçant tout leur contenu. Le texte de l'autrice n'est jamais supprimé ni modifié, et les sections qui ne viennent pas du gabarit restent en place.
+3. **Conflits signalés, non résolus automatiquement.** C'est le cas d'une section renommée ou supprimée dans le gabarit alors que la note a l'ancienne, d'un titre en double ou d'une note verrouillée (aiLock). La note est alors listée « à revoir » et n'est pas touchée pour ce point.
+4. **Sauvegarde préalable** de chaque fichier dans `.123ecriture/sauvegardes/gabarits-<date>/`, puis **confirmation explicite**.
+5. **Annulable.** Un journal de la propagation est gardé à côté de la sauvegarde. « Annuler la dernière propagation » restaure les fichiers, sauf ceux modifiés depuis, qui sont signalés.
+6. Après succès, la version du lien de chaque note est mise à jour.
+
 ## Limites actuelles
 
 - Le rendu en carte dans l'éditeur n'est pas encore branché : un bloc s'affiche comme un bloc de code. La fiche s'édite par le panneau Propriétés.
