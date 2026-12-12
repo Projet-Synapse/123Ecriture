@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   DEFAULT_NOTES_TOOLBAR_GROUPS,
+  DEFAULT_PLACED_TOOLBAR_IDS,
   NOTES_TOOLBAR_ACTION_IDS,
+  PINNABLE_ONLY_TOOLBAR_IDS,
   normalizeNotesToolbarGroups,
   type NotesToolbarGroup,
 } from './notesToolbarActions';
@@ -28,6 +30,8 @@ const defaults = () => resetGroups();
 const ids = (groups: NotesToolbarGroup[]) => groups.map((group) => group.id);
 const buttonsOf = (groups: NotesToolbarGroup[], id: string) => groups.find((group) => group.id === id)?.buttons;
 const placed = (groups: NotesToolbarGroup[]) => groups.flatMap((group) => group.buttons);
+// Réserve SANS les boutons « Insérer… » épinglables (toujours hors barre par défaut).
+const reserveOf = (groups: NotesToolbarGroup[]) => notesToolbarReserve(groups).filter((id) => !PINNABLE_ONLY_TOOLBAR_IDS.has(id));
 
 describe('moveButton', () => {
   it('réordonne dans le même groupe (index après retrait)', () => {
@@ -51,14 +55,14 @@ describe('moveButton', () => {
       index: 1,
     });
     expect(buttonsOf(next, 'listes-liens')).toEqual(['bullet', 'table', 'numbered', 'link']);
-    expect(buttonsOf(next, 'divers')).toEqual(['attach', 'template', 'lint']);
-    expect(placed(next).sort()).toEqual([...NOTES_TOOLBAR_ACTION_IDS].sort());
+    expect(buttonsOf(next, 'divers')).toEqual(['slash', 'attach', 'template', 'lint']);
+    expect(placed(next).sort()).toEqual([...DEFAULT_PLACED_TOOLBAR_IDS].sort());
   });
 
   it('masque un bouton (groupId null) : il apparaît dans la réserve, plus dans la barre', () => {
     const next = moveButton(defaults(), 'italic', { groupId: null, index: 0 });
     expect(placed(next)).not.toContain('italic');
-    expect(notesToolbarReserve(next)).toEqual(['italic']);
+    expect(reserveOf(next)).toEqual(['italic']);
     const leaves = buildNotesToolbarItems(next).flatMap((item) => item.cluster ?? item.subItems ?? []);
     expect(leaves.some((leaf) => leaf.id === 'italic')).toBe(false);
   });
@@ -70,7 +74,7 @@ describe('moveButton', () => {
     });
     const back = moveButton(hidden, 'italic', { groupId: 'divers', index: 0 });
     expect(buttonsOf(back, 'divers')?.[0]).toBe('italic');
-    expect(notesToolbarReserve(back)).toEqual([]);
+    expect(reserveOf(back)).toEqual([]);
   });
 
   it('cible ou bouton inconnu : rien ne change (copie)', () => {
@@ -119,7 +123,7 @@ describe('groupes', () => {
   it('removeGroup : les boutons du groupe deviennent masqués, rien n’est perdu', () => {
     const next = removeGroup(defaults(), 'divers');
     expect(ids(next)).not.toContain('divers');
-    expect(notesToolbarReserve(next)).toEqual(['table', 'attach', 'template', 'lint']);
+    expect(reserveOf(next)).toEqual(['table', 'attach', 'template', 'lint', 'slash']);
   });
 
   it('renameGroup / setGroupCollapsible ne touchent que le groupe visé', () => {

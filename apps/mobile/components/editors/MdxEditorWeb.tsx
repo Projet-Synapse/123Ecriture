@@ -82,6 +82,11 @@ type Props = {
   // collage CodeMirror ordinaire.
   importAttachment?: (file: { name: string; base64: string; mimeType?: string }) => Promise<string | null>;
   onAttachmentError?: (message: string) => void;
+  // Commandes slash de la page : actions de l'appli (pièce jointe, modèle,
+  // formater le fichier) lancées APRÈS retrait du `/xxx`, et bouton « / » de
+  // la barre sans effet (curseur dans un code/lien/URL).
+  onSlashAppCommand?: (id: 'attach' | 'template' | 'lint') => void;
+  onSlashBlocked?: () => void;
   // Barre d'outils native : reçoit la fonction qui envoie une commande
   // (mise en forme, annuler/rétablir, insertion) à l'éditeur de la page —
   // null au démontage. Voir lib/editor/editorCommands.ts.
@@ -109,6 +114,8 @@ export function MdxEditorWeb({
   resolveEmbedUrl,
   importAttachment,
   onAttachmentError,
+  onSlashAppCommand,
+  onSlashBlocked,
   commandRef,
 }: Props) {
   const [webHeight, setWebHeight] = useState(200);
@@ -135,7 +142,11 @@ export function MdxEditorWeb({
   const resolveEmbedUrlRef = useRef(resolveEmbedUrl);
   const importAttachmentRef = useRef(importAttachment);
   const onAttachmentErrorRef = useRef(onAttachmentError);
+  const onSlashAppCommandRef = useRef(onSlashAppCommand);
+  const onSlashBlockedRef = useRef(onSlashBlocked);
   useEffect(() => {
+    onSlashAppCommandRef.current = onSlashAppCommand;
+    onSlashBlockedRef.current = onSlashBlocked;
     onChangeRef.current = onChange;
     onOpenWikilinkRef.current = onOpenWikilink;
     onCreateOccurrenceRef.current = onCreateOccurrence;
@@ -143,7 +154,7 @@ export function MdxEditorWeb({
     resolveEmbedUrlRef.current = resolveEmbedUrl;
     importAttachmentRef.current = importAttachment;
     onAttachmentErrorRef.current = onAttachmentError;
-  }, [onChange, onOpenWikilink, onCreateOccurrence, onOpenOccurrence, resolveEmbedUrl, importAttachment, onAttachmentError]);
+  }, [onChange, onOpenWikilink, onCreateOccurrence, onOpenOccurrence, resolveEmbedUrl, importAttachment, onAttachmentError, onSlashAppCommand, onSlashBlocked]);
 
   const inject = useCallback((script: string) => {
     webRef.current?.injectJavaScript(`${script}; true;`);
@@ -207,7 +218,7 @@ export function MdxEditorWeb({
         content?: string;
         target?: string;
         word?: string;
-        id?: number;
+        id?: number | string;
         height?: number;
         top?: number;
         bottom?: number;
@@ -293,6 +304,14 @@ export function MdxEditorWeb({
       }
       if (message.type === 'attachmentError' && typeof message.message === 'string') {
         onAttachmentErrorRef.current?.(message.message);
+        return;
+      }
+      if (message.type === 'slashApp' && (message.id === 'attach' || message.id === 'template' || message.id === 'lint')) {
+        onSlashAppCommandRef.current?.(message.id);
+        return;
+      }
+      if (message.type === 'slashBlocked') {
+        onSlashBlockedRef.current?.();
         return;
       }
       if (message.type === 'openOccurrence' && typeof message.word === 'string') {

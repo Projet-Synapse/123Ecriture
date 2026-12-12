@@ -30,6 +30,7 @@ import { occurrenceCompletionSource } from '../lib/editor/occurrenceAutocomplete
 import { occurrencePreviewExtension, resolveOccurrencePreviewSettings, type OccurrencePreviewSettings } from '../lib/editor/occurrencePreview';
 import type { OccurrenceRecord } from '../lib/occurrences/occurrenceModel';
 import { wikilinkCompletionSource } from '../lib/editor/wikilinkAutocomplete';
+import { openSlashMenu, slashAddToOptions, slashCompletionSource, slashMenuStyles } from '../lib/editor/slashMenu';
 import { createWikilinkResolver } from '../lib/notes/wikilinkResolution';
 import { editorHighlightExtensions } from '../lib/editor/codemirrorHighlight';
 import type { Theme } from '../theme';
@@ -279,6 +280,29 @@ function EditorApp() {
         '.cm-panels label': { color: config.colors.textMuted },
         '.cm-searchMatch': { backgroundColor: `${config.colors.accent}44` },
         '.cm-searchMatch-selected': { backgroundColor: `${config.colors.accent}88` },
+        // Popup d'autocomplétion ([[, {{ et commandes slash) aux couleurs du
+        // thème — mêmes règles que MdxEditor.tsx (sans elles : blanc par défaut).
+        '.cm-tooltip.cm-tooltip-autocomplete': {
+          backgroundColor: config.colors.surface,
+          border: `1px solid ${config.colors.border}`,
+          borderRadius: '8px',
+          overflow: 'hidden',
+          boxShadow: '0 8px 24px rgba(0, 0, 0, 0.25)',
+          fontFamily: 'inherit',
+        },
+        '.cm-tooltip-autocomplete ul li': {
+          color: config.colors.text,
+          padding: '6px 10px',
+          fontSize: '0.92em',
+        },
+        '.cm-tooltip-autocomplete ul li[aria-selected]': {
+          backgroundColor: `${config.colors.accent}26`,
+          color: config.colors.accent,
+        },
+        '.cm-completionDetail': { color: config.colors.textMuted, fontStyle: 'normal' },
+        // CodeMirror impose une police monospace à la liste : police système de la WebView.
+        '.cm-tooltip-autocomplete > ul': { fontFamily: EDITOR_FONT_STACKS.system },
+        ...slashMenuStyles(config.colors),
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [version],
@@ -289,7 +313,15 @@ function EditorApp() {
       markdown(),
       EditorView.lineWrapping,
       autocompletion({
+        addToOptions: slashAddToOptions,
+        // Écran de téléphone : le clavier occupe le bas — le menu s'ouvre
+        // AU-DESSUS du curseur (CodeMirror le repasse dessous s'il n'y a
+        // pas la place en haut de la page).
+        aboveCursor: true,
         override: [
+          // Commandes slash (lib/editor/slashMenu.ts). Les actions de
+          // l'appli (pièce jointe, modèle, formater) passent par le pont.
+          slashCompletionSource(() => ({ onAppCommand: (id) => send('slashApp', { id }) })),
           occurrenceCompletionSource({
             getKnownWords: () => config.occurrenceWords,
             onCreateWord: async (word) => send('createOccurrence', { word }),
@@ -476,6 +508,12 @@ const api = {
     }
     if (cmd.kind === 'focus') {
       view.focus();
+      return;
+    }
+    if (cmd.kind === 'slashMenu') {
+      // Bouton « / » de la barre : si le curseur est dans un code/lien/URL
+      // rien n'est écrit — RN affiche l'explication.
+      if (!openSlashMenu(view)) send('slashBlocked');
       return;
     }
     if (cmd.kind === 'select') {
