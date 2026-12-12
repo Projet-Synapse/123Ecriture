@@ -31,12 +31,27 @@
 import { dump, load } from 'js-yaml';
 
 import { leadingSmartBlock, registerSmartBlockType, serializeSmartBlock } from '../smartBlocks/smartBlocks';
+import { applyTemplateToBody, type TemplateLink } from './templates';
 import { joinFrontmatter, replaceFrontmatterData, splitFrontmatter, type FrontmatterData } from '../properties/frontmatter';
 
 // Type d'interface intelligente (lib/smartBlocks) : bloc ```123-fiche.
 export const DATA_BLOCK_TYPE = 'fiche';
 // Clé du bloc qui porte les supertags ajoutés depuis l'appli.
 export const DATA_BLOCK_TAGS_KEY = 'supertags';
+// Clé du bloc qui lie la note à ses gabarits : [{ id, version }].
+export const DATA_BLOCK_TEMPLATES_KEY = 'gabarits';
+
+function templateLinks(value: unknown): TemplateLink[] {
+  const out: TemplateLink[] = [];
+  for (const v of Array.isArray(value) ? value : value ? [value] : []) {
+    if (typeof v === 'string' && v) out.push({ id: v, version: 1 });
+    else if (v && typeof v === 'object' && typeof (v as TemplateLink).id === 'string') {
+      const ver = Number((v as TemplateLink).version);
+      out.push({ id: (v as TemplateLink).id, version: Number.isFinite(ver) && ver > 0 ? ver : 1 });
+    }
+  }
+  return out;
+}
 
 
 export type DataBlock = {
@@ -44,6 +59,8 @@ export type DataBlock = {
   data: FrontmatterData;
   // Supertags déclarés dans le bloc.
   tags: string[];
+  // Liens vers les gabarits d'origine (clé « gabarits », smart templates).
+  templates: TemplateLink[];
   // Texte brut du bloc dans le corps ('' si absent) : body === raw + rest.
   raw: string;
   rest: string;
@@ -56,7 +73,7 @@ function tagList(value: unknown): string[] {
 
 // Bloc en tête d'un CORPS (sans frontmatter).
 export function parseDataBlock(body: string): DataBlock {
-  const none: DataBlock = { data: {}, tags: [], raw: '', rest: body };
+  const none: DataBlock = { data: {}, tags: [], templates: [], raw: '', rest: body };
   const m = leadingSmartBlock(body, DATA_BLOCK_TYPE);
   if (!m) return none;
   const { raw, rest } = m;
@@ -64,16 +81,18 @@ export function parseDataBlock(body: string): DataBlock {
   try {
     parsed = m.content.trim() === '' ? {} : load(m.content);
   } catch {
-    return { data: {}, tags: [], raw, rest };
+    return { data: {}, tags: [], templates: [], raw, rest };
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed instanceof Date) return { data: {}, tags: [], raw, rest };
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed instanceof Date) return { data: {}, tags: [], templates: [], raw, rest };
   const data: FrontmatterData = {};
   let tags: string[] = [];
+  let templates: TemplateLink[] = [];
   for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
     if (k.toLowerCase() === DATA_BLOCK_TAGS_KEY) tags = tagList(v);
+    else if (k.toLowerCase() === DATA_BLOCK_TEMPLATES_KEY) templates = templateLinks(v);
     else data[k] = v;
   }
-  return { data, tags, raw, rest };
+  return { data, tags, templates, raw, rest };
 }
 
 // Bloc d'une NOTE complète.
@@ -81,21 +100,23 @@ export function dataBlockOf(content: string): DataBlock {
   return parseDataBlock(splitFrontmatter(content).body);
 }
 
-export function serializeDataBlock(data: FrontmatterData, tags: readonly string[], eol: '\n' | '\r\n' = '\n'): string {
+export function serializeDataBlock(data: FrontmatterData, tags: readonly string[], eol: '\n' | '\r\n' = '\n', templates: readonly TemplateLink[] = []): string {
   const obj: Record<string, unknown> = {};
   if (tags.length > 0) obj[DATA_BLOCK_TAGS_KEY] = [...tags];
+  if (templates.length > 0) obj[DATA_BLOCK_TEMPLATES_KEY] = templates.map((t) => ({ id: t.id, version: t.version }));
   for (const [k, v] of Object.entries(data)) if (v !== undefined) obj[k] = v;
   if (Object.keys(obj).length === 0) return '';
   return serializeSmartBlock(DATA_BLOCK_TYPE, dump(obj, { lineWidth: -1, flowLevel: 1 }).trimEnd(), eol);
 }
 
 // Remplace (ou crée, ou supprime si vide) le bloc d'une note.
-export function replaceDataBlock(content: string, data: FrontmatterData, tags: readonly string[]): string {
+// « templates » absent = liens actuels conservés.
+export function replaceDataBlock(content: string, data: FrontmatterData, tags: readonly string[], templates?: readonly TemplateLink[]): string {
   const split = splitFrontmatter(content);
   const { block, eol, bom } = split;
   const body = block ? split.body : split.body.slice(bom.length);
   const current = parseDataBlock(body);
-  const text = serializeDataBlock(data, tags, eol);
+  const text = serializeDataBlock(data, tags, eol, templates ?? current.templates);
   const rest = current.raw ? current.rest : body.replace(/^(?:[ \t]*\r?\n)+/, '');
   const newBody = text ? (rest ? text + eol + rest : text) : rest;
   return block ? joinFrontmatter(block, newBody) : bom + newBody;
@@ -198,3 +219,29 @@ registerSmartBlockType<{ data: FrontmatterData; tags: string[] }>({
     return m ? m.content : '';
   },
 });
+
+// Ajout d'un supertag avec (ou sans) gabarit : valeurs dans la fiche, lien
+// vers le gabarit dans « gabarits », squelette ajouté au corps sans jamais
+// rien effacer (lib/supertags/templates → applyTemplateToBody).
+export function applySupertagWithTemplate(
+  content: string,
+  before: FrontmatterData,
+  next: FrontmatterData,
+  template: { id: string; version: number; body: string } | null,
+): string {
+  const withData = applyFieldDataChange(content, before, next);
+  if (!template) return withData;
+  const split = splitFrontmatter(withData);
+  const body = split.block ? split.body : split.body.slice(split.bom.length);
+  const cur = parseDataBlock(body);
+  const links = cur.templates.filter((t) => t.id !== template.id).concat({ id: template.id, version: template.version });
+  const linked = replaceDataBlock(withData, cur.data, cur.tags, links);
+  const s2 = splitFrontmatter(linked);
+  const b2 = s2.block ? s2.body : s2.body.slice(s2.bom.length);
+  const c2 = parseDataBlock(b2);
+  const rest = applyTemplateToBody(c2.rest, template.body);
+  // Une ligne vide entre la fiche et le texte (lisibilité hors appli).
+  const sep = rest && !/\n[ \t]*\r?\n$/.test(c2.raw) ? s2.eol : '';
+  const newBody = c2.raw + sep + rest;
+  return s2.block ? joinFrontmatter(s2.block, newBody) : s2.bom + newBody;
+}

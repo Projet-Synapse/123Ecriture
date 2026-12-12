@@ -13,6 +13,19 @@ Un **supertag** est un tag qui porte un modèle de champs (inspiré de Tana). Ex
 - **Rôles** (cumulables) : « ⏳ Chronologique » associe un champ de début (et de fin) et fait apparaître les notes dans la **Frise** — voir [FRISE.md](FRISE.md). « 🗺️ Cartographique » fait apparaître les notes sur la **Cartographie**, à la couleur du supertag, avec un filtre par supertag et une liste « À placer » ; la position est l'épingle de la note dans `.123ecriture/maps.json`, jamais le frontmatter — voir [CARTOGRAPHIE.md](CARTOGRAPHIE.md). Type de champ **Date souple** (⏳) : texte libre lu par la frise (« vers 1200 », « XIIe siècle »…).
 - Éditeur (PC) : les `#tags` qui portent un supertag prennent sa couleur, avec un soulignement pointillé discret.
 
+## Gabarits multiples
+
+Un supertag peut avoir **plusieurs gabarits**. Un gabarit est un squelette de note en Markdown (titres, sections). On les règle dans la section **＃ Supertags** → un supertag → **📄 Gabarits** : nom, squelette (enregistré à la sortie du champ), suppression avec confirmation. Chaque modification du squelette augmente la **version** du gabarit (v1, v2…). Les gabarits des parents sont proposés aussi (`#mage` propose ceux de `#personnage`).
+
+- **À l'ajout d'un supertag** (Propriétés → « ＃ Ajouter un supertag »), si des gabarits existent : choix d'un gabarit ou « Sans gabarit ».
+- **Depuis la section** : « 📝 Nouvelle note #tag », avec le nom de la note puis le choix du gabarit. La note est créée puis ouverte.
+- Effet : le supertag et les valeurs par défaut vont dans la fiche, et le **lien vers le gabarit** y est toujours écrit (`gabarits: [{id, version}]`). Le squelette est ajouté au corps **sans jamais rien effacer** : il est copié en entier si le corps est vide, sinon seules les sections (titres) absentes sont ajoutées à la fin.
+- Le lien note → gabarit sert de base aux *smart templates*, qui propageront la structure d'un gabarit à ses notes : voir [SMART-INTERFACES.md](SMART-INTERFACES.md).
+
+```json
+"templates": [ { "id": "st-…", "name": "Fiche complète", "body": "## Apparence\n\n## Histoire\n", "version": 3 } ]
+```
+
 ## Bloc « fiche » (données des supertags)
 
 Les valeurs des champs vivent dans un bloc de code délimité, langage `123-fiche`, une [interface intelligente](SMART-INTERFACES.md) de type « fiche »,, placé **en tête du corps**, juste après le frontmatter (lignes vides tolérées avant) :
@@ -37,7 +50,7 @@ Pourquoi ce format :
 - **Rapide** : le bloc n'est cherché qu'en tête du corps (coût constant, pas de parcours du texte) et lu avec le même parseur YAML que le frontmatter.
 - **Supertags dans la fiche** : la clé `supertags` porte les supertags ajoutés depuis l'appli. La propriété `tags` du frontmatter et les `#tag` du texte restent reconnus.
 
-Règles : priorité à la fiche, puis au frontmatter en repli, avec des noms de clés comparés sans casse. Un YAML cassé est ignoré sans erreur et le texte reste intact. Une fiche vidée est supprimée. Un bloc `123-fiche` plus bas dans le texte n'est **pas** lu. L'index des liens, donc le tableau ▦, la Frise, le graphe et les requêtes, ainsi que le panneau Propriétés et les formules (`tags`) lisent la fiche (lib/graph/graphFacets → extractNoteFacets). Code : `lib/supertags/dataBlock.ts`.
+Clés réservées de la fiche : `supertags` et `gabarits` (liens vers les gabarits d'origine). Règles : priorité à la fiche, puis au frontmatter en repli, avec des noms de clés comparés sans casse. Un YAML cassé est ignoré sans erreur et le texte reste intact. Une fiche vidée est supprimée. Un bloc `123-fiche` plus bas dans le texte n'est **pas** lu. L'index des liens, donc le tableau ▦, la Frise, le graphe et les requêtes, ainsi que le panneau Propriétés et les formules (`tags`) lisent la fiche (lib/graph/graphFacets → extractNoteFacets). Code : `lib/supertags/dataBlock.ts`.
 
 ### Migrer les anciennes notes
 
