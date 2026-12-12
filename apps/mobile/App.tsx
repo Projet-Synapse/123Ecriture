@@ -8,6 +8,7 @@ import { EllieScreen } from './components/screens/EllieScreen';
 import { GraphView } from './components/editors/GraphView';
 import { TimelineScreen } from './components/timeline/TimelineScreen';
 import { OccurrencesScreen } from './components/occurrences/OccurrencesScreen';
+import { SupertagsScreen } from './components/supertags/SupertagsScreen';
 import { usePreferences , PreferencesProvider } from './preferences/PreferencesContext';
 import { NotesScreen } from './components/screens/NotesScreen';
 import { TablesScreen } from './components/screens/TablesScreen';
@@ -254,6 +255,17 @@ function Root() {
     );
   } else if (activeId === 'occurrences') {
     content = <OccurrencesScreen theme={theme} onOpenNote={requestOpenNote} />;
+  } else if (activeId === 'supertags') {
+    content = (
+      <SupertagsScreen
+        theme={theme}
+        onOpenNote={requestOpenNote}
+        onOpenTimeline={(supertagId) => {
+          setTimelineFocus(supertagId ?? null);
+          setActiveId('timeline');
+        }}
+      />
+    );
   } else if (activeId === 'tables') {
     content = (
       <TablesScreen
