@@ -25,6 +25,7 @@ Code : `apps/mobile/lib/smartBlocks/smartBlocks.ts`. Chaque type s'enregistre av
 |---|---|
 | `parse(contenu)` | Transforme le contenu brut en valeur, sans jamais lever d'erreur : un contenu cassé est ignoré. |
 | `serialize(valeur)` | Transforme la valeur en contenu brut. `''` supprime le bloc. |
+| `render(valeur, { relPath, body })` | Facultatif : rendu Markdown lisible écrit sous le bloc (voir plus bas). |
 | `update(valeur, { relPath, body })` | Facultatif : calcule la valeur à jour, ou `null` si rien ne change. Appelé sur une action de l'appli (sauvegarde, renommage, bouton), **jamais à chaque frappe**. `updateSmartBlocks(texte, ctx)` l'applique à tous les blocs d'une note. |
 | Rendu | Carte dans l'éditeur et l'aperçu, rattachée côté interface par type. |
 
@@ -61,6 +62,8 @@ niveaux: 2
 <!-- 123-rendu:fin empreinte=9f2c41 -->
 ```
 
+**Livré (moteur)** : `lib/smartBlocks/rendu.ts` — `refreshRendus(texte, ctx, { force, keep })` écrit ou met à jour le rendu des types qui déclarent `render(valeur, ctx)` dans le registre, `renduAfter` le relit, `fingerprint` calcule l'empreinte (FNV-1a sur le texte normalisé). Aucun type livré n'a encore de rendu (la fiche est lisible telle quelle) : le premier consommateur sera `123-requete`, qui branchera l'appel sur la sauvegarde après pause, le bouton ⟳ et l'export.
+
 Pourquoi :
 - **Lisible partout.** Dans Obsidian, à l'export ou sur GitHub, on voit une vraie liste ou un vrai tableau. Les commentaires HTML sont invisibles en lecture.
 - **Source séparée du résultat.** Le bloc garde les paramètres et le rendu peut toujours être régénéré. Dans l'appli, l'ensemble bloc + rendu s'affiche comme une seule carte.
@@ -72,6 +75,7 @@ Pourquoi :
 On peut modifier le rendu à la main. Le commentaire de fin garde une **empreinte** du dernier rendu écrit par l'appli. À la régénération :
 - si le rendu actuel a la même empreinte, il n'a pas été retouché et il est remplacé sans question ;
 - s'il a été retouché, l'appli **avertit avant d'écraser**. La carte affiche « ✏️ Retouché à la main » et propose : **Voir les différences**, **Remplacer** (avec une copie du rendu retouché dans `.123ecriture/sauvegardes/`) ou **Garder mes retouches**. Ce dernier choix fige le rendu : la carte passe en mode manuel et n'est plus mise à jour automatiquement jusqu'à ce qu'on clique sur ⟳.
+- Moteur : un rendu retouché est renvoyé dans `reports` (`edited`) sans être touché ; `force` (Remplacer / ⟳) le régénère ; `keep` (Garder mes retouches) ajoute le drapeau `fige` au marqueur de fin (`<!-- 123-rendu:fin fige empreinte=… -->`) et le rendu est ensuite signalé `frozen` au lieu d'être mis à jour.
 - Rien n'est jamais écrasé en silence. On peut aussi modifier les paramètres du bloc lui-même : ils sont relus à la mise à jour suivante.
 
 ## Smart templates (gabarits liés)

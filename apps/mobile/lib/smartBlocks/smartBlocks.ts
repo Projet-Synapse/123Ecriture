@@ -37,6 +37,9 @@ export type SmartBlockType<T = unknown> = {
   // Mise à jour automatique (ex. sommaire) : nouvelle valeur, ou null si
   // rien ne change. Appelée sur action explicite ou à la sauvegarde.
   update?: (value: T, ctx: SmartBlockContext) => T | null;
+  // Rendu Markdown lisible écrit SOUS le bloc (lib/smartBlocks/rendu) :
+  // facultatif, pour les types dont le contenu est calculé.
+  render?: (value: T, ctx: SmartBlockContext) => string;
 };
 
 const registry = new Map<string, SmartBlockType<never>>();
