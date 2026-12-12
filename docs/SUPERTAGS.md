@@ -10,7 +10,7 @@ Un **supertag** est un tag qui porte un modèle de champs (inspiré de Tana). Ex
 - Panneau **Propriétés** d'une note : remplir un champ écrit sa valeur dans le **bloc « fiche »** en tête de la note (voir plus bas), pas dans le frontmatter, réservé aux informations techniques. Un champ vide n'écrit **rien**. Une valeur ancienne encore dans le frontmatter est lue en repli ; dès qu'on la modifie, elle passe dans la fiche et quitte le frontmatter. « ＃ Ajouter un supertag » ajoute le tag à la clé `supertags` de la fiche et y écrit les valeurs par défaut des champs encore absents, sans jamais écraser une valeur existante. Les formules gardent leur définition dans `_formules` (frontmatter, technique).
 - Formules : même moteur et même syntaxe que les propriétés dynamiques ([PROPRIETES-DYNAMIQUES.md](PROPRIETES-DYNAMIQUES.md)). La valeur est calculée à l'affichage ; « Écrire » la pose dans la note avec sa formule dans `_formules`, et elle est ensuite recalculée à la sauvegarde.
 - ▦ **Tableau des notes** : une ligne par note portant le supertag (ou un de ses descendants), une colonne par champ, tri par clic sur l'en-tête, filtre texte, clic sur une ligne pour ouvrir la note. Les données viennent de l'index des liens : le coffre n'est pas relu.
-- **Rôles** (cumulables) : « ⏳ Chronologique » associe un champ de début (et de fin) et fait apparaître les notes dans la **Frise** — voir [FRISE.md](FRISE.md). « 🗺️ Cartographique » : bientôt. Type de champ **Date souple** (⏳) : texte libre lu par la frise (« vers 1200 », « XIIe siècle »…).
+- **Rôles** (cumulables) : « ⏳ Chronologique » associe un champ de début (et de fin) et fait apparaître les notes dans la **Frise** — voir [FRISE.md](FRISE.md). « 🗺️ Cartographique » fait apparaître les notes sur la **Cartographie**, à la couleur du supertag, avec un filtre par supertag et une liste « À placer » ; la position est l'épingle de la note dans `.123ecriture/maps.json`, jamais le frontmatter — voir [CARTOGRAPHIE.md](CARTOGRAPHIE.md). Type de champ **Date souple** (⏳) : texte libre lu par la frise (« vers 1200 », « XIIe siècle »…).
 - Éditeur (PC) : les `#tags` qui portent un supertag prennent sa couleur, avec un soulignement pointillé discret.
 
 ## Bloc « fiche » (données des supertags)
@@ -48,7 +48,7 @@ Seules les clés qui sont des champs d'un supertag porté par la note sont dépl
 
 ## Raccourcis clavier (PC)
 
-Alt+1 à Alt+9 sautent aux sections dans l'ordre du menu, et **Alt+0** à la 10e. Ordre actuel : Notes, Graphique, Tables, Tâches, Calendrier, Frise, Occurrences, Supertags, Assistant (Alt+9), Paramètres (Alt+0). L'ajout de la section Supertags a décalé Assistant (Alt+8 → Alt+9) et Paramètres (Alt+9 → Alt+0) ; Alt+1 à Alt+7 sont inchangés.
+Alt+1 à Alt+9 sautent aux neuf premières sections dans l'ordre du menu, et **Alt+0** toujours à la dernière (Paramètres). Ordre actuel : Notes, Graphique, Tables, Tâches, Calendrier, Frise, Cartographie (Alt+7), Occurrences, Supertags (Alt+9), Assistant (sans chiffre : clic ou palette Ctrl/Cmd+K), Paramètres (Alt+0).
 
 ## Où c'est rangé
 
@@ -57,7 +57,7 @@ Alt+1 à Alt+9 sautent aux sections dans l'ordre du menu, et **Alt+0** à la 10e
 ```json
 { "version": 1, "supertags": [ { "id": "st-…", "name": "mage", "extends": "st-…", "color": "#7c6cf0", "icon": "🧙",
   "fields": [ { "id": "st-…", "name": "École", "type": "choice", "options": ["Feu", "Eau"], "default": "Feu" } ],
-  "roles": { "chronological": { "start": "<id du champ début>", "end": "<id du champ fin>" } } } ] }
+  "roles": { "chronological": { "start": "<id du champ début>", "end": "<id du champ fin>" }, "cartographic": {} } } ] }
 ```
 
 Le champ « roles » est facultatif (absent = aucun rôle) ; un rôle inconnu est conservé tel quel.
