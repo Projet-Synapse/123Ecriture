@@ -1995,6 +1995,28 @@ export function NotesScreen({
     [vault, withPathChange, updateOpenTabsAfterPathChange, updateLinksAfterRename, refreshTree, setContent],
   );
 
+  // Rangement suggéré des supertags (Propriétés) : sur CLIC seulement. Crée
+  // les dossiers manquants (arbre relu une fois), puis le déplacement
+  // habituel (liens mis à jour comme pour un renommage).
+  const moveActiveToFolder = useCallback(
+    async (folder: string) => {
+      const relPath = activeNoteRef.current?.relPath;
+      if (!vault || !relPath) return;
+      const fresh = await vault.listTree();
+      let parent = '';
+      for (const segment of folder.split('/')) {
+        const path = parent ? parent + '/' + segment : segment;
+        const found = findNodeByPath(fresh, path);
+        if (found && found.type !== 'folder') throw new Error('« ' + path + ' » existe déjà et n’est pas un dossier.');
+        if (!found) await vault.createFolder(segment, parent || undefined);
+        parent = path;
+      }
+      const node = findNodeByPath(fresh, relPath) ?? findNodeByPath(treeRef.current, relPath);
+      if (node) await performMove(node, folder);
+    },
+    [vault, performMove],
+  );
+
   const submitMove = useCallback(
     async (destinationRelPath?: string) => {
       if (!movingNode) return;
@@ -4325,6 +4347,7 @@ export function NotesScreen({
                             getContent={getContent}
                         tree={tree}
                         onOpenNote={openNoteByRelPath}
+                        onMoveToFolder={moveActiveToFolder}
                       />
                     ) : sidebarTab === 'supertags' ? (
                       <SupertagsPanel theme={theme} onOpenNote={openNoteByRelPath} onOpenTimeline={onRequestOpenTimeline} />
