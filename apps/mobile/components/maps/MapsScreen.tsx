@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 
 import { isImageFile } from '../../lib/files/imageFormats';
 import { mapsStore, newMapId, useMaps } from '../../lib/maps';
@@ -12,7 +12,9 @@ import { notify } from '../../lib/notify/notify';
 import { useVaults } from '../../lib/sync/VaultsContext';
 import type { Theme } from '../../theme';
 import { MapCanvas, type PinDisplay } from './MapView';
+import { MapLegend } from './MapLegend';
 import { PinStyleEditor, type PinStylePatch } from './PinStyleEditor';
+import { excerptOf } from '../../lib/maps/noteExcerpt';
 import { DEFAULT_PIN_COLOR } from '../../lib/maps/mapStyle';
 
 // ✒️ 123ECRITURE — components/maps/MapsScreen.tsx — la section 🗺️ Cartographie
@@ -35,6 +37,30 @@ type Props = { theme: Theme; onOpenNote: (relPath: string) => void };
 
 const now = () => new Date().toISOString();
 const PIN_COLOR = DEFAULT_PIN_COLOR;
+
+// Extraits de notes déjà lus (aperçu au survol, fiche) : une lecture par note.
+const excerptCache = new Map<string, string>();
+function useNoteExcerpt(relPath: string | null): string | null {
+  const [got, setGot] = useState<{ path: string; text: string } | null>(null);
+  useEffect(() => {
+    if (!relPath || excerptCache.has(relPath)) return;
+    let cancelled = false;
+    const vault = typeof window !== 'undefined' ? window.vault : undefined;
+    if (!vault) return;
+    vault.readNote(relPath).then(
+      (t) => {
+        excerptCache.set(relPath, excerptOf(t));
+        if (!cancelled) setGot({ path: relPath, text: excerptCache.get(relPath) ?? '' });
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [relPath]);
+  if (!relPath) return null;
+  return excerptCache.get(relPath) ?? (got && got.path === relPath ? got.text : null);
+}
 
 function flattenNotes(tree: readonly VaultTreeNode[], out: { relPath: string; name: string }[] = [], images?: Set<string>): { relPath: string; name: string }[] {
   for (const n of tree) {
@@ -64,6 +90,8 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
   const [dialog, setDialog] = useState<null | { kind: 'map' } | { kind: 'note'; rx: number; ry: number; pinId?: string }>(null);
   const [cardId, setCardId] = useState<string | null>(null);
   const [styling, setStyling] = useState(false);
+  const [hover, setHover] = useState<{ pin: PinDisplay; x: number; y: number } | null>(null);
+  const [mapBox, setMapBox] = useState({ w: 0, h: 0 });
   // Rôle « 🗺️ Cartographique » : couleur du supertag, filtre, « À placer ».
   const { file: stFile } = useSupertags();
   const index = useVaultLinkIndex();
@@ -126,6 +154,21 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
     return [...m.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
   }, [pins, specs]);
   const card = useMemo(() => (cardId ? (pins.find((p) => p.id === cardId) ?? null) : null), [pins, cardId]);
+  const specById = useMemo(() => new Map([...specs.values()].map((sp) => [sp.id, sp])), [specs]);
+  const legendIcons = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const p of pins) if (p.icon) m.set(p.icon, (m.get(p.icon) ?? 0) + 1);
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  }, [pins]);
+  const legendColors = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const p of pins) if (p.color && p.color !== p.autoColor) m.set(p.color, (m.get(p.color) ?? 0) + 1);
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  }, [pins]);
+  const toggleTag = useCallback((id: string) => setHidden((cur) => { const n = new Set(cur); if (n.has(id)) n.delete(id); else n.add(id); return n; }), []);
+  const onHoverPin = useCallback((p: PinDisplay | null, x: number, y: number) => setHover(p ? { pin: p, x, y } : null), []);
+  const hoverExcerpt = useNoteExcerpt(hover && !hover.pin.missing ? hover.pin.note : null);
+  const cardExcerpt = useNoteExcerpt(card && !card.missing ? card.note : null);
   const visiblePins = useMemo(() => (hidden.size ? pins.filter((p) => !p.tagId || !hidden.has(p.tagId)) : pins), [pins, hidden]);
 
   //////// 2. Actions ////////////////////////////////////////////////////////
@@ -146,13 +189,12 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
   );
   const onPinPress = useCallback(
     (p: PinDisplay) => {
-      // Souris : clic = ouvrir la note. Tactile : petite fiche (ouvrir, supprimer).
-      if (Platform.OS === 'web' && wide) {
-        if (!p.missing) onOpenNote(p.note);
-        else setCardId(p.id);
-      } else setCardId(p.id);
+      // Clic ou appui : la fiche (aperçu, Ouvrir / Modifier / Supprimer).
+      setHover(null);
+      setStyling(false);
+      setCardId(p.id);
     },
-    [onOpenNote, wide],
+    [],
   );
   const onPinMoved = useCallback((p: PinDisplay, rx: number, ry: number) => run((f) => updatePin(f, mapId, p.id, { x: rx, y: ry }, now())), [run, mapId]);
 
@@ -235,7 +277,7 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
         </ScrollView>
       )}
       <View style={[styles.body, { flexDirection: wide ? 'row' : 'column' }]}>
-        <View style={styles.flex1}>
+        <View style={styles.flex1} onLayout={(e) => setMapBox({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
           {!active ? (
             <View style={styles.empty}>
               <Text style={{ color: theme.textMuted, textAlign: 'center' }}>
@@ -247,7 +289,18 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
           ) : 'error' in shownImg ? (
             <View style={styles.empty}><Text style={{ color: theme.danger }}>{shownImg.error}</Text></View>
           ) : (
-            <MapCanvas theme={theme} uri={shownImg.uri} imgW={shownImg.w} imgH={shownImg.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAt} onPinPress={onPinPress} onPinMoved={onPinMoved} zoomCmd={zoomCmd} />
+            <MapCanvas theme={theme} uri={shownImg.uri} imgW={shownImg.w} imgH={shownImg.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAt} onPinPress={onPinPress} onPinMoved={onPinMoved} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} />
+          )}
+          {active && shownImg && !('error' in shownImg) && (
+            <MapLegend key={active.id} theme={theme} tags={tagChips} icons={legendIcons} colors={legendColors} hidden={hidden} onToggleTag={toggleTag} startOpen={wide} />
+          )}
+          {hover && !card && (
+            <View pointerEvents="none" style={[styles.preview, { left: Math.max(4, Math.min(hover.x + 14, mapBox.w - 264)), top: hover.y + 130 > mapBox.h ? Math.max(4, hover.y - 124) : hover.y + 14, backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }} numberOfLines={1}><Text style={{ color: hover.pin.color }}>{hover.pin.icon ?? '●'}</Text> {hover.pin.label || hover.pin.title}</Text>
+              {hover.pin.tagId && specById.get(hover.pin.tagId) && <Text style={{ color: theme.textMuted, fontSize: 11 }}>{specById.get(hover.pin.tagId)?.icon ?? ''} #{specById.get(hover.pin.tagId)?.name}</Text>}
+              <Text style={{ color: hover.pin.missing ? theme.danger : theme.text, fontSize: 12 }} numberOfLines={4}>{hover.pin.missing ? 'Note introuvable : ' + hover.pin.note : (hoverExcerpt ?? '…') || '(note vide)'}</Text>
+              <Text style={{ color: theme.textMuted, fontSize: 10 }}>Clic : fiche</Text>
+            </View>
           )}
           {wide && active && shownImg && !('error' in shownImg) && (
             <Text pointerEvents="none" style={[styles.hint, { color: theme.textMuted, backgroundColor: theme.surface + 'cc' }]}>
@@ -290,14 +343,19 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
       {card && (
         <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <Text style={{ color: theme.text, fontWeight: '700' }} numberOfLines={2}>{card.icon ?? '📍'} {card.title}</Text>
-          {card.missing && <Text style={{ color: theme.danger, fontSize: 12 }}>Note introuvable : {card.note}</Text>}
+          {card.tagId && specById.get(card.tagId) && <Text style={{ color: theme.textMuted, fontSize: 12 }}>{specById.get(card.tagId)?.icon ?? ''} #{specById.get(card.tagId)?.name}</Text>}
+          {card.missing ? <Text style={{ color: theme.danger, fontSize: 12 }}>Note introuvable : {card.note}</Text> : <Text style={{ color: theme.text, fontSize: 12 }} numberOfLines={styling ? 2 : 5}>{(cardExcerpt ?? '…') || '(note vide)'}</Text>}
           <View style={styles.cardRow}>
-            {!card.missing && <Pressable onPress={() => { onOpenNote(card.note); setCardId(null); }} style={[styles.btn, { borderColor: theme.accent }]}><Text style={{ color: theme.accent, fontSize: 12 }}>Ouvrir la note</Text></Pressable>}
-            <Pressable onPress={() => { setDialog({ kind: 'note', rx: card.x, ry: card.y, pinId: card.id }); setCardId(null); }} style={btn}><Text style={{ color: theme.text, fontSize: 12 }}>Changer de note</Text></Pressable>
-            <Pressable onPress={() => { run((f) => removePin(f, mapId, card.id, now())); setCardId(null); }} style={btn}><Text style={{ color: theme.danger, fontSize: 12 }}>Supprimer</Text></Pressable>
-            <Pressable onPress={() => setStyling((x) => !x)} style={[styles.btn, { borderColor: styling ? theme.accent : theme.border }]} accessibilityLabel="Apparence de l’épingle"><Text style={{ color: theme.text, fontSize: 12 }}>🎨 Apparence</Text></Pressable>
-            <Pressable onPress={() => setCardId(null)} style={btn}><Text style={{ color: theme.textMuted, fontSize: 12 }}>Fermer</Text></Pressable>
+            {!card.missing && <Pressable onPress={() => { onOpenNote(card.note); setCardId(null); }} style={[styles.btn, { borderColor: theme.accent }]} accessibilityLabel="Ouvrir la note"><Text style={{ color: theme.accent, fontSize: 12 }}>Ouvrir</Text></Pressable>}
+            <Pressable onPress={() => setStyling((x) => !x)} style={[styles.btn, { borderColor: styling ? theme.accent : theme.border, backgroundColor: styling ? theme.accent + '22' : 'transparent' }]} accessibilityLabel="Modifier l’épingle"><Text style={{ color: theme.text, fontSize: 12 }}>✎ Modifier</Text></Pressable>
+            <Pressable onPress={() => { run((f) => removePin(f, mapId, card.id, now())); setCardId(null); }} style={btn} accessibilityLabel="Supprimer l’épingle"><Text style={{ color: theme.danger, fontSize: 12 }}>Supprimer</Text></Pressable>
+            <Pressable onPress={() => setCardId(null)} style={btn} accessibilityLabel="Fermer la fiche"><Text style={{ color: theme.textMuted, fontSize: 12 }}>Fermer</Text></Pressable>
           </View>
+          {styling && (
+            <View style={styles.cardRow}>
+              <Pressable onPress={() => { setDialog({ kind: 'note', rx: card.x, ry: card.y, pinId: card.id }); setCardId(null); }} style={btn}><Text style={{ color: theme.text, fontSize: 12 }}>Changer de note</Text></Pressable>
+            </View>
+          )}
           {styling && <PinStyleEditor theme={theme} pin={card} autoColor={card.autoColor ?? PIN_COLOR} onChange={(patch: PinStylePatch) => run((f) => updatePin(f, mapId, card.id, patch, now()))} />}
         </View>
       )}
@@ -408,6 +466,7 @@ const styles = StyleSheet.create({
   sideWide: { width: 220, flexGrow: 0, borderLeftWidth: 1 },
   sideNarrow: { maxHeight: 130, flexGrow: 0, borderTopWidth: 1 },
   pinRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 3 },
+  preview: { position: 'absolute', width: 250, borderWidth: 1, borderRadius: 8, padding: 8, gap: 2, elevation: 4 },
   card: { position: 'absolute', left: 12, right: 12, bottom: 12, borderWidth: 1, borderRadius: 8, padding: 10, gap: 4, elevation: 4 },
   cardRow: { flexDirection: 'row', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 },
   overlay: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: '#00000066', alignItems: 'center', justifyContent: 'center', padding: 16 },

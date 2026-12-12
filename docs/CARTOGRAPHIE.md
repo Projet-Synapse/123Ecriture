@@ -73,6 +73,18 @@ Les étiquettes gardent la même taille quel que soit le zoom. Quand elles se ch
 
 Stockage : champs facultatifs de l'épingle dans .123ecriture/maps.json (icon, color, shape, size, labelMode), absents tant qu'on garde la valeur par défaut. Les anciennes versions de l'app les ignorent ; une valeur invalide est retirée à la lecture. Rien n'est écrit dans le frontmatter. Les couleurs sont calculées (mixHex, inkOn pour la couleur de l'icône), sans color-mix.
 
+## Fiche, aperçu au survol et légende
+
+- **Survol (souris, sur PC)** : passer sur une épingle affiche un aperçu, avec son nom, son supertag 🗺️ Cartographique et le début de la note liée (frontmatter, titres et liens retirés). La note n'est lue qu'une fois, puis gardée en mémoire.
+- **Clic ou appui** sur une épingle : la **fiche**. Elle reprend le même aperçu, avec les boutons :
+  - **Ouvrir** ouvre la note ;
+  - **✎ Modifier** affiche Changer de note et l'apparence ;
+  - **Supprimer** retire l'épingle ;
+  - **Fermer**.
+
+  Sur PC, un clic n'ouvre donc plus directement la note.
+- **Légende** (en haut à gauche de la carte, repliable avec ▸/▾) : elle liste les supertags présents avec leur icône, leur couleur et leur nombre, ainsi que les icônes et les couleurs propres utilisées. Un appui sur un supertag le masque ou l'affiche, comme les pastilles. Elle est dépliée par défaut sur grand écran et repliée sur téléphone.
+
 ## Limites
 
 - Une épingle = une note ; pas d'étiquette libre, d'icône ni de couleur par épingle (hors couleur du supertag).
