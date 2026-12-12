@@ -90,6 +90,10 @@ export function validateConfigText(relPath: string, text: string): ConfigGuardRe
     if (!isPlainObject(value) || !Array.isArray(value.supertags)) return { ok: false, reason: 'supertags.json sans tableau « supertags »' };
     const bad = value.supertags.findIndex((t) => !isPlainObject(t) || typeof t.id !== 'string' || !t.id || typeof t.name !== 'string');
     if (bad >= 0) return { ok: false, reason: `supertag n°${bad + 1} sans id ou nom` };
+  } else if (relPath === '.123ecriture/maps.json') {
+    if (!isPlainObject(value) || !Array.isArray(value.maps)) return { ok: false, reason: 'maps.json sans tableau « maps »' };
+    const bad = value.maps.findIndex((m) => !isPlainObject(m) || typeof m.id !== 'string' || !m.id || typeof m.image !== 'string');
+    if (bad >= 0) return { ok: false, reason: 'carte n°' + (bad + 1) + ' sans id ou image' };
   } else if (relPath === '.123ecriture/ellie-setup.json') {
     if (!isPlainObject(value) || (value.harnesses !== undefined && !Array.isArray(value.harnesses))) return { ok: false, reason: 'ellie-setup.json : « harnesses » doit être un tableau' };
     const bad = (value.harnesses as unknown[] | undefined)?.findIndex((h) => !isPlainObject(h) || typeof h.id !== 'string' || !h.id || typeof h.name !== 'string') ?? -1;
