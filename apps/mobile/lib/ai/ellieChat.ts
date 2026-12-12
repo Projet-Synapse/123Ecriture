@@ -412,6 +412,8 @@ export async function runEllieTurn(options: {
   let calls = 0;
   let strayNoticed = false;
   let lastRoundCalls = 0;
+  // Des outils (natifs ou consignes texte) ont-ils été proposés au modèle lors de la dernière requête ?
+  let toolsOffered = false;
   let repeats = 0;
   let toolChars = 0;
   let callSeq = 0;
@@ -424,6 +426,7 @@ export async function runEllieTurn(options: {
   let last: EllieChatDelta = { content: '', toolCalls: [] as EllieToolCall[], thinking: '' };
   for (let round = 0; round < ELLIE_MAX_TOOL_CALLS + ELLIE_MAX_REPEATS + 2; round += 1) {
     const toolsAllowed = useTools && wrapUp === null;
+    toolsOffered = toolsAllowed;
     currentThinking = '';
     live.reasoningLive = false;
     // Jusqu'à 3 tentatives : repli « sans raisonnement » puis « sans outils natifs ».
@@ -559,14 +562,14 @@ export async function runEllieTurn(options: {
   let finalContent = stripStrayToolCalls(last.content);
   // Rien d'exécuté alors que la réponse annonce une action, ou que l'appel a été
   // effacé / est illisible : on le DIT (avant : bulle muette qui s'arrête sur « : »).
-  if (useTools && lastRoundCalls === 0 && wrapUp === null) {
+  if (toolsOffered && lastRoundCalls === 0) {
     const raw = last.content.trim();
     if (last.finishReason === 'tool_calls') {
       notices.push(`Le serveur annonce un appel d’outil (finish_reason « tool_calls ») mais n’en a transmis aucun lisible. Avec Open WebUI : réglage du modèle → Appel de fonction : « Natif », et ne pas attacher d’outils serveur au modèle.`);
     } else if (raw && finalContent !== raw) {
       notices.push(`Le modèle a écrit un appel d’outil que l’Assistant n’a pas pu lire (« ${raw.slice(raw.length > 160 ? raw.length - 160 : 0).replace(/\s+/g, ' ')} »). Aucun outil n’a été exécuté.`);
     } else if (/[:：]\s*$/.test(finalContent)) {
-      notices.push('La réponse s’arrête sur une annonce d’action (« … : ») sans nouvel appel d’outil reçu : le serveur n’a probablement pas transmis l’appel du modèle.');
+      notices.push('L’assistant semblait annoncer une action, mais aucun appel d’outil n’a été reçu. Le serveur n’a peut-être pas transmis l’appel : voir docs/ellie.md (Open WebUI).');
     } else if (!finalContent && live.steps.length === 0) {
       notices.push('Le serveur a renvoyé une réponse vide (ni texte, ni appel d’outil lisible).');
     }

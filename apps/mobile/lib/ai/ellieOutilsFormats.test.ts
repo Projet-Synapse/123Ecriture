@@ -197,12 +197,33 @@ describe('Murphy : tours', () => {
   it('G1 Open WebUI avale l’appel : texte puis finish_reason stop', async () => {
     const o = await run([sse(delta({ content: 'Je teste.\nTester l’accès direct :' }), delta({}, 'stop'))]);
     show('G1', o);
-    expect(o.steps).toHaveLength(0); expect(o.notices.join()).toMatch(/annonce d’action/);
+    expect(o.steps).toHaveLength(0); expect(o.notices.join()).toMatch(/semblait annoncer une action/);
   });
   it('G2 flux sans contenu : événements non standard Open WebUI', async () => {
     const o = await run([sse({ event: 'status', data: { description: 'Using tool' } }, { sources: [] }, { selected_model_id: 'x' }, delta({}, 'stop'))]);
     show('G2', o);
     expect(o.notices.join()).toMatch(/réponse vide/);
+  });
+  it('G3 sans outil envoyé (outils tous coupés / tour sans outils) : pas d’avertissement « annonce »', async () => {
+    const { deps } = vault(gw());
+    const { http, sent } = server([sse(delta({ content: 'Voici :' }, 'stop'))]);
+    const result = await runEllieTurn({
+      settings: owui, gateway: gw(), history: [], userText: 'x', includeNote: false, note: null, http, vault: deps, useTools: false,
+    });
+    expect(sent[0].body.tools).toBeUndefined();
+    expect(result.content).toBe('Voici :');
+    expect(result.notices.join()).not.toMatch(/annoncer une action/);
+  });
+  it('G4 outils envoyés, réponse normale qui ne finit pas par « : » : aucun avertissement', async () => {
+    const o = await run([sse(delta({ content: 'Rien à lire ici.' }, 'stop'))]);
+    expect(o.notices).toEqual([]);
+  });
+  it('G5 outils envoyés, aucun appel, réponse qui finit par « : » : avertissement doux', async () => {
+    const { deps } = vault(gw());
+    const { http, sent } = server([sse(delta({ content: 'Je regarde :' }, 'stop'))]);
+    const result = await runEllieTurn({ settings: owui, gateway: gw(), history: [], userText: 'x', includeNote: false, note: null, http, vault: deps });
+    expect(sent[0].body.tools?.length).toBeGreaterThan(0);
+    expect(result.notices).toContain('L’assistant semblait annoncer une action, mais aucun appel d’outil n’a été reçu. Le serveur n’a peut-être pas transmis l’appel : voir docs/ellie.md (Open WebUI).');
   });
   it('H1 permission read=deny : visible ?', async () => {
     const o = await run([sse(delta({ tool_calls: [{ index: 0, id: 'c0', function: { name: 'read_file', arguments: JSON.stringify({ path: "0. ⚙️ BASE/Règles.md" }) } }] }, 'tool_calls')), FOLLOW],
@@ -216,6 +237,6 @@ describe('Murphy : tours', () => {
       sse(delta({ content: 'Refus de l’app. Tester l’accès direct :' }, 'stop'))],
       gw({ permissions: { ...DEFAULT_AI_GATEWAY.permissions, read: 'deny' } }));
     show('H2', o);
-    expect(o.notices.join()).toMatch(/annonce d’action/);
+    expect(o.notices.join()).toMatch(/semblait annoncer une action/);
   });
 });
