@@ -2,6 +2,7 @@ import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate
 import { EditorState, StateField } from '@codemirror/state';
 
 import { isImageEmbedTarget } from '../notes/embedResolution';
+import { ficheCardField, findRenderedFiche } from './ficheWidget';
 import { unsupportedImageMessage, withImageMime } from '../files/imageFormats';
 import {
   calloutAccent,
@@ -426,8 +427,11 @@ function buildDecorations(view: EditorView, colors: LivePreviewColors, callbacks
   // correspondances internes redeviennent actives comme partout.
   const renderedTables = findRenderedTables(view.state);
   const touches = (from: number, to: number) => selectionTouchesInclusive(view, from, to);
+  // Fiche des supertags rendue en carte (lib/editor/ficheWidget) : même règle.
+  const renderedFiche = findRenderedFiche(view.state);
   const insideRenderedTable = (from: number, to: number): boolean =>
-    renderedTables.some((block) => from < block.to && to > block.from);
+    renderedTables.some((block) => from < block.to && to > block.from) ||
+    (renderedFiche !== null && from < renderedFiche.to && to > renderedFiche.from);
 
   for (const match of matches) {
     if (insideRenderedTable(match.from, match.to)) continue;
@@ -587,6 +591,8 @@ export function createLivePreviewExtension(
   });
   return [
     tableField,
+    // Carte de la fiche 123-fiche (lib/editor/ficheWidget).
+    ficheCardField(colors, callbacks.onOpenWikilink),
     ViewPlugin.fromClass(
       class {
         decorations: DecorationSet;
