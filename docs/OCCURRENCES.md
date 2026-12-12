@@ -3,6 +3,11 @@
 Dictionnaire personnel de mots (personnages, lieux, notions…) stocké dans `.123ecriture/occurrences.json` (synchronisé, fusion par `id`).
 Code : `apps/mobile/lib/occurrences/`, `lib/editor/occurrence*.ts`, `lib/mentions/`, `components/OccurrencesPanel.tsx`.
 
+## Où les consulter
+
+- Section **🔤 Occurrences** du menu principal (gauche sur PC, barre de sections sur mobile) : recherche, liste, fiche, mentions non liées.
+- Aussi l'onglet 🔤 de la barre latérale droite de Notes (bouton ◀), à côté de ＃ Supertags.
+
 ## Écrire une occurrence dans une note
 
 Syntaxe : `{{mot}}` (rendue en pastille en Live Preview). La commande slash « Occurrence » insère `{{}}`.
