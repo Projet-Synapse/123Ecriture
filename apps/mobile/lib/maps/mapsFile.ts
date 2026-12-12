@@ -1,0 +1,173 @@
+// ✒️ 123ECRITURE — lib/maps/mapsFile.ts — cartes du coffre et leurs épingles (pur)
+//////////////////////////////////////////////////////////////////////////////
+//
+// Une CARTE est une image du coffre (monde imaginaire, pas le monde réel)
+// déclarée comme carte ; une ÉPINGLE est un point de cette image qui
+// renvoie à une note. Tout est rangé dans `.123ecriture/maps.json`
+// (caché, synchronisé, comme supertags.json) :
+//
+//   { "version": 1, "maps": [ { "id", "name", "image": "Cartes/monde.png",
+//       "width", "height", "updatedAt",
+//       "pins": [ { "id", "x": 0.42, "y": 0.37, "note": "Lieux/Port.md",
+//                   "label"?, "updatedAt" } ] } ] }
+//
+// Pourquoi un fichier de config et pas le frontmatter : une épingle
+// appartient à une CARTE (une note peut être épinglée sur plusieurs cartes,
+// ou à plusieurs endroits) ; déplacer une épingle ne réécrit aucune note
+// (aucun conflit de synchro sur le texte, aucune date de modification
+// changée) ; et la carte s'affiche sans relire le coffre.
+// Coordonnées RELATIVES à l'image (0..1) : changer la résolution de
+// l'image (même dessin) ne décale pas les épingles.
+//
+// SOMMAIRE :
+//   1. Types et constantes
+//   2. Lecture tolérante / écriture stable
+//   3. Opérations (cartes, épingles)
+//   4. Fusion de synchro sans base commune
+//
+//////////////////////////////////////////////////////////////////////////////
+
+//////// 1. Types et constantes //////////////////////////////////////////////
+
+export const MAPS_PATH = '.123ecriture/maps.json';
+export const MAPS_VERSION = 1;
+
+export type MapPin = { id: string; x: number; y: number; note: string; label?: string; updatedAt?: string };
+export type VaultMap = { id: string; name: string; image: string; width?: number; height?: number; updatedAt?: string; pins: MapPin[] };
+export type MapsFile = { version: number; maps: VaultMap[] };
+
+export const EMPTY_MAPS: MapsFile = { version: MAPS_VERSION, maps: [] };
+
+//////// 2. Lecture tolérante / écriture stable ///////////////////////////////
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const clamp01 = (n: number) => (n < 0 ? 0 : n > 1 ? 1 : n);
+
+function normalizePin(v: unknown): MapPin | null {
+  if (!isObj(v) || typeof v.id !== 'string' || !v.id || typeof v.note !== 'string') return null;
+  const x = Number(v.x);
+  const y = Number(v.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  // Clés inconnues conservées (version future de l'app).
+  const out: MapPin = { ...(v as Record<string, unknown>), id: v.id, x: clamp01(x), y: clamp01(y), note: v.note } as MapPin;
+  if (typeof v.label !== 'string' || !v.label) delete out.label;
+  return out;
+}
+
+function normalizeMap(v: unknown): VaultMap | null {
+  if (!isObj(v) || typeof v.id !== 'string' || !v.id || typeof v.image !== 'string' || !v.image) return null;
+  const pins = Array.isArray(v.pins) ? v.pins.map(normalizePin).filter((p): p is MapPin => p !== null) : [];
+  const name = typeof v.name === 'string' && v.name.trim() ? v.name : baseName(v.image);
+  return { ...(v as Record<string, unknown>), id: v.id, name, image: v.image, pins } as VaultMap;
+}
+
+export function normalizeMapsFile(value: unknown): MapsFile {
+  if (!isObj(value) || !Array.isArray(value.maps)) return EMPTY_MAPS;
+  const seen = new Set<string>();
+  const maps: VaultMap[] = [];
+  for (const raw of value.maps) {
+    const m = normalizeMap(raw);
+    if (!m || seen.has(m.id)) continue;
+    seen.add(m.id);
+    maps.push(m);
+  }
+  return { ...(value as Record<string, unknown>), version: typeof value.version === 'number' ? value.version : MAPS_VERSION, maps } as MapsFile;
+}
+
+export function parseMapsText(text: string | null | undefined): { file: MapsFile; ok: boolean } {
+  if (text === null || text === undefined || text.trim() === '') return { file: EMPTY_MAPS, ok: true };
+  try {
+    const v = JSON.parse(text) as unknown;
+    if (!isObj(v) || !Array.isArray(v.maps)) return { file: EMPTY_MAPS, ok: false };
+    return { file: normalizeMapsFile(v), ok: true };
+  } catch {
+    return { file: EMPTY_MAPS, ok: false };
+  }
+}
+
+export function serializeMapsFile(file: MapsFile): string {
+  return JSON.stringify(file, null, 2) + '\n';
+}
+
+export function baseName(relPath: string): string {
+  const f = relPath.split('/').pop() ?? relPath;
+  return f.replace(/\.[^.]+$/, '');
+}
+
+//////// 3. Opérations (cartes, épingles) ///////////////////////////////////////
+
+const touch = <T extends { updatedAt?: string }>(o: T, now: string): T => ({ ...o, updatedAt: now });
+
+export function addMap(file: MapsFile, map: { id: string; name: string; image: string; width?: number; height?: number }, now: string): MapsFile {
+  if (file.maps.some((m) => m.image === map.image)) throw new Error('Cette image est déjà une carte.');
+  const name = map.name.trim() || baseName(map.image);
+  return { ...file, maps: [...file.maps, { ...map, name, pins: [], updatedAt: now }] };
+}
+
+export function updateMap(file: MapsFile, id: string, patch: Partial<Pick<VaultMap, 'name' | 'width' | 'height'>>, now: string): MapsFile {
+  return { ...file, maps: file.maps.map((m) => (m.id === id ? touch({ ...m, ...patch, name: (patch.name ?? m.name).trim() || m.name }, now) : m)) };
+}
+
+// Retirer une carte ne supprime ni l'image ni les notes.
+export function removeMap(file: MapsFile, id: string): MapsFile {
+  return { ...file, maps: file.maps.filter((m) => m.id !== id) };
+}
+
+export function addPin(file: MapsFile, mapId: string, pin: Omit<MapPin, 'updatedAt'>, now: string): MapsFile {
+  const p = { ...pin, x: clamp01(pin.x), y: clamp01(pin.y), updatedAt: now };
+  return { ...file, maps: file.maps.map((m) => (m.id === mapId ? touch({ ...m, pins: [...m.pins, p] }, now) : m)) };
+}
+
+export function updatePin(file: MapsFile, mapId: string, pinId: string, patch: Partial<Omit<MapPin, 'id'>>, now: string): MapsFile {
+  return {
+    ...file,
+    maps: file.maps.map((m) =>
+      m.id !== mapId
+        ? m
+        : touch({ ...m, pins: m.pins.map((p) => (p.id === pinId ? touch({ ...p, ...patch, x: clamp01(patch.x ?? p.x), y: clamp01(patch.y ?? p.y) }, now) : p)) }, now),
+    ),
+  };
+}
+
+export function removePin(file: MapsFile, mapId: string, pinId: string, now: string): MapsFile {
+  return { ...file, maps: file.maps.map((m) => (m.id === mapId ? touch({ ...m, pins: m.pins.filter((p) => p.id !== pinId) }, now) : m)) };
+}
+
+//////// 4. Fusion de synchro sans base commune ///////////////////////////////
+
+// Pas de base fiable : union par carte, et pour une même carte union des
+// épingles par id ; pour un même élément, le plus récemment modifié gagne
+// (`updatedAt`), sinon le côté `newer`. Une épingle supprimée sur un
+// appareil peut revenir, mais rien n'est perdu (même règle que supertags).
+const stamp = (o: { updatedAt?: string }) => (o.updatedAt ? Date.parse(o.updatedAt) : NaN);
+function pick<T extends { updatedAt?: string }>(l: T, r: T, newer: 'local' | 'remote'): T {
+  const tl = stamp(l);
+  const tr = stamp(r);
+  if (Number.isFinite(tl) && Number.isFinite(tr) && tl !== tr) return tl > tr ? l : r;
+  return newer === 'local' ? l : r;
+}
+function unionById<T extends { id: string; updatedAt?: string }>(local: T[], remote: T[], newer: 'local' | 'remote', mergeItem?: (l: T, r: T, w: T) => T): T[] {
+  const lById = new Map(local.map((x) => [x.id, x]));
+  const done = new Set<string>();
+  const out: T[] = [];
+  for (const r of remote) {
+    done.add(r.id);
+    const l = lById.get(r.id);
+    if (!l) out.push(r);
+    else {
+      const w = pick(l, r, newer);
+      out.push(mergeItem ? mergeItem(l, r, w) : w);
+    }
+  }
+  for (const l of local) if (!done.has(l.id)) out.push(l);
+  return out;
+}
+
+export function mergeMapsWithoutBase(localText: string, remoteText: string, newer: 'local' | 'remote'): string | null {
+  const l = parseMapsText(localText);
+  const r = parseMapsText(remoteText);
+  if (!l.ok || !r.ok) return null;
+  const maps = unionById(l.file.maps, r.file.maps, newer, (lm, rm, w) => ({ ...w, pins: unionById(lm.pins, rm.pins, newer) }));
+  const winner = newer === 'local' ? l.file : r.file;
+  return serializeMapsFile({ ...winner, maps });
+}

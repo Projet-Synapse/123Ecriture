@@ -3,6 +3,7 @@ import { ELLIE_CONVERSATIONS_FILE, mergeEllieConversationsText } from './ellieMe
 import { ELLIE_SETUP_PATH, mergeEllieSetupWithoutBase } from '../ai/ellieSetupFile';
 import { SUPERTAGS_PATH } from '../supertags/supertags';
 import { mergeSupertagsWithoutBase } from '../supertags/supertagsMerge';
+import { MAPS_PATH, mergeMapsWithoutBase } from '../maps/mapsFile';
 // ✒️ 123ECRITURE — lib/sync/configMerge.ts — fusion STRUCTURÉE des fichiers de configuration
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -31,6 +32,7 @@ export const STRUCTURED_CONFIG_FILES = [
   '.123ecriture/events.json',
   '.123ecriture/properties.json',
   SUPERTAGS_PATH,
+  MAPS_PATH,
   '.123ecriture/occurrences.json',
   '.123ecriture/preferences.json',
   ELLIE_CONVERSATIONS_FILE,
@@ -218,6 +220,16 @@ export function mergeConfigJson(baseText: string | null, localText: string, remo
   // que « le plus récent écrase tout ».
   if (!b.ok && relPath === SUPERTAGS_PATH) {
     const text = mergeSupertagsWithoutBase(localText, remoteText, newer);
+    if (text !== null) {
+      const value = JSON.parse(text) as unknown;
+      if (deepEqual(value, r.value)) return { kind: 'merged', text: remoteText, value };
+      if (deepEqual(value, l.value)) return { kind: 'merged', text: localText, value };
+      return { kind: 'merged', text, value };
+    }
+  }
+  // Cartes sans base : union par carte puis par épingle (mapsFile.ts).
+  if (!b.ok && relPath === MAPS_PATH) {
+    const text = mergeMapsWithoutBase(localText, remoteText, newer);
     if (text !== null) {
       const value = JSON.parse(text) as unknown;
       if (deepEqual(value, r.value)) return { kind: 'merged', text: remoteText, value };

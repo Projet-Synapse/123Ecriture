@@ -1,6 +1,7 @@
 import { installedAppVersion } from '../updaterAndroid';
 import { reloadEllieSetup } from '../ai/ellieSetupState';
 import { reloadSupertags } from '../supertags';
+import { reloadMaps } from '../maps';
 import { checkAppUpdate, hydrateSyncSettings, loadSyncSettings, subscribeSyncSettings, type SyncSettings } from './syncSettings';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
@@ -330,6 +331,7 @@ export function SyncStatusProvider({ children }: { children: ReactNode }) {
         reloadVaultAppearance();
         reloadVaultPreferences();
         reloadSupertags();
+        reloadMaps();
         reloadEllieSetup();
       }
       // v0.4.29 : annoncer aux autres appareils du compte qu'un cycle a
