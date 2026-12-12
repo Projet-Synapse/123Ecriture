@@ -196,7 +196,7 @@ export function AppShell({
       // partout dans l'app. Ctrl+K (palette) reste le chemin "aller à…"
       // en deux temps.
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-        const index = sectionIndexFromKey(event.key);
+        const index = sectionIndexFromKey(event.key, sections.length);
         const section = index >= 0 ? sections[index] : undefined;
         if (section) {
           event.preventDefault();
@@ -225,7 +225,7 @@ export function AppShell({
           narrow ? styles.navItemNarrow : styles.navItemWide,
           isActive && { backgroundColor: `${theme.accent}22` },
         ]}
-        accessibilityLabel={sectionShortcutKey(index) ? `${section.label} (Alt+${sectionShortcutKey(index)})` : section.label}
+        accessibilityLabel={sectionShortcutKey(index, sections.length) ? `${section.label} (Alt+${sectionShortcutKey(index, sections.length)})` : section.label}
         accessibilityRole="button"
         accessibilityState={{ selected: isActive }}
       >
