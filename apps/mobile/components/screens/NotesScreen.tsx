@@ -223,6 +223,8 @@ type Props = {
   // la vue graphique ; le focus sur la note est déjà enregistré (réglages du
   // graphe), App.tsx n'a plus qu'à changer d'écran.
   onRequestOpenGraph?: () => void;
+  // Ouvre la Frise, filtrée sur un supertag (bouton ⏳ de l'onglet Supertags).
+  onRequestOpenTimeline?: (supertagId?: string) => void;
   // Enregistre "Nouvelle note"/"Nouveau dossier" auprès de App.tsx pour que
   // CommandPalette.tsx (Ctrl/Cmd+K, monté dans AppShell.tsx — donc HORS de
   // cet écran) puisse les déclencher quand Notes est l'écran actif. Solution
@@ -280,6 +282,7 @@ export function NotesScreen({
   onRequestOpenTask,
   onRequestOpenCalendarDate,
   onRequestOpenGraph,
+  onRequestOpenTimeline,
   onRegisterActions,
 }: Props = {}) {
   const {
@@ -4209,7 +4212,7 @@ export function NotesScreen({
                         tree={tree}
                       />
                     ) : sidebarTab === 'supertags' ? (
-                      <SupertagsPanel theme={theme} onOpenNote={openNoteByRelPath} />
+                      <SupertagsPanel theme={theme} onOpenNote={openNoteByRelPath} onOpenTimeline={onRequestOpenTimeline} />
                     ) : sidebarTab === 'outline' ? (
                       // Plan de la note (v0.4.44) : titres cliquables = saut
                       // dans l'éditeur (Source/Intermédiaire via l'EditorView ;

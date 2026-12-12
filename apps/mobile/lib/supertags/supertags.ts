@@ -47,14 +47,15 @@ import type { FormulaContext } from '../properties/formulas/expression';
 export const SUPERTAGS_PATH = '.123ecriture/supertags.json';
 export const SUPERTAGS_VERSION = 1;
 
-export type SupertagFieldType = 'text' | 'number' | 'date' | 'checkbox' | 'choice' | 'list' | 'link' | 'formula';
+export type SupertagFieldType = 'text' | 'number' | 'date' | 'flexdate' | 'checkbox' | 'choice' | 'list' | 'link' | 'formula';
 
-export const FIELD_TYPES: SupertagFieldType[] = ['text', 'number', 'date', 'checkbox', 'choice', 'list', 'link', 'formula'];
+export const FIELD_TYPES: SupertagFieldType[] = ['text', 'number', 'date', 'flexdate', 'checkbox', 'choice', 'list', 'link', 'formula'];
 
 export const FIELD_TYPE_LABELS: Record<SupertagFieldType, string> = {
   text: 'Texte',
   number: 'Nombre',
   date: 'Date',
+  flexdate: 'Date souple',
   checkbox: 'Case à cocher',
   choice: 'Choix',
   list: 'Liste',
@@ -66,6 +67,7 @@ export const FIELD_TYPE_ICONS: Record<SupertagFieldType, string> = {
   text: '≡',
   number: '#',
   date: '📅',
+  flexdate: '⏳',
   checkbox: '☑',
   choice: '🔘',
   list: '☰',
@@ -86,6 +88,24 @@ export type SupertagField = {
   formula?: string;
 };
 
+// RÔLES d'un supertag (cumulables) : ce que l'app fait des notes qui le
+// portent en plus des champs. Chaque rôle associe des CHAMPS existants (par
+// id de champ, hérités compris) à un usage. Absent = aucun rôle (fichiers
+// d'avant les rôles). Un rôle inconnu (version plus récente de l'app) est
+// conservé tel quel à la lecture.
+//   • chronological : la note apparaît dans la Frise (start obligatoire
+//     pour apparaître, end facultatif → période) ;
+//   • cartographic : réservé à la future carte (structure seulement).
+export type ChronoRoleConfig = { start?: string; end?: string };
+export type CartoRoleConfig = { place?: string };
+export type RoleConfig = { [key: string]: string | undefined };
+export type SupertagRoles = { chronological?: ChronoRoleConfig; cartographic?: CartoRoleConfig; [role: string]: RoleConfig | undefined };
+export type SupertagRoleId = 'chronological' | 'cartographic';
+export const ROLE_LABELS: Record<SupertagRoleId, { icon: string; label: string; available: boolean }> = {
+  chronological: { icon: '⏳', label: 'Chronologique', available: true },
+  cartographic: { icon: '🗺️', label: 'Cartographique', available: false },
+};
+
 export type Supertag = {
   id: string;
   // Nom du tag, sans `#` (affiché tel qu'écrit, comparé sans casse).
@@ -94,6 +114,7 @@ export type Supertag = {
   color?: string;
   icon?: string;
   fields: SupertagField[];
+  roles?: SupertagRoles;
   updatedAt?: string;
 };
 
@@ -143,6 +164,22 @@ function normalizeField(raw: unknown): SupertagField | null {
   return field;
 }
 
+// Rôles : objet { rôle: { clé: id de champ } } ; seules les valeurs texte
+// sont gardées. Un rôle sans configuration reste ACTIF (objet vide).
+function normalizeRoles(raw: unknown): SupertagRoles | undefined {
+  if (!isObj(raw)) return undefined;
+  const out: SupertagRoles = {};
+  let any = false;
+  for (const [role, cfg] of Object.entries(raw)) {
+    if (!isObj(cfg)) continue;
+    const clean: RoleConfig = {};
+    for (const [k, v] of Object.entries(cfg)) if (typeof v === 'string' && v) clean[k] = v;
+    out[role] = clean;
+    any = true;
+  }
+  return any ? out : undefined;
+}
+
 function normalizeSupertag(raw: unknown): Supertag | null {
   if (!isObj(raw)) return null;
   const id = typeof raw.id === 'string' && raw.id ? raw.id : null;
@@ -160,6 +197,8 @@ function normalizeSupertag(raw: unknown): Supertag | null {
   if (typeof raw.extends === 'string' && raw.extends && raw.extends !== id) tag.extends = raw.extends;
   if (typeof raw.color === 'string' && raw.color.trim()) tag.color = raw.color.trim();
   if (typeof raw.icon === 'string' && raw.icon.trim()) tag.icon = raw.icon.trim();
+  const roles = normalizeRoles(raw.roles);
+  if (roles) tag.roles = roles;
   if (typeof raw.updatedAt === 'string') tag.updatedAt = raw.updatedAt;
   return tag;
 }
@@ -316,6 +355,9 @@ const FIELD_PROPERTY_TYPE: Record<SupertagFieldType, PropertyType> = {
   text: 'text',
   number: 'text',
   date: 'date',
+  // Date souple (« vers 1200 », « 1200-05 », « XIIe siècle »…) : texte libre,
+  // lu par la frise (lib/timeline/flexDate.ts).
+  flexdate: 'text',
   checkbox: 'checkbox',
   choice: 'options',
   list: 'list',
@@ -561,4 +603,65 @@ export function moveField(file: SupertagsFile, tagId: string, fieldId: string, d
       return stamp({ ...t, fields }, now);
     }),
   };
+}
+
+//////// 8. Rôles (chronologique, cartographique…) ////////////////////////////
+
+// Active / désactive un rôle, ou change sa configuration (null = retirer).
+export function setSupertagRole(file: SupertagsFile, id: string, role: SupertagRoleId, config: RoleConfig | null, now: string): SupertagsFile {
+  const tag = findSupertag(file.supertags, id);
+  if (!tag) throw new Error('Supertag introuvable.');
+  const roles: SupertagRoles = { ...(tag.roles ?? {}) };
+  if (config === null) delete roles[role];
+  else {
+    const clean: RoleConfig = {};
+    for (const [k, v] of Object.entries(config)) if (typeof v === 'string' && v) clean[k] = v;
+    roles[role] = clean;
+  }
+  const next: Supertag = { ...tag };
+  if (Object.keys(roles).length > 0) next.roles = roles;
+  else delete next.roles;
+  return { ...file, supertags: file.supertags.map((t) => (t.id === id ? stamp(next, now) : t)) };
+}
+
+// Rôle EFFECTIF : celui du supertag, sinon celui de l'ancêtre le plus proche
+// qui l'a (héritage). « from » = supertag qui porte la configuration.
+export function resolveRole(supertags: readonly Supertag[], id: string, role: SupertagRoleId): { from: Supertag; config: RoleConfig } | null {
+  for (const tag of ancestorChain(supertags, id)) {
+    const cfg = tag.roles?.[role];
+    if (cfg) return { from: tag, config: cfg };
+  }
+  return null;
+}
+
+// Types de champ acceptés comme date par le rôle chronologique.
+export const DATE_LIKE_FIELD_TYPES: SupertagFieldType[] = ['flexdate', 'date', 'text', 'number'];
+const START_NAMES = ['début', 'debut', 'date', 'date de début', 'naissance', 'start'];
+const END_NAMES = ['fin', 'date de fin', 'mort', 'décès', 'end'];
+
+// Champs début / fin du rôle chronologique d'un supertag : ceux associés
+// par id (hérités compris), sinon un champ au nom évident (« Début »,
+// « Date »…), sinon le premier champ date. null = pas de rôle.
+export function chronoFields(supertags: readonly Supertag[], id: string): { from: Supertag; start: ResolvedField | null; end: ResolvedField | null } | null {
+  const role = resolveRole(supertags, id, 'chronological');
+  if (!role) return null;
+  const fields = resolveFields(supertags, id);
+  const byId = (fid: string | undefined): ResolvedField | null => {
+    if (!fid) return null;
+    const direct = fields.find((f) => f.id === fid);
+    if (direct) return direct;
+    // Champ du parent redéfini chez l'enfant (même nom) : on suit le nom.
+    for (const t of supertags) {
+      const f = t.fields.find((x) => x.id === fid);
+      if (f) return fields.find((x) => x.name.toLowerCase() === f.name.toLowerCase()) ?? null;
+    }
+    return null;
+  };
+  const byName = (names: string[]) => fields.find((f) => names.includes(f.name.trim().toLowerCase())) ?? null;
+  let start = byId(role.config.start);
+  if (!start && !role.config.start) start = byName(START_NAMES) ?? fields.find((f) => f.type === 'flexdate' || f.type === 'date') ?? null;
+  let end = byId(role.config.end);
+  if (!end && !role.config.end) end = byName(END_NAMES);
+  if (end && start && end.id === start.id) end = null;
+  return { from: role.from, start, end };
 }

@@ -6,6 +6,7 @@ import { AppShell, type NotesActions } from './components/AppShell';
 import { CalendarScreen } from './components/screens/CalendarScreen';
 import { EllieScreen } from './components/screens/EllieScreen';
 import { GraphView } from './components/editors/GraphView';
+import { TimelineScreen } from './components/timeline/TimelineScreen';
 import { usePreferences , PreferencesProvider } from './preferences/PreferencesContext';
 import { NotesScreen } from './components/screens/NotesScreen';
 import { TablesScreen } from './components/screens/TablesScreen';
@@ -148,6 +149,8 @@ function Root() {
   // "Ouvrir la note du jour", déjà en prod) tout en l'étendant proprement
   // aux deux nouvelles cibles.
   const [pendingOpenRelPath, setPendingOpenRelPath] = useState<string | null>(null);
+  // Frise ouverte depuis l'onglet Supertags (bouton ⏳) : filtrée sur ce supertag.
+  const [timelineFocus, setTimelineFocus] = useState<string | null>(null);
   const requestOpenNote = useCallback((relPath: string) => {
     setPendingOpenRelPath(relPath);
     setActiveId('notes');
@@ -220,6 +223,10 @@ function Root() {
         onRequestOpenTask={requestOpenTask}
         onRequestOpenCalendarDate={requestOpenCalendarDate}
         onRequestOpenGraph={() => setActiveId('graph')}
+        onRequestOpenTimeline={(supertagId) => {
+          setTimelineFocus(supertagId ?? null);
+          setActiveId('timeline');
+        }}
         onRegisterActions={registerNotesActions}
       />
     );
@@ -227,6 +234,17 @@ function Root() {
     content = (
       <GraphView
         theme={theme}
+        onOpenNote={(relPath) => {
+          setActiveId('notes');
+          setPendingOpenRelPath(relPath);
+        }}
+      />
+    );
+  } else if (activeId === 'timeline') {
+    content = (
+      <TimelineScreen
+        theme={theme}
+        focusTagId={timelineFocus}
         onOpenNote={(relPath) => {
           setActiveId('notes');
           setPendingOpenRelPath(relPath);

@@ -18,6 +18,11 @@ import {
   removeField,
   removeSupertag,
   resolveFields,
+  chronoFields,
+  DATE_LIKE_FIELD_TYPES,
+  resolveRole,
+  ROLE_LABELS,
+  setSupertagRole,
   SUPERTAG_COLORS,
   updateField,
   updateSupertag,
@@ -58,13 +63,15 @@ import { SupertagTable } from './SupertagTable';
 type Props = {
   theme: Theme;
   onOpenNote: (relPath: string) => void;
+  // Ouvre la Frise filtrée sur un supertag chronologique (facultatif).
+  onOpenTimeline?: (supertagId?: string) => void;
 };
 
 const now = () => new Date().toISOString();
 
 //////// 1. SupertagsPanel (liste + création) ////////////////////////////////////
 
-export function SupertagsPanel({ theme, onOpenNote }: Props) {
+export function SupertagsPanel({ theme, onOpenNote, onOpenTimeline }: Props) {
   const { file, vaultKey } = useSupertags();
   const index = useVaultLinkIndex();
   const [draft, setDraft] = useState('');
@@ -164,7 +171,7 @@ export function SupertagsPanel({ theme, onOpenNote }: Props) {
               </Text>
             </Pressable>
             {active && selected && (
-              <SupertagEditor theme={theme} supertags={supertags} tag={selected} run={run} onOpenTable={() => setTableId(t.id)} onDeleted={() => setSelectedId(null)} />
+              <SupertagEditor theme={theme} supertags={supertags} tag={selected} run={run} onOpenTable={() => setTableId(t.id)} onOpenTimeline={onOpenTimeline ? () => onOpenTimeline(t.id) : undefined} onDeleted={() => setSelectedId(null)} />
             )}
           </View>
         );
@@ -196,6 +203,7 @@ function SupertagEditor({
   tag,
   run,
   onOpenTable,
+  onOpenTimeline,
   onDeleted,
 }: {
   theme: Theme;
@@ -203,6 +211,7 @@ function SupertagEditor({
   tag: Supertag;
   run: Run;
   onOpenTable: () => void;
+  onOpenTimeline?: () => void;
   onDeleted: () => void;
 }) {
   const [parentOpen, setParentOpen] = useState(false);
@@ -303,6 +312,8 @@ function SupertagEditor({
       </View>
       <Text style={[styles.hint, { color: theme.textMuted }]}>Renommer un champ ne renomme pas les valeurs déjà écrites dans les notes.</Text>
 
+      <RolesEditor theme={theme} supertags={supertags} tag={tag} run={run} onOpenTimeline={onOpenTimeline} />
+
       <View style={[styles.row, styles.footer]}>
         <Pressable onPress={onOpenTable} accessibilityRole="button" style={[styles.button, { borderColor: theme.accent }]}>
           <Text style={{ color: theme.accent, fontSize: 12 }}>▦ Tableau des notes</Text>
@@ -324,6 +335,121 @@ function SupertagEditor({
       {confirmDelete && (
         <Text style={[styles.hint, { color: theme.textMuted }]}>Les notes ne sont pas modifiées : leurs tags et valeurs restent en place.</Text>
       )}
+    </View>
+  );
+}
+
+//////// 2 bis. RolesEditor (rôles cumulables) ////////////////////////////////
+
+// Rôles du supertag : « ⏳ Chronologique » (Frise) et « 🗺️ Cartographique »
+// (bientôt). Activer Chronologique ASSOCIE des champs date existants (hérités
+// compris) ; s'il n'y en a aucun, crée « Début » et « Fin » (Date souple).
+// Un rôle hérité d'un parent s'affiche, réglable sur le parent.
+function RolesEditor({ theme, supertags, tag, run, onOpenTimeline }: { theme: Theme; supertags: readonly Supertag[]; tag: Supertag; run: Run; onOpenTimeline?: () => void }) {
+  const [picking, setPicking] = useState<'start' | 'end' | null>(null);
+  const own = tag.roles?.chronological;
+  const effective = resolveRole(supertags, tag.id, 'chronological');
+  const inheritedFrom = !own && effective ? effective.from : null;
+  const cf = chronoFields(supertags, tag.id);
+  const dateFields = resolveFields(supertags, tag.id).filter((f) => DATE_LIKE_FIELD_TYPES.includes(f.type));
+
+  const enableChrono = () =>
+    void run((f) => {
+      let next = f;
+      const fields = resolveFields(next.supertags, tag.id).filter((x) => DATE_LIKE_FIELD_TYPES.includes(x.type));
+      const pref = (names: string[]) => fields.find((x) => names.includes(x.name.trim().toLowerCase()));
+      let start = pref(['début', 'debut', 'date', 'date de début', 'naissance']) ?? fields.find((x) => x.type === 'flexdate' || x.type === 'date');
+      let end = pref(['fin', 'date de fin', 'mort', 'décès']);
+      if (!start) {
+        const sid = newSupertagId();
+        next = addField(next, tag.id, { name: 'Début', type: 'flexdate' }, sid, now());
+        start = { id: sid, name: 'Début', type: 'flexdate', fromId: tag.id, fromName: tag.name };
+        if (!end && !resolveFields(next.supertags, tag.id).some((x) => x.name.toLowerCase() === 'fin')) {
+          const eid = newSupertagId();
+          next = addField(next, tag.id, { name: 'Fin', type: 'flexdate' }, eid, now());
+          end = { id: eid, name: 'Fin', type: 'flexdate', fromId: tag.id, fromName: tag.name };
+        }
+      }
+      return setSupertagRole(next, tag.id, 'chronological', { start: start.id, end: end?.id }, now());
+    });
+
+  const setMapping = (key: 'start' | 'end', fieldId: string | undefined) => {
+    setPicking(null);
+    void run((f) => setSupertagRole(f, tag.id, 'chronological', { ...(own ?? {}), [key]: fieldId }, now()));
+  };
+
+  return (
+    <View style={styles.roles}>
+      <Text style={[styles.subTitle, { color: theme.text }]}>Rôles</Text>
+      <Pressable
+        onPress={() => (own ? void run((f) => setSupertagRole(f, tag.id, 'chronological', null, now())) : inheritedFrom ? undefined : enableChrono())}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: Boolean(effective), disabled: Boolean(inheritedFrom) }}
+        style={styles.row}
+      >
+        <Text style={{ color: effective ? theme.accent : theme.textMuted, fontSize: 14 }}>{effective ? '☑' : '☐'}</Text>
+        <Text style={{ color: theme.text, fontSize: 12 }}>
+          {ROLE_LABELS.chronological.icon} {ROLE_LABELS.chronological.label}
+          {inheritedFrom ? ` (hérité de #${inheritedFrom.name})` : ''}
+        </Text>
+      </Pressable>
+      {effective && (
+        <View style={styles.roleBody}>
+          {(['start', 'end'] as const).map((key) => {
+            const current = key === 'start' ? cf?.start : cf?.end;
+            return (
+              <View key={key}>
+                <View style={styles.row}>
+                  <Text style={[styles.label, { color: theme.textMuted }]}>{key === 'start' ? 'Début' : 'Fin'}</Text>
+                  <Pressable
+                    disabled={Boolean(inheritedFrom)}
+                    onPress={() => setPicking((p) => (p === key ? null : key))}
+                    style={[styles.input, styles.grow, { borderColor: theme.border }]}
+                  >
+                    <Text style={{ color: current ? theme.text : theme.textMuted, fontSize: 12 }}>
+                      {current ? `${FIELD_TYPE_ICONS[current.type]} ${current.name}` : key === 'start' ? 'Choisir un champ (obligatoire)' : 'Aucune (événement ponctuel)'}
+                    </Text>
+                  </Pressable>
+                </View>
+                {picking === key && (
+                  <View style={[styles.picker, { borderColor: theme.border }]}>
+                    {key === 'end' && (
+                      <Pressable onPress={() => setMapping('end', undefined)} style={styles.pickerRow}>
+                        <Text style={{ color: theme.textMuted, fontSize: 12 }}>✕ Aucune</Text>
+                      </Pressable>
+                    )}
+                    {dateFields.map((f) => (
+                      <Pressable key={f.id} onPress={() => setMapping(key, f.id)} style={styles.pickerRow}>
+                        <Text style={{ color: theme.text, fontSize: 12 }}>
+                          {FIELD_TYPE_ICONS[f.type]} {f.name}
+                          {f.fromId !== tag.id ? ` (hérité de #${f.fromName})` : ''}
+                        </Text>
+                      </Pressable>
+                    ))}
+                    {dateFields.length === 0 && <Text style={[styles.hint, { color: theme.textMuted }]}>Aucun champ Date, Date souple, Texte ou Nombre.</Text>}
+                  </View>
+                )}
+              </View>
+            );
+          })}
+          {!cf?.start && <Text style={[styles.hint, { color: theme.danger }]}>Choisis le champ de début : sans lui, aucune note n’apparaît dans la frise.</Text>}
+          <Text style={[styles.hint, { color: theme.textMuted }]}>
+            Dates souples acceptées : 1200 · 1200-05 · 1200-05-14 · 14/05/1200 · vers 1200 · ~1200 · 500 av. J.-C. · XIIe siècle · années 1920 · 1200–1250. Couleur : celle du supertag.
+          </Text>
+          {inheritedFrom && <Text style={[styles.hint, { color: theme.textMuted }]}>Réglable sur #{inheritedFrom.name}.</Text>}
+          {onOpenTimeline && (
+            <Pressable onPress={onOpenTimeline} accessibilityRole="button" style={[styles.button, styles.selfStart, { borderColor: theme.accent }]}>
+              <Text style={{ color: theme.accent, fontSize: 12 }}>⏳ Voir dans la frise</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
+      <View style={[styles.row, styles.soon]}>
+        <Text style={{ color: theme.textMuted, fontSize: 14 }}>☐</Text>
+        <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+          {ROLE_LABELS.cartographic.icon} {ROLE_LABELS.cartographic.label} · bientôt
+        </Text>
+      </View>
     </View>
   );
 }
@@ -438,4 +564,8 @@ const styles = StyleSheet.create({
   types: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
   typeChip: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 6, paddingVertical: 3 },
   footer: { justifyContent: 'space-between', marginTop: 6 },
+  roles: { gap: 4, marginTop: 4 },
+  roleBody: { gap: 6, paddingLeft: 20 },
+  selfStart: { alignSelf: 'flex-start' },
+  soon: { opacity: 0.6 },
 });
