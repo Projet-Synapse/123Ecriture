@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { Text, View } from 'react-native';
+import type { Theme } from './theme';
 
 import { AppShell, type NotesActions } from './components/AppShell';
 import { CalendarScreen } from './components/screens/CalendarScreen';
@@ -10,6 +11,7 @@ import { TimelineScreen } from './components/timeline/TimelineScreen';
 import { MapsScreen } from './components/maps/MapsScreen';
 import { OccurrencesScreen } from './components/occurrences/OccurrencesScreen';
 import { SupertagsScreen } from './components/supertags/SupertagsScreen';
+import { FeatureBoundary } from './components/FeatureBoundary';
 import { usePreferences , PreferencesProvider } from './preferences/PreferencesContext';
 import { NotesScreen } from './components/screens/NotesScreen';
 import { TablesScreen } from './components/screens/TablesScreen';
@@ -97,6 +99,16 @@ class RootErrorBoundary extends React.Component<
 }
 
 //////// 2. Root — le routage des écrans et le mécanisme pending* /////////////////////////
+
+// Repli d'une section secondaire en échec (FeatureBoundary) : le reste de
+// l'appli (Notes, synchro…) continue de fonctionner.
+function SectionError({ theme, name }: { theme: Theme; name: string }) {
+  return (
+    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+      <Text style={{ color: theme.text, textAlign: 'center' }}>{'⚠️ « ' + name + ' » a rencontré une erreur et a été mise en pause. Le reste de l’appli fonctionne : change de section puis reviens pour réessayer.'}</Text>
+    </View>
+  );
+}
 
 function Root() {
   const { theme } = usePreferences();
@@ -255,19 +267,29 @@ function Root() {
       />
     );
   } else if (activeId === 'maps') {
-    content = <MapsScreen theme={theme} onOpenNote={requestOpenNote} />;
+    content = (
+      <FeatureBoundary name="Cartographie" fallback={<SectionError theme={theme} name="Cartographie" />}>
+        <MapsScreen theme={theme} onOpenNote={requestOpenNote} />
+      </FeatureBoundary>
+    );
   } else if (activeId === 'occurrences') {
-    content = <OccurrencesScreen theme={theme} onOpenNote={requestOpenNote} />;
+    content = (
+      <FeatureBoundary name="Occurrences" fallback={<SectionError theme={theme} name="Occurrences" />}>
+        <OccurrencesScreen theme={theme} onOpenNote={requestOpenNote} />
+      </FeatureBoundary>
+    );
   } else if (activeId === 'supertags') {
     content = (
-      <SupertagsScreen
-        theme={theme}
-        onOpenNote={requestOpenNote}
-        onOpenTimeline={(supertagId) => {
-          setTimelineFocus(supertagId ?? null);
-          setActiveId('timeline');
-        }}
-      />
+      <FeatureBoundary name="Supertags" fallback={<SectionError theme={theme} name="Supertags" />}>
+        <SupertagsScreen
+          theme={theme}
+          onOpenNote={requestOpenNote}
+          onOpenTimeline={(supertagId) => {
+            setTimelineFocus(supertagId ?? null);
+            setActiveId('timeline');
+          }}
+        />
+      </FeatureBoundary>
     );
   } else if (activeId === 'tables') {
     content = (

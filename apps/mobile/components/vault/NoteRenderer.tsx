@@ -11,6 +11,7 @@ import type { Theme } from '../../theme';
 import { AudioEmbed } from './AudioEmbed';
 import { FicheCardView } from '../supertags/FicheCardView';
 import { RequeteCardView } from '../supertags/RequeteCardView';
+import { FeatureBoundary } from '../FeatureBoundary';
 
 // ✒️ 123ECRITURE — components/vault/NoteRenderer.tsx — le rendu Markdown des notes
 //////////////////////////////////////////////////////////////////////////////
@@ -396,10 +397,18 @@ export function NoteRenderer({
       fence: (node, children, parent, styles, inherited) => {
         const info = String((node as ASTNode & { sourceInfo?: string }).sourceInfo ?? '').trim();
         if (info === '123-fiche') {
-          return <FicheCardView key={node.key} content={String(node.content ?? '')} theme={theme} onOpenWikilink={onOpenWikilink} />;
+          return (
+            <FeatureBoundary key={node.key} name="fiche" fallback={defaultRules.fence ? defaultRules.fence(node, children, parent, styles, inherited) : null}>
+              <FicheCardView content={String(node.content ?? '')} theme={theme} onOpenWikilink={onOpenWikilink} />
+            </FeatureBoundary>
+          );
         }
         if (info === '123-requete') {
-          return <RequeteCardView key={node.key} content={String(node.content ?? '')} theme={theme} onOpenWikilink={onOpenWikilink} rendu={renduActions} />;
+          return (
+            <FeatureBoundary key={node.key} name="requête" fallback={defaultRules.fence ? defaultRules.fence(node, children, parent, styles, inherited) : null}>
+              <RequeteCardView content={String(node.content ?? '')} theme={theme} onOpenWikilink={onOpenWikilink} rendu={renduActions} />
+            </FeatureBoundary>
+          );
         }
         return defaultRules.fence ? defaultRules.fence(node, children, parent, styles, inherited) : null;
       },
