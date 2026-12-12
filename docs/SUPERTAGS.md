@@ -7,11 +7,44 @@ Un **supertag** est un tag qui porte un modèle de champs (inspiré de Tana). Ex
 - Section **＃ Supertags** du menu principal (gauche sur PC, barre des sections sur mobile) : la même gestion, en pleine largeur et **sans note ouverte** : liste avec hiérarchie (héritage en retrait) et nombre de notes, création, renommage, suppression (avec confirmation), icône, couleur, champs typés, rôles, et ▦ tableau des notes (clic sur une ligne : bascule sur Notes et ouvre la note). « ⏳ Ouvrir la Frise » bascule sur la Frise filtrée sur le supertag. C'est le même composant que l'onglet latéral : les deux restent synchronisés.
 - Barre latérale droite de Notes (bouton ◀) → onglet **＃ Supertags**, toujours disponible avec une note ouverte : créer un supertag, choisir son icône et sa couleur, son parent (« Hérite de »), et ses champs. Chaque champ a un type (texte, nombre, date, case à cocher, choix, liste, lien vers une note, formule) et, en option, une valeur par défaut, des options (pour un choix) ou une formule.
 - Héritage : `#mage` hérite de `#personnage` et reprend ses champs. Un champ du même nom redéfini chez l'enfant remplace celui du parent. Les boucles (A hérite de B qui hérite de A) sont refusées.
-- Panneau **Propriétés** d'une note : remplir un champ écrit sa valeur dans le frontmatter, sous le nom du champ (clé YAML simple, lisible par Obsidian). Un champ vide n'écrit **rien**. « ＃ Ajouter un supertag » ajoute le tag à `tags` et écrit les valeurs par défaut et les formules des champs encore absents, sans jamais écraser une valeur existante.
+- Panneau **Propriétés** d'une note : remplir un champ écrit sa valeur dans le **bloc « fiche »** en tête de la note (voir plus bas), pas dans le frontmatter, réservé aux informations techniques. Un champ vide n'écrit **rien**. Une valeur ancienne encore dans le frontmatter est lue en repli ; dès qu'on la modifie, elle passe dans la fiche et quitte le frontmatter. « ＃ Ajouter un supertag » ajoute le tag à la clé `supertags` de la fiche et y écrit les valeurs par défaut des champs encore absents, sans jamais écraser une valeur existante. Les formules gardent leur définition dans `_formules` (frontmatter, technique).
 - Formules : même moteur et même syntaxe que les propriétés dynamiques ([PROPRIETES-DYNAMIQUES.md](PROPRIETES-DYNAMIQUES.md)). La valeur est calculée à l'affichage ; « Écrire » la pose dans la note avec sa formule dans `_formules`, et elle est ensuite recalculée à la sauvegarde.
 - ▦ **Tableau des notes** : une ligne par note portant le supertag (ou un de ses descendants), une colonne par champ, tri par clic sur l'en-tête, filtre texte, clic sur une ligne pour ouvrir la note. Les données viennent de l'index des liens : le coffre n'est pas relu.
 - **Rôles** (cumulables) : « ⏳ Chronologique » associe un champ de début (et de fin) et fait apparaître les notes dans la **Frise** — voir [FRISE.md](FRISE.md). « 🗺️ Cartographique » fait apparaître les notes sur la **Cartographie**, à la couleur du supertag, avec un filtre par supertag et une liste « À placer » ; la position est l'épingle de la note dans `.123ecriture/maps.json`, jamais le frontmatter — voir [CARTOGRAPHIE.md](CARTOGRAPHIE.md). Type de champ **Date souple** (⏳) : texte libre lu par la frise (« vers 1200 », « XIIe siècle »…).
 - Éditeur (PC) : les `#tags` qui portent un supertag prennent sa couleur, avec un soulignement pointillé discret.
+
+## Bloc « fiche » (données des supertags)
+
+Les valeurs des champs vivent dans un bloc de code délimité, langage `123-fiche`, une [interface intelligente](SMART-INTERFACES.md) de type « fiche »,, placé **en tête du corps**, juste après le frontmatter (lignes vides tolérées avant) :
+
+````markdown
+---
+created: 2026-12-12
+---
+
+```123-fiche
+supertags: [personnage]
+Âge: 900
+Faction: '[[Les Ailés]]'
+```
+
+Texte de la note…
+````
+
+Pourquoi ce format :
+- **Lisible partout** : dans Obsidian ou sur GitHub, c'est un bloc de code affiché en texte brut, sans plugin.
+- **Robuste à la synchro** : YAML à plat, une valeur par ligne, donc une fusion ligne à ligne touche rarement deux valeurs à la fois.
+- **Rapide** : le bloc n'est cherché qu'en tête du corps (coût constant, pas de parcours du texte) et lu avec le même parseur YAML que le frontmatter.
+- **Supertags dans la fiche** : la clé `supertags` porte les supertags ajoutés depuis l'appli. La propriété `tags` du frontmatter et les `#tag` du texte restent reconnus.
+
+Règles : priorité à la fiche, puis au frontmatter en repli, avec des noms de clés comparés sans casse. Un YAML cassé est ignoré sans erreur et le texte reste intact. Une fiche vidée est supprimée. Un bloc `123-fiche` plus bas dans le texte n'est **pas** lu. L'index des liens, donc le tableau ▦, la Frise, le graphe et les requêtes, ainsi que le panneau Propriétés et les formules (`tags`) lisent la fiche (lib/graph/graphFacets → extractNoteFacets). Code : `lib/supertags/dataBlock.ts`.
+
+### Migrer les anciennes notes
+
+Section **＃ Supertags** → encart « 🗂️ Fiches : valeurs encore dans le frontmatter », visible seulement s'il reste des notes concernées, repérées via l'index et sans parcourir le coffre :
+1. **Analyser** relit uniquement les notes candidates et affiche le nombre de notes et de valeurs à déplacer.
+2. **Migrer N note(s)**, puis **Confirmer** : chaque fichier modifié est d'abord copié tel quel dans `.123ecriture/sauvegardes/fiches-<date>/<chemin>`, puis réécrit.
+Seules les clés qui sont des champs d'un supertag porté par la note sont déplacées. Les clés techniques (`tags`, `aliases`, `created`/`modified`, `cssclasses`, `_formules`, clés commençant par `_`…) ne bougent jamais. Rien n'est automatique.
 
 ## Raccourcis clavier (PC)
 
@@ -32,6 +65,9 @@ Le champ « roles » est facultatif (absent = aucun rôle) ; un rôle inconnu es
 Conflit de synchro : s'il existe une base commune, la fusion se fait par supertag, puis par clé et par champ. Sinon, c'est une union par supertag, et pour un même supertag la version modifiée le plus récemment gagne. Un supertag supprimé sur un appareil peut alors revenir, mais rien n'est perdu. Le fichier n'est écrit que lorsque son contenu change, et un JSON cassé est sauvegardé en `.corrupt-*` avant d'être réécrit.
 
 ## Limites
+
+- La fiche s'affiche pour l'instant comme un bloc de code dans l'éditeur. Elle s'édite par le panneau Propriétés, et la carte cliquable dans le texte viendra dans une PR suivante.
+- Le dossier de sauvegarde de la migration est dans `.123ecriture/` : il suit les règles de synchro de ce dossier.
 
 - Renommer un supertag ou un champ ne renomme pas les tags et les clés déjà écrits dans les notes. Supprimer un supertag ne touche aucune note.
 - Les sous-tags ne comptent pas : `#personnage/mage` n'est pas `#personnage`. Il faut utiliser l'héritage.

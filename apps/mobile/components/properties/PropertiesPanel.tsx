@@ -15,10 +15,15 @@ import { AddPropertyButton } from "./AddPropertyButton";
 import { FormulaEditor } from "./FormulaEditor";
 import { DraftTextField } from "../editors/DraftTextField";
 import { PropertyValueField } from "./PropertyValueField";
-import { replaceFrontmatterData, splitFrontmatter } from "../../lib/properties/frontmatter";
+import { splitFrontmatter } from "../../lib/properties/frontmatter";
 import { useSupertags } from "../../lib/supertags";
 import { supertagsOfNote } from "../../lib/supertags/supertags";
 import { keysShownBySupertags, supertagGroups } from "../../lib/supertags/noteFields";
+import {
+  applyFieldDataChange,
+  dataBlockOf,
+  mergeFieldData,
+} from "../../lib/supertags/dataBlock";
 import {
   AddSupertagButton,
   SupertagFieldsSection,
@@ -120,15 +125,26 @@ export function PropertiesPanel({
     () => supertagsOfNote(allSupertags, content),
     [allSupertags, content],
   );
+  // Valeurs des champs : bloc « fiche » du corps en priorité, frontmatter
+  // en repli pour les anciennes notes (lib/supertags/dataBlock).
+  const ficheData = useMemo(() => dataBlockOf(content).data, [content]);
+  const fieldData = useMemo(
+    () => mergeFieldData(data, ficheData),
+    [data, ficheData],
+  );
   const shownBySupertags = useMemo(
     () =>
-      keysShownBySupertags(supertagGroups(allSupertags, matchedSupertags, data)),
-    [allSupertags, matchedSupertags, data],
+      keysShownBySupertags(
+        supertagGroups(allSupertags, matchedSupertags, fieldData),
+      ),
+    [allSupertags, matchedSupertags, fieldData],
   );
   const bodyText = useMemo(() => splitFrontmatter(content).body, [content]);
+  // Toute nouvelle écriture va dans le bloc « fiche » (le frontmatter ne
+  // garde que les clés techniques).
   const commitSupertagData = (next: Record<string, unknown>) =>
     onChangeContent(
-      replaceFrontmatterData(getContent ? getContent() : content, next),
+      applyFieldDataChange(getContent ? getContent() : content, fieldData, next),
     );
 
   if (!propertiesBridge) {
@@ -170,7 +186,7 @@ export function PropertiesPanel({
               relPath={activeNote?.relPath ?? ""}
               supertags={allSupertags}
               matched={matchedSupertags}
-              data={data}
+              data={fieldData}
               body={bodyText}
               tree={tree}
               onCommitData={commitSupertagData}
