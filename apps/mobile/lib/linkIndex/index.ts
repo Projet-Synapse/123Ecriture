@@ -12,6 +12,9 @@ import { useSyncExternalStore } from 'react';
 
 import { createLinkIndexStorage } from './linkIndexStorage';
 import { createVaultLinkIndex, type LinkIndexSnapshot } from './vaultLinkIndex';
+import { noteTagsKey } from './noteTagsKey';
+
+export { NOTE_TAGS_SEPARATOR, noteTagsKey } from './noteTagsKey';
 
 export const vaultLinkIndex = createVaultLinkIndex({
   readNote: (relPath) => {
@@ -24,6 +27,13 @@ export const vaultLinkIndex = createVaultLinkIndex({
 
 export function useVaultLinkIndex(): LinkIndexSnapshot {
   return useSyncExternalStore(vaultLinkIndex.subscribe, vaultLinkIndex.getSnapshot, vaultLinkIndex.getSnapshot);
+}
+
+// Abonnement ÉTROIT aux tags d'UNE note (voir noteTagsKey.ts) : l'écran ne
+// se redessine que quand CES tags changent, pas à chaque publication.
+export function useNoteTagsKey(relPath: string | null | undefined): string {
+  const get = () => noteTagsKey(vaultLinkIndex.getSnapshot(), relPath);
+  return useSyncExternalStore(vaultLinkIndex.subscribe, get, get);
 }
 
 // Nombre de rétroliens d'une note pour les formules (`liens_entrants()`,
