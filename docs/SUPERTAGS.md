@@ -54,7 +54,8 @@ limite: 50
 - Même syntaxe que la recherche et les groupes du graphe (`tag:`, `[Champ:valeur]`, `path:`, `file:`, ET/OU/NON). Les mots libres (texte des notes) sont refusés : seul l'index est lu, jamais le coffre entier.
 - **Aperçu** : tableau calculé en direct (recalculé quand l'index change), noms de notes cliquables. `tri` : colonne (`-` = décroissant), sinon le titre. `limite` : 100 par défaut, 500 au plus.
 - **Version lisible hors appli** : le type déclare `render` (premier consommateur du moteur `123-rendu`, voir SMART-INTERFACES.md) ; le tableau Markdown est prêt et testé.
-- Limites actuelles : dans l'éditeur (Source / Intermédiaire) le bloc reste du texte ; l'écriture du rendu sous le bloc (sauvegarde après pause, bouton ⟳, export, choix Voir les différences / Remplacer / Garder) n'est pas encore branchée.
+- **⟳ Mettre à jour la version texte** (carte de l'Aperçu) écrit le tableau Markdown sous le bloc, entre les marqueurs `123-rendu` (empreinte). Si cette version a été retouchée à la main : « ⚠️ … Remplacer · Garder mes retouches » (Garder = rendu figé, plus jamais réécrit sans ⟳ + Remplacer). L'Aperçu masque cette version texte (la carte suffit).
+- Limites actuelles : dans l'éditeur (Source / Intermédiaire) le bloc et sa version texte restent du texte ; pas de mise à jour automatique à la sauvegarde ni à l'export ; pas encore de « Voir les différences ».
 - Code : `lib/supertags/requete.ts`, `components/supertags/RequeteCardView.tsx`.
 
 ## Rangement suggéré
