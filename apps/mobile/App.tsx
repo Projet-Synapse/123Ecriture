@@ -7,6 +7,7 @@ import { CalendarScreen } from './components/screens/CalendarScreen';
 import { EllieScreen } from './components/screens/EllieScreen';
 import { GraphView } from './components/editors/GraphView';
 import { TimelineScreen } from './components/timeline/TimelineScreen';
+import { MapsScreen } from './components/maps/MapsScreen';
 import { OccurrencesScreen } from './components/occurrences/OccurrencesScreen';
 import { SupertagsScreen } from './components/supertags/SupertagsScreen';
 import { usePreferences , PreferencesProvider } from './preferences/PreferencesContext';
@@ -253,6 +254,8 @@ function Root() {
         }}
       />
     );
+  } else if (activeId === 'maps') {
+    content = <MapsScreen theme={theme} onOpenNote={requestOpenNote} />;
   } else if (activeId === 'occurrences') {
     content = <OccurrencesScreen theme={theme} onOpenNote={requestOpenNote} />;
   } else if (activeId === 'supertags') {

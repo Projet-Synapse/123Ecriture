@@ -31,29 +31,49 @@ describe('SECTIONS', () => {
     expect(ids.indexOf('supertags')).toBeLessThan(ids.indexOf('ellie'));
   });
 
-  it('garde les 7 premiers raccourcis stables et laisse Paramètres joignable', () => {
+  it('contient la section Cartographie, juste après Frise', () => {
     const ids = SECTIONS.map((x) => x.id);
-    expect(ids.slice(0, 7)).toEqual(['notes', 'graph', 'tables', 'tasks', 'calendar', 'timeline', 'occurrences']);
+    expect(SECTIONS.find((x) => x.id === 'maps')?.label).toBe('Cartographie');
+    expect(ids.indexOf('maps')).toBe(ids.indexOf('timeline') + 1);
+  });
+
+  it('garde les 6 premiers raccourcis stables, Alt+0 = Paramètres, Assistant sans chiffre', () => {
+    const ids = SECTIONS.map((x) => x.id);
+    expect(ids.slice(0, 7)).toEqual(['notes', 'graph', 'tables', 'tasks', 'calendar', 'timeline', 'maps']);
+    expect(ids).toHaveLength(11);
     const settingsIndex = ids.indexOf('settings');
-    expect(sectionShortcutKey(settingsIndex)).not.toBeNull();
-    expect(sectionIndexFromKey(sectionShortcutKey(settingsIndex) as string)).toBe(settingsIndex);
+    expect(sectionShortcutKey(settingsIndex)).toBe('0');
+    expect(sectionIndexFromKey('0')).toBe(settingsIndex);
+    expect(sectionShortcutKey(ids.indexOf('ellie'))).toBeNull();
+    expect(sectionShortcutKey(ids.indexOf('supertags'))).toBe('9');
+    expect(sectionShortcutKey(ids.indexOf('maps'))).toBe('7');
   });
 });
 
 describe('raccourcis Alt+chiffre', () => {
-  it('1..9 donnent les index 0..8, 0 donne la 10e section', () => {
-    expect(sectionIndexFromKey('1')).toBe(0);
-    expect(sectionIndexFromKey('9')).toBe(8);
-    expect(sectionIndexFromKey('0')).toBe(9);
+  it('1..9 donnent les index 0..8, 0 donne toujours la dernière section', () => {
+    expect(sectionIndexFromKey('1', 11)).toBe(0);
+    expect(sectionIndexFromKey('9', 11)).toBe(8);
+    expect(sectionIndexFromKey('0', 11)).toBe(10);
+    expect(sectionIndexFromKey('0', 10)).toBe(9);
+    // Moins de sections : un chiffre sans section (ou sur la dernière) = -1.
+    expect(sectionIndexFromKey('5', 4)).toBe(-1);
+    expect(sectionIndexFromKey('4', 4)).toBe(-1);
   });
   it('refuse ce qui n\'est pas un chiffre seul', () => {
     for (const k of ['a', '', '10', 'F1', '-']) expect(sectionIndexFromKey(k)).toBe(-1);
   });
-  it('sectionShortcutKey est l\'inverse, et null au-delà de 10', () => {
-    expect(sectionShortcutKey(0)).toBe('1');
-    expect(sectionShortcutKey(8)).toBe('9');
-    expect(sectionShortcutKey(9)).toBe('0');
-    expect(sectionShortcutKey(10)).toBeNull();
-    expect(sectionShortcutKey(-1)).toBeNull();
+  it('sectionShortcutKey est l\'inverse ; null pour les sections sans chiffre', () => {
+    expect(sectionShortcutKey(0, 11)).toBe('1');
+    expect(sectionShortcutKey(8, 11)).toBe('9');
+    expect(sectionShortcutKey(9, 11)).toBeNull();
+    expect(sectionShortcutKey(10, 11)).toBe('0');
+    expect(sectionShortcutKey(9, 10)).toBe('0');
+    expect(sectionShortcutKey(11, 11)).toBeNull();
+    expect(sectionShortcutKey(-1, 11)).toBeNull();
+    for (let i = 0; i < 11; i++) {
+      const k = sectionShortcutKey(i, 11);
+      if (k) expect(sectionIndexFromKey(k, 11)).toBe(i);
+    }
   });
 });

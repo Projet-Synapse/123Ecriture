@@ -1,0 +1,345 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+
+import { isImageFile } from '../../lib/files/imageFormats';
+import { mapsStore, newMapId, useMaps } from '../../lib/maps';
+import { addMap, addPin, baseName, removeMap, removePin, updatePin, type VaultMap } from '../../lib/maps/mapsFile';
+import { loadVaultTree, useVaultTreeEntry } from '../../lib/notes/useVaultTree';
+import { notify } from '../../lib/notify/notify';
+import { useVaults } from '../../lib/sync/VaultsContext';
+import type { Theme } from '../../theme';
+import { MapCanvas, type PinDisplay } from './MapView';
+
+// ✒️ 123ECRITURE — components/maps/MapsScreen.tsx — la section 🗺️ Cartographie
+//////////////////////////////////////////////////////////////////////////////
+//
+// Cartes de son monde imaginaire (images du coffre déclarées comme cartes,
+// lib/maps) : liste des cartes, ajout depuis une image du coffre, vue
+// zoomable (MapView.tsx), épingles liées à des notes. Tout est rangé dans
+// `.123ecriture/maps.json` (synchronisé) — JAMAIS dans le frontmatter des
+// notes (réservé aux informations techniques des fichiers).
+//
+// SOMMAIRE :
+//   1. Données (cartes, notes du coffre, images)
+//   2. Actions (cartes, épingles)
+//   3. Rendu (barre, carte, liste des épingles, fenêtres)
+//
+//////////////////////////////////////////////////////////////////////////////
+
+type Props = { theme: Theme; onOpenNote: (relPath: string) => void };
+
+const now = () => new Date().toISOString();
+const PIN_COLOR = '#e5484d';
+
+function flattenNotes(tree: readonly VaultTreeNode[], out: { relPath: string; name: string }[] = [], images?: Set<string>): { relPath: string; name: string }[] {
+  for (const n of tree) {
+    if (n.type === 'folder') flattenNotes(n.children, out, images);
+    else if (n.kind === 'markdown') out.push({ relPath: n.relPath, name: n.name.replace(/\.(md|mdx|markdown)$/i, '') });
+    else if (images && isImageFile(n.relPath)) images.add(n.relPath);
+  }
+  return out;
+}
+
+export function MapsScreen({ theme, onOpenNote }: Props) {
+  //////// 1. Données ////////////////////////////////////////////////////////
+  const { file, loaded } = useMaps();
+  const { activeVaultPath } = useVaults();
+  const { tree } = useVaultTreeEntry(activeVaultPath);
+  const { width } = useWindowDimensions();
+  const wide = width >= 720;
+  const notes = useMemo(() => flattenNotes(tree), [tree]);
+  const noteByPath = useMemo(() => new Map(notes.map((n) => [n.relPath, n])), [notes]);
+  // Note renommée hors de l'app : retrouvée par son nom de fichier.
+  const noteByName = useMemo(() => new Map(notes.map((n) => [n.name.toLowerCase(), n])), [notes]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const active: VaultMap | null = file.maps.find((m) => m.id === activeId) ?? file.maps[0] ?? null;
+  const [img, setImg] = useState<{ image: string; uri: string; w: number; h: number } | { image: string; error: string } | null>(null);
+  const [addMode, setAddMode] = useState(false);
+  const [zoomCmd, setZoomCmd] = useState<{ n: number; kind: 'in' | 'out' | 'fit' }>({ n: 0, kind: 'fit' });
+  const [dialog, setDialog] = useState<null | { kind: 'map' } | { kind: 'note'; rx: number; ry: number; pinId?: string }>(null);
+  const [card, setCard] = useState<PinDisplay | null>(null);
+
+  // Image de la carte active : lue UNE fois par carte (data URL), taille
+  // naturelle mesurée sans décoder dans React.
+  const activeImage = active?.image ?? null;
+  useEffect(() => {
+    if (!activeImage) return;
+    let cancelled = false;
+    const vault = typeof window !== 'undefined' ? window.vault : undefined;
+    if (!vault) return;
+    vault.readAttachmentDataUrl(activeImage).then(
+      (uri) => {
+        Image.getSize(
+          uri,
+          (w, h) => {
+            if (!cancelled) setImg({ image: activeImage, uri, w, h });
+          },
+          () => {
+            if (!cancelled) setImg({ image: activeImage, error: 'Image illisible (format non pris en charge ?)' });
+          },
+        );
+      },
+      () => {
+        if (!cancelled) setImg({ image: activeImage, error: 'Image introuvable dans le coffre : ' + activeImage });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [activeImage]);
+  const shownImg = img && img.image === activeImage ? img : null;
+
+  const pins: PinDisplay[] = useMemo(() => {
+    if (!active) return [];
+    return active.pins.map((p) => {
+      const n = noteByPath.get(p.note) ?? noteByName.get(baseName(p.note).toLowerCase());
+      return { ...p, note: n?.relPath ?? p.note, title: n?.name ?? baseName(p.note), color: PIN_COLOR, missing: !n && tree.length > 0 };
+    });
+  }, [active, noteByPath, noteByName, tree.length]);
+
+  //////// 2. Actions ////////////////////////////////////////////////////////
+  const run = useCallback((change: Parameters<typeof mapsStore.update>[0]) => {
+    mapsStore.update(change).catch((e: unknown) => notify({ type: 'error', message: e instanceof Error ? e.message : String(e) }));
+  }, []);
+  const mapId = active?.id ?? '';
+  const onAddAt = useCallback((rx: number, ry: number) => {
+    setAddMode(false);
+    setDialog({ kind: 'note', rx, ry });
+  }, []);
+  const onPinPress = useCallback(
+    (p: PinDisplay) => {
+      // Souris : clic = ouvrir la note. Tactile : petite fiche (ouvrir, supprimer).
+      if (Platform.OS === 'web' && wide) {
+        if (!p.missing) onOpenNote(p.note);
+        else setCard(p);
+      } else setCard(p);
+    },
+    [onOpenNote, wide],
+  );
+  const onPinMoved = useCallback((p: PinDisplay, rx: number, ry: number) => run((f) => updatePin(f, mapId, p.id, { x: rx, y: ry }, now())), [run, mapId]);
+
+  const chooseNote = async (relPath: string | null, createName?: string) => {
+    if (!dialog || dialog.kind !== 'note') return;
+    let target = relPath;
+    if (!target && createName) {
+      try {
+        const entry = await window.vault!.createNote(createName);
+        target = entry.relPath;
+        if (activeVaultPath) void loadVaultTree(activeVaultPath).catch(() => undefined);
+      } catch (e) {
+        notify({ type: 'error', message: 'Note non créée : ' + (e instanceof Error ? e.message : String(e)) });
+        return;
+      }
+    }
+    if (!target) return;
+    const t = target;
+    if (dialog.pinId) {
+      const id = dialog.pinId;
+      run((f) => updatePin(f, mapId, id, { note: t }, now()));
+    } else {
+      const { rx, ry } = dialog;
+      run((f) => addPin(f, mapId, { id: newMapId('pin'), x: rx, y: ry, note: t }, now()));
+    }
+    setDialog(null);
+  };
+
+  const addMapFrom = (image: string) => {
+    const id = newMapId('map');
+    run((f) => addMap(f, { id, name: baseName(image), image }, now()));
+    setActiveId(id);
+    setDialog(null);
+  };
+
+  //////// 3. Rendu ////////////////////////////////////////////////////////////
+  const btn = [styles.btn, { borderColor: theme.border }];
+  return (
+    <View style={[styles.screen, { backgroundColor: theme.background }]}>
+      <View style={[styles.toolbar, { borderBottomColor: theme.border }]}>
+        <Text style={[styles.title, { color: theme.text }]}>🗺️ Cartographie</Text>
+        <ScrollView horizontal style={styles.chipsBar} contentContainerStyle={styles.chips} showsHorizontalScrollIndicator={false}>
+          {file.maps.map((m) => (
+            <Pressable key={m.id} onPress={() => setActiveId(m.id)} accessibilityRole="button" accessibilityState={{ selected: m.id === active?.id }} style={[styles.chip, { borderColor: theme.accent, backgroundColor: m.id === active?.id ? theme.accent + '33' : 'transparent' }]}>
+              <Text style={{ color: theme.text, fontSize: 12 }}>{m.name} · {m.pins.length}</Text>
+            </Pressable>
+          ))}
+          <Pressable onPress={() => setDialog({ kind: 'map' })} style={btn} accessibilityLabel="Ajouter une carte">
+            <Text style={{ color: theme.accent, fontSize: 12 }}>＋ Carte</Text>
+          </Pressable>
+        </ScrollView>
+      </View>
+      {active && (
+        <View style={[styles.toolbar, { borderBottomColor: theme.border }]}>
+          <Pressable onPress={() => setAddMode((a) => !a)} style={[styles.btn, { borderColor: addMode ? theme.accent : theme.border, backgroundColor: addMode ? theme.accent + '33' : 'transparent' }]} accessibilityLabel="Ajouter une épingle">
+            <Text style={{ color: addMode ? theme.accent : theme.text, fontSize: 12 }}>{addMode ? '📍 Clique sur la carte…' : '📍 Épingle'}</Text>
+          </Pressable>
+          <View style={styles.flex1} />
+          <Pressable onPress={() => setZoomCmd((z) => ({ n: z.n + 1, kind: 'out' }))} style={btn} accessibilityLabel="Dézoomer"><Text style={{ color: theme.text }}>−</Text></Pressable>
+          <Pressable onPress={() => setZoomCmd((z) => ({ n: z.n + 1, kind: 'in' }))} style={btn} accessibilityLabel="Zoomer"><Text style={{ color: theme.text }}>＋</Text></Pressable>
+          <Pressable onPress={() => setZoomCmd((z) => ({ n: z.n + 1, kind: 'fit' }))} style={btn} accessibilityLabel="Tout voir"><Text style={{ color: theme.text, fontSize: 12 }}>Tout voir</Text></Pressable>
+          <Pressable onPress={() => { run((f) => removeMap(f, active.id)); setActiveId(null); }} style={btn} accessibilityLabel="Retirer la carte">
+            <Text style={{ color: theme.textMuted, fontSize: 12 }}>Retirer</Text>
+          </Pressable>
+        </View>
+      )}
+      <View style={[styles.body, { flexDirection: wide ? 'row' : 'column' }]}>
+        <View style={styles.flex1}>
+          {!active ? (
+            <View style={styles.empty}>
+              <Text style={{ color: theme.textMuted, textAlign: 'center' }}>
+                {loaded ? 'Aucune carte. « ＋ Carte » : choisis une image de ton coffre (ou importe-en une) pour en faire une carte de ton monde.' : 'Chargement…'}
+              </Text>
+            </View>
+          ) : !shownImg ? (
+            <View style={styles.empty}><Text style={{ color: theme.textMuted }}>Chargement de l’image…</Text></View>
+          ) : 'error' in shownImg ? (
+            <View style={styles.empty}><Text style={{ color: theme.danger }}>{shownImg.error}</Text></View>
+          ) : (
+            <MapCanvas theme={theme} uri={shownImg.uri} imgW={shownImg.w} imgH={shownImg.h} pins={pins} addMode={addMode} onAddAt={onAddAt} onPinPress={onPinPress} onPinMoved={onPinMoved} zoomCmd={zoomCmd} />
+          )}
+          {wide && active && shownImg && !('error' in shownImg) && (
+            <Text pointerEvents="none" style={[styles.hint, { color: theme.textMuted, backgroundColor: theme.surface + 'cc' }]}>
+              Molette / pincer : zoom · glisser : déplacer · appui long ou 📍 : épingle · glisser une épingle : la déplacer
+            </Text>
+          )}
+        </View>
+        {active && (
+          <ScrollView style={[wide ? styles.sideWide : styles.sideNarrow, { borderColor: theme.border }]} contentContainerStyle={{ padding: 8, gap: 4 }}>
+            <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>Épingles ({pins.length})</Text>
+            {pins.length === 0 && <Text style={{ color: theme.textMuted, fontSize: 12 }}>Aucune épingle sur cette carte.</Text>}
+            {pins.map((p) => (
+              <View key={p.id} style={styles.pinRow}>
+                <Pressable style={styles.flex1} onPress={() => (p.missing ? setCard(p) : onOpenNote(p.note))} accessibilityLabel={'Ouvrir ' + p.title}>
+                  <Text numberOfLines={1} style={{ color: p.missing ? theme.textMuted : theme.text, fontSize: 12 }}>📍 {p.missing ? '⚠ ' : ''}{p.title}</Text>
+                </Pressable>
+                <Pressable onPress={() => run((f) => removePin(f, mapId, p.id, now()))} accessibilityLabel={'Supprimer l’épingle ' + p.title}>
+                  <Text style={{ color: theme.textMuted, fontSize: 12 }}>🗑</Text>
+                </Pressable>
+              </View>
+            ))}
+          </ScrollView>
+        )}
+      </View>
+      {card && (
+        <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <Text style={{ color: theme.text, fontWeight: '700' }} numberOfLines={2}>📍 {card.title}</Text>
+          {card.missing && <Text style={{ color: theme.danger, fontSize: 12 }}>Note introuvable : {card.note}</Text>}
+          <View style={styles.cardRow}>
+            {!card.missing && <Pressable onPress={() => { onOpenNote(card.note); setCard(null); }} style={[styles.btn, { borderColor: theme.accent }]}><Text style={{ color: theme.accent, fontSize: 12 }}>Ouvrir la note</Text></Pressable>}
+            <Pressable onPress={() => { setDialog({ kind: 'note', rx: card.x, ry: card.y, pinId: card.id }); setCard(null); }} style={btn}><Text style={{ color: theme.text, fontSize: 12 }}>Changer de note</Text></Pressable>
+            <Pressable onPress={() => { run((f) => removePin(f, mapId, card.id, now())); setCard(null); }} style={btn}><Text style={{ color: theme.danger, fontSize: 12 }}>Supprimer</Text></Pressable>
+            <Pressable onPress={() => setCard(null)} style={btn}><Text style={{ color: theme.textMuted, fontSize: 12 }}>Fermer</Text></Pressable>
+          </View>
+        </View>
+      )}
+      {dialog?.kind === 'map' && <ImagePicker theme={theme} tree={tree} taken={new Set(file.maps.map((m) => m.image))} onPick={addMapFrom} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'note' && <NotePicker theme={theme} notes={notes} onPick={(rel, create) => void chooseNote(rel, create)} onClose={() => setDialog(null)} />}
+    </View>
+  );
+}
+
+//////// Fenêtres : choix d'une image, choix d'une note ///////////////////////
+
+function Picker({ theme, title, children, query, setQuery, placeholder, onClose }: { theme: Theme; title: string; children: React.ReactNode; query: string; setQuery: (q: string) => void; placeholder: string; onClose: () => void }) {
+  return (
+    <View style={styles.overlay}>
+      <View style={[styles.dialog, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+        <View style={styles.cardRow}>
+          <Text style={{ color: theme.text, fontWeight: '700', flex: 1 }}>{title}</Text>
+          <Pressable onPress={onClose} accessibilityLabel="Fermer"><Text style={{ color: theme.textMuted }}>✕</Text></Pressable>
+        </View>
+        <TextInput value={query} onChangeText={setQuery} placeholder={placeholder} placeholderTextColor={theme.textMuted} autoFocus style={[styles.input, { color: theme.text, borderColor: theme.border }]} />
+        <ScrollView style={{ maxHeight: 320 }} keyboardShouldPersistTaps="handled">{children}</ScrollView>
+      </View>
+    </View>
+  );
+}
+
+function ImagePicker({ theme, tree, taken, onPick, onClose }: { theme: Theme; tree: readonly VaultTreeNode[]; taken: ReadonlySet<string>; onPick: (relPath: string) => void; onClose: () => void }) {
+  const [query, setQuery] = useState('');
+  const [listed, setListed] = useState<string[] | null>(null);
+  useEffect(() => {
+    // Une seule fois à l'ouverture : les pièces jointes (desktop, web) ne
+    // sont pas dans l'arborescence ; Android : celles de l'arbre + import.
+    const fromTree = new Set<string>();
+    flattenNotes(tree, [], fromTree);
+    const search = typeof window !== 'undefined' ? window.search : undefined;
+    const p = search?.listFiles ? search.listFiles().catch(() => [] as SearchFileEntry[]) : Promise.resolve([] as SearchFileEntry[]);
+    void p.then((files) => {
+      for (const f of files) if (isImageFile(f.relPath)) fromTree.add(f.relPath);
+      setListed([...fromTree].sort((a, b) => a.localeCompare(b, 'fr')));
+    });
+  }, [tree]);
+  const q = query.trim().toLowerCase();
+  const shown = (listed ?? []).filter((r) => !q || r.toLowerCase().includes(q)).slice(0, 200);
+  const importOne = async () => {
+    try {
+      const r = await window.vault!.importAttachment();
+      if (r && isImageFile(r.relPath)) onPick(r.relPath);
+      else if (r) notify({ type: 'error', message: 'Ce fichier n’est pas une image.' });
+    } catch (e) {
+      notify({ type: 'error', message: 'Import impossible : ' + (e instanceof Error ? e.message : String(e)) });
+    }
+  };
+  return (
+    <Picker theme={theme} title="Ajouter une carte" query={query} setQuery={setQuery} placeholder="Filtrer les images du coffre…" onClose={onClose}>
+      <Pressable onPress={() => void importOne()} style={styles.row}><Text style={{ color: theme.accent }}>⤓ Importer une image…</Text></Pressable>
+      {listed === null && <Text style={{ color: theme.textMuted, padding: 6 }}>Recherche des images…</Text>}
+      {listed !== null && shown.length === 0 && <Text style={{ color: theme.textMuted, padding: 6 }}>Aucune image trouvée dans le coffre.</Text>}
+      {shown.map((r) => (
+        <Pressable key={r} disabled={taken.has(r)} onPress={() => onPick(r)} style={styles.row}>
+          <Text numberOfLines={1} style={{ color: taken.has(r) ? theme.textMuted : theme.text, fontSize: 13 }}>🖼️ {r}{taken.has(r) ? ' (déjà une carte)' : ''}</Text>
+        </Pressable>
+      ))}
+    </Picker>
+  );
+}
+
+function NotePicker({ theme, notes, onPick, onClose }: { theme: Theme; notes: { relPath: string; name: string }[]; onPick: (relPath: string | null, createName?: string) => void; onClose: () => void }) {
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  // Filtre sur les noms déjà en mémoire (aucun accès disque), 50 résultats.
+  const shown = useMemo(() => {
+    if (!q) return notes.slice(0, 50);
+    const starts = notes.filter((n) => n.name.toLowerCase().startsWith(q));
+    const inside = notes.filter((n) => !n.name.toLowerCase().startsWith(q) && n.relPath.toLowerCase().includes(q));
+    return [...starts, ...inside].slice(0, 50);
+  }, [notes, q]);
+  const exact = notes.some((n) => n.name.toLowerCase() === q);
+  return (
+    <Picker theme={theme} title="Lier l’épingle à une note" query={query} setQuery={setQuery} placeholder="Nom de la note…" onClose={onClose}>
+      {q && !exact && (
+        <Pressable onPress={() => onPick(null, query.trim())} style={styles.row}>
+          <Text style={{ color: theme.accent }}>＋ Créer la note « {query.trim()} »</Text>
+        </Pressable>
+      )}
+      {shown.map((n) => (
+        <Pressable key={n.relPath} onPress={() => onPick(n.relPath)} style={styles.row}>
+          <Text numberOfLines={1} style={{ color: theme.text, fontSize: 13 }}>📝 {n.name} <Text style={{ color: theme.textMuted, fontSize: 11 }}>{n.relPath}</Text></Text>
+        </Pressable>
+      ))}
+    </Picker>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1 },
+  flex1: { flex: 1 },
+  body: { flex: 1 },
+  toolbar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1 },
+  title: { fontSize: 15, fontWeight: '700' },
+  chipsBar: { flexGrow: 1 },
+  chips: { gap: 6, alignItems: 'center' },
+  chip: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 8, paddingVertical: 3 },
+  btn: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 10, paddingVertical: 4, alignItems: 'center', justifyContent: 'center' },
+  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  hint: { position: 'absolute', left: 8, bottom: 8, fontSize: 11, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
+  sideWide: { width: 220, flexGrow: 0, borderLeftWidth: 1 },
+  sideNarrow: { maxHeight: 130, flexGrow: 0, borderTopWidth: 1 },
+  pinRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 3 },
+  card: { position: 'absolute', left: 12, right: 12, bottom: 12, borderWidth: 1, borderRadius: 8, padding: 10, gap: 4, elevation: 4 },
+  cardRow: { flexDirection: 'row', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 },
+  overlay: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: '#00000066', alignItems: 'center', justifyContent: 'center', padding: 16 },
+  dialog: { width: '100%', maxWidth: 480, borderWidth: 1, borderRadius: 10, padding: 12, gap: 8 },
+  input: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 6 },
+  row: { paddingVertical: 7, paddingHorizontal: 6 },
+});
