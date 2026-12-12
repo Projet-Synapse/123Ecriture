@@ -29,6 +29,9 @@ export type EllieToolCall = {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  // Rang de l'appel dans le flux OpenAI (les fragments suivants ne répètent
+  // PAS l'id : seul l'index les relie au premier).
+  index?: number;
 };
 
 export type EllieChatMessage = {
@@ -67,6 +70,8 @@ export type EllieChatDelta = {
   // Raisonnement du modèle (Ollama `message.thinking`, OpenAI
   // `reasoning_content`, ou balises <think>) — jamais mélangé à `content`.
   thinking: string;
+  // Dernier `finish_reason` annoncé par le serveur (« stop », « tool_calls »…).
+  finishReason?: string;
 };
 
 function headersOf(settings: AiChatSettings): Record<string, string> {
@@ -346,10 +351,12 @@ export function parseOpenAiSseLine(line: string): EllieChatDelta | { error: stri
   const trimmed = line.trim();
   if (!trimmed || trimmed.startsWith(':')) return null;
   if (trimmed === 'data: [DONE]') return 'done';
-  if (!trimmed.startsWith('data:')) return null;
+  // Certains serveurs (Open WebUI, proxys) ignorent `stream` et renvoient un
+  // seul objet JSON : on le lit comme un message complet.
+  if (!trimmed.startsWith('data:') && !trimmed.startsWith('{')) return null;
   let json: Record<string, unknown>;
   try {
-    json = JSON.parse(trimmed.slice(5).trim()) as Record<string, unknown>;
+    json = JSON.parse(trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed) as Record<string, unknown>;
   } catch {
     return null;
   }
@@ -358,17 +365,21 @@ export function parseOpenAiSseLine(line: string): EllieChatDelta | { error: stri
     return { error: typeof err === 'string' ? err : String((err as { message?: unknown })?.message ?? JSON.stringify(err)) };
   }
   const choice = Array.isArray(json.choices) ? (json.choices[0] as Record<string, unknown> | undefined) : undefined;
-  const delta = (choice?.delta && typeof choice.delta === 'object' ? choice.delta : {}) as {
+  // `delta` (flux) ou `message` (réponse complète / dernier fragment de certains serveurs).
+  const part = choice?.delta && typeof choice.delta === 'object' ? choice.delta : choice?.message && typeof choice.message === 'object' ? choice.message : {};
+  const delta = part as {
     content?: unknown;
     reasoning_content?: unknown;
     reasoning?: unknown;
     tool_calls?: unknown;
   };
+  const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : undefined;
   const reasoning = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : typeof delta.reasoning === 'string' ? delta.reasoning : '';
   return {
     content: typeof delta.content === 'string' ? delta.content : '',
     thinking: reasoning,
     toolCalls: parseToolCalls(delta.tool_calls, true),
+    ...(finishReason ? { finishReason } : {}),
   };
 }
 
@@ -392,10 +403,14 @@ function parseToolCalls(raw: unknown, incremental = false): EllieToolCall[] {
     }
     const name = typeof fn.name === 'string' ? fn.name : '';
     if (!name && !incremental) continue;
+    const index = typeof rec.index === 'number' ? rec.index : undefined;
     out.push({
-      id: typeof rec.id === 'string' ? rec.id : `call_${rec.index ?? out.length}`,
+      // Flux OpenAI : l'id n'est présent que sur le 1er fragment ; un fragment
+      // sans id garde '' et sera relié par son index (mergeToolCalls).
+      id: typeof rec.id === 'string' && (rec.id || !incremental) ? rec.id : incremental ? '' : `call_${rec.index ?? out.length}`,
       name,
       arguments: args,
+      ...(index !== undefined ? { index } : {}),
     });
   }
   return out;
@@ -411,11 +426,19 @@ function mergeToolCalls(into: EllieToolCall[], add: EllieToolCall[], incremental
       next.push({ ...call, id: `call_${next.length}`, arguments: { ...call.arguments } });
       continue;
     }
-    const existing = next.find((c) => c.id === call.id);
+    // Relie le fragment à son appel : par index (norme OpenAI), sinon par id,
+    // sinon (aucun des deux) au dernier appel ouvert si le fragment n'a pas de nom.
+    // Deux ids différents ne sont jamais fusionnés, même avec le même index.
+    let existing: EllieToolCall | undefined;
+    if (call.index !== undefined) existing = next.find((c) => c.index === call.index);
+    else if (call.id) existing = next.find((c) => c.id === call.id);
+    else if (!call.name) existing = next[next.length - 1];
+    if (existing && call.id && existing.id && existing.id !== call.id) existing = undefined;
     if (!existing) {
-      next.push({ ...call, arguments: { ...call.arguments } });
+      next.push({ ...call, id: call.id || `call_${next.length}`, arguments: { ...call.arguments } });
       continue;
     }
+    if (!existing.id && call.id) existing.id = call.id;
     if (call.name) existing.name = call.name;
     if (typeof call.arguments.__raw === 'string' || typeof existing.arguments.__raw === 'string') {
       const raw = `${existing.arguments.__raw ?? ''}${call.arguments.__raw ?? ''}`;
@@ -574,10 +597,12 @@ export async function streamEllieChat(
   let nativeThinking = '';
   let shownThinking = '';
   let toolCalls: EllieToolCall[] = [];
+  let finishReason: string | undefined;
   const onLine = (line: string) => {
     const parsed = openai ? parseOpenAiSseLine(line) : parseOllamaLine(line);
     if (!parsed || parsed === 'done') return;
     if ('error' in parsed) throw new Error(parsed.error);
+    if (parsed.finishReason) finishReason = parsed.finishReason;
     if (parsed.content) raw += parsed.content;
     if (parsed.thinking) nativeThinking += parsed.thinking;
     const split = splitThinkTags(raw);
@@ -608,7 +633,7 @@ export async function streamEllieChat(
           return r;
         })();
     if (!res.ok) throw new Error(httpErrorMessage(res, settings));
-    return { content: shown, thinking: shownThinking, toolCalls: toolCalls.filter((c) => c.name) };
+    return { content: shown, thinking: shownThinking, toolCalls: toolCalls.filter((c) => c.name), ...(finishReason ? { finishReason } : {}) };
   } catch (error) {
     throw new Error(formatEllieError(error, settings));
   } finally {

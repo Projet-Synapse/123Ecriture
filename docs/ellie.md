@@ -368,6 +368,44 @@ automatiquement à tout outil.
   reformuler (« cherche dans mes notes … ») aide. Chaque tour avec outils
   ajoute des aller-retours : compter plus de temps.
 
+### Formats d’appel d’outil acceptés
+
+Ellie lit l’appel d’outil d’un modèle sous ces formes, dans cet ordre :
+
+1. **Appels natifs** : Ollama `message.tool_calls` ; OpenAI / LM Studio / Open WebUI
+   `choices[0].delta.tool_calls` (en fragments : les fragments suivants sont
+   reliés au premier par leur `index`, même sans `id`) ou `choices[0].message.tool_calls`.
+   Une réponse JSON non streamée (serveur qui ignore `stream`) est lue aussi.
+2. **Appel écrit en texte** (le serveur ne l’a pas converti) : balises
+   `<tool_call>{"name":"…","arguments":{…}}</tool_call>` (Qwen / Hermes), ligne
+   `[OUTIL] nom {…}`, ou objet JSON `{"name":"…","arguments":{…}}` seul ou dans un
+   bloc ```json. L’appel est exécuté, et un avertissement le signale.
+
+Quand rien n’est exécuté, l’Assistant le dit plutôt que de s’arrêter en silence :
+appel illisible (JSON tronqué), `finish_reason: tool_calls` sans appel reçu,
+réponse vide, ou réponse qui semble annoncer une action (« … : ») alors que des
+outils étaient proposés et qu’aucun appel n’est arrivé. Un refus (permission,
+dossier hors liste, outil inconnu) apparaît toujours comme étape de la démarche.
+
+### Avec Open WebUI
+
+- **Endpoint** : Open WebUI sert l’API OpenAI sur `/api/chat/completions` (alias
+  `/api/v1/chat/completions`), pas sur `/v1/…` à la racine. Pour le proxy Ollama,
+  l’URL de base est `http://hôte:3000/ollama`. Vérifie l’URL de base si la liste des
+  modèles ou le chat échouent.
+- **Appel de fonction** : dans les réglages avancés du modèle, mets *Function
+  Calling* sur **Natif**. En mode « Par défaut », le modèle écrit souvent son
+  appel en texte, ou le serveur ne le transmet pas.
+- **Outils attachés au modèle** : des outils serveur attachés au modèle (Espace de
+  travail → Modèles → Outils) **remplacent** la liste d’outils envoyée par
+  123Écriture : le modèle n’appelle plus que ceux du serveur, et l’Assistant les
+  affiche comme « Outil inconnu ». Détache-les pour utiliser les outils d’Ellie.
+- **Modèle personnalisé** : un system prompt qui impose son propre format d’appel
+  peut entrer en conflit avec les outils natifs ; le modèle de base doit gérer les
+  outils (`ollama show <modèle>` annonce la capacité `tools`).
+- **Test de contrôle** : le même message dans l’interface web d’Open WebUI. Si le
+  modèle s’y arrête aussi sur « … : », le problème vient du serveur.
+
 ## 8. Sources : tâches, calendrier, vue graphique (façon « notebook »)
 
 En plus du coffre et du web, Ellie peut interroger — **en lecture seule** — ce

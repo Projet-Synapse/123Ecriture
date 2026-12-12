@@ -21,6 +21,7 @@ import {
   isThinkingUnsupportedError,
   isToolsUnsupportedError,
   streamEllieChat,
+  type EllieChatDelta,
   type EllieChatMessage,
   type EllieHttp,
   type EllieToolCall,
@@ -258,6 +259,35 @@ export function parseTextToolCall(content: string): { call: EllieToolCall; befor
   return { call: { id: 'text_call', name: m[1], arguments: args }, before: content.slice(0, m.index).trim() };
 }
 
+// Appel d'outil ÉCRIT EN TEXTE par un modèle dont le serveur ne l'a pas converti en
+// `tool_calls` : balises <tool_call>{…}</tool_call> (Qwen / Hermes), ligne
+// [OUTIL], ou objet JSON {"name":…,"arguments":…} seul / en bloc ```json. Sert en
+// mode natif : sans cela, ces appels étaient effacés de l'affichage SANS être
+// exécutés (la réponse s'arrêtait sur « Aller regarder : »).
+export function parseStrayToolCall(content: string): { call: EllieToolCall; before: string } | null {
+  const asCall = (raw: string, before: string): { call: EllieToolCall; before: string } | null => {
+    try {
+      const parsed = JSON.parse(raw.trim()) as { name?: unknown; arguments?: unknown; parameters?: unknown };
+      if (!parsed || typeof parsed.name !== 'string' || !parsed.name) return null;
+      let args: unknown = parsed.arguments ?? parsed.parameters ?? {};
+      if (typeof args === 'string') args = JSON.parse(args || '{}') as unknown;
+      const safe = args && typeof args === 'object' && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+      return { call: { id: 'text_call', name: parsed.name, arguments: safe }, before: before.trim() };
+    } catch {
+      return null;
+    }
+  };
+  const tag = /<tool_call>([\s\S]*?)<\/tool_call>/.exec(content);
+  if (tag) return asCall(tag[1], content.slice(0, tag.index));
+  const line = parseTextToolCall(content);
+  if (line) return line;
+  const fenced = /^([\s\S]*?)```(?:json)?\s*(\{[\s\S]*\})\s*```\s*$/.exec(content);
+  if (fenced) return asCall(fenced[2], fenced[1]);
+  const bare = content.trim();
+  if (/^\{\s*"name"\s*:[\s\S]*"arguments"\s*:[\s\S]*\}$/.test(bare)) return asCall(bare, '');
+  return null;
+}
+
 // Texte à montrer pendant le flux : la ligne d'appel (et ce qui suit) est masquée.
 export function stripTextToolCall(content: string): string {
   const at = content.indexOf('[OUTIL]');
@@ -380,6 +410,10 @@ export async function runEllieTurn(options: {
   };
 
   let calls = 0;
+  let strayNoticed = false;
+  let lastRoundCalls = 0;
+  // Des outils (natifs ou consignes texte) ont-ils été proposés au modèle lors de la dernière requête ?
+  let toolsOffered = false;
   let repeats = 0;
   let toolChars = 0;
   let callSeq = 0;
@@ -389,9 +423,10 @@ export async function runEllieTurn(options: {
   // Appels déjà faits dans ce tour → leur résultat (pour ne jamais relancer deux fois).
   const seen = new Map<string, string>();
   const defaultDepth = options.vault.listDepthDefault;
-  let last = { content: '', toolCalls: [] as EllieToolCall[], thinking: '' };
+  let last: EllieChatDelta = { content: '', toolCalls: [] as EllieToolCall[], thinking: '' };
   for (let round = 0; round < ELLIE_MAX_TOOL_CALLS + ELLIE_MAX_REPEATS + 2; round += 1) {
     const toolsAllowed = useTools && wrapUp === null;
+    toolsOffered = toolsAllowed;
     currentThinking = '';
     live.reasoningLive = false;
     // Jusqu'à 3 tentatives : repli « sans raisonnement » puis « sans outils natifs ».
@@ -449,7 +484,23 @@ export async function runEllieTurn(options: {
       spoken = parsed ? parsed.before : stripTextToolCall(last.content);
       last = { ...last, content: spoken };
     }
-    if (!toolsAllowed || requested.length === 0) break;
+    if (mode === 'native' && toolsAllowed && requested.length === 0) {
+      const stray = parseStrayToolCall(last.content);
+      if (stray) {
+        requested = [stray.call];
+        spoken = stray.before;
+        last = { ...last, content: spoken };
+        if (!strayNoticed) {
+          strayNoticed = true;
+          notices.push(`Le modèle « ${settings.model} » a écrit son appel d’outil en texte au lieu de \`tool_calls\` : l’Assistant l’a exécuté quand même. Côté serveur, active l’appel d’outils natif pour ce modèle.`);
+        }
+      }
+    }
+    if (!toolsAllowed || requested.length === 0) {
+      lastRoundCalls = 0;
+      break;
+    }
+    lastRoundCalls = requested.length;
 
     // Identifiants UNIQUES sur tout le tour : Ollama n'en fournit pas et les
     // numéros repartaient de 0 à chaque tour de boucle (OpenAI / LM Studio ne
@@ -509,6 +560,20 @@ export async function runEllieTurn(options: {
   // Un modèle qui s'obstine à écrire un appel d'outil (alors qu'il n'y en a plus)
   // ne doit pas laisser une réponse vide ou un JSON brut.
   let finalContent = stripStrayToolCalls(last.content);
+  // Rien d'exécuté alors que la réponse annonce une action, ou que l'appel a été
+  // effacé / est illisible : on le DIT (avant : bulle muette qui s'arrête sur « : »).
+  if (toolsOffered && lastRoundCalls === 0) {
+    const raw = last.content.trim();
+    if (last.finishReason === 'tool_calls') {
+      notices.push(`Le serveur annonce un appel d’outil (finish_reason « tool_calls ») mais n’en a transmis aucun lisible. Avec Open WebUI : réglage du modèle → Appel de fonction : « Natif », et ne pas attacher d’outils serveur au modèle.`);
+    } else if (raw && finalContent !== raw) {
+      notices.push(`Le modèle a écrit un appel d’outil que l’Assistant n’a pas pu lire (« ${raw.slice(raw.length > 160 ? raw.length - 160 : 0).replace(/\s+/g, ' ')} »). Aucun outil n’a été exécuté.`);
+    } else if (/[:：]\s*$/.test(finalContent)) {
+      notices.push('L’assistant semblait annoncer une action, mais aucun appel d’outil n’a été reçu. Le serveur n’a peut-être pas transmis l’appel : voir docs/ellie.md (Open WebUI).');
+    } else if (!finalContent && live.steps.length === 0) {
+      notices.push('Le serveur a renvoyé une réponse vide (ni texte, ni appel d’outil lisible).');
+    }
+  }
   if (!finalContent && live.steps.length > 0) {
     finalContent = fallbackSummary(live.steps, wrapUp === 'limit' || wrapUp === 'repeats' || wrapUp === 'budget' ? 'limit' : 'empty');
     options.onDelta?.(finalContent);
@@ -584,6 +649,9 @@ async function runEllieTool(
   // Outil coupé pour la conversation : refusé même si le modèle l'appelle quand même.
   if (disabled.has(call.name)) {
     return { text: `Refusé : l’outil « ${call.name} » est désactivé pour cette conversation. Réponds sans lui.`, isError: true };
+  }
+  if (typeof call.arguments.__raw === 'string') {
+    return { text: `Arguments de l’outil « ${call.name} » illisibles (JSON tronqué ou mal formé) : ${call.arguments.__raw.slice(0, 120)}. Réessaie avec un JSON valide.`, isError: true };
   }
   if (call.name === 'web_search') {
     const query = typeof call.arguments.query === 'string' ? call.arguments.query.trim() : '';
