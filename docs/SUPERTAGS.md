@@ -4,13 +4,18 @@ Un **supertag** est un tag qui porte un modèle de champs (inspiré de Tana). Ex
 
 ## Utiliser
 
-- Barre latérale droite → onglet **＃ Supertags** : créer un supertag, choisir son icône et sa couleur, son parent (« Hérite de »), et ses champs. Chaque champ a un type (texte, nombre, date, case à cocher, choix, liste, lien vers une note, formule) et, en option, une valeur par défaut, des options (pour un choix) ou une formule.
+- Section **＃ Supertags** du menu principal (gauche sur PC, barre des sections sur mobile) : la même gestion, en pleine largeur et **sans note ouverte** : liste avec hiérarchie (héritage en retrait) et nombre de notes, création, renommage, suppression (avec confirmation), icône, couleur, champs typés, rôles, et ▦ tableau des notes (clic sur une ligne : bascule sur Notes et ouvre la note). « ⏳ Ouvrir la Frise » bascule sur la Frise filtrée sur le supertag. C'est le même composant que l'onglet latéral : les deux restent synchronisés.
+- Barre latérale droite de Notes (bouton ◀) → onglet **＃ Supertags**, toujours disponible avec une note ouverte : créer un supertag, choisir son icône et sa couleur, son parent (« Hérite de »), et ses champs. Chaque champ a un type (texte, nombre, date, case à cocher, choix, liste, lien vers une note, formule) et, en option, une valeur par défaut, des options (pour un choix) ou une formule.
 - Héritage : `#mage` hérite de `#personnage` et reprend ses champs. Un champ du même nom redéfini chez l'enfant remplace celui du parent. Les boucles (A hérite de B qui hérite de A) sont refusées.
 - Panneau **Propriétés** d'une note : remplir un champ écrit sa valeur dans le frontmatter, sous le nom du champ (clé YAML simple, lisible par Obsidian). Un champ vide n'écrit **rien**. « ＃ Ajouter un supertag » ajoute le tag à `tags` et écrit les valeurs par défaut et les formules des champs encore absents, sans jamais écraser une valeur existante.
 - Formules : même moteur et même syntaxe que les propriétés dynamiques ([PROPRIETES-DYNAMIQUES.md](PROPRIETES-DYNAMIQUES.md)). La valeur est calculée à l'affichage ; « Écrire » la pose dans la note avec sa formule dans `_formules`, et elle est ensuite recalculée à la sauvegarde.
 - ▦ **Tableau des notes** : une ligne par note portant le supertag (ou un de ses descendants), une colonne par champ, tri par clic sur l'en-tête, filtre texte, clic sur une ligne pour ouvrir la note. Les données viennent de l'index des liens : le coffre n'est pas relu.
 - **Rôles** (cumulables) : « ⏳ Chronologique » associe un champ de début (et de fin) et fait apparaître les notes dans la **Frise** — voir [FRISE.md](FRISE.md). « 🗺️ Cartographique » : bientôt. Type de champ **Date souple** (⏳) : texte libre lu par la frise (« vers 1200 », « XIIe siècle »…).
 - Éditeur (PC) : les `#tags` qui portent un supertag prennent sa couleur, avec un soulignement pointillé discret.
+
+## Raccourcis clavier (PC)
+
+Alt+1 à Alt+9 sautent aux sections dans l'ordre du menu, et **Alt+0** à la 10e. Ordre actuel : Notes, Graphique, Tables, Tâches, Calendrier, Frise, Occurrences, Supertags, Assistant (Alt+9), Paramètres (Alt+0). L'ajout de la section Supertags a décalé Assistant (Alt+8 → Alt+9) et Paramètres (Alt+9 → Alt+0) ; Alt+1 à Alt+7 sont inchangés.
 
 ## Où c'est rangé
 
