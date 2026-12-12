@@ -12,9 +12,10 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
+import type { EllieServerEvent } from './ellieClient';
 import type { McpTrace } from './mcpCore';
 
-export type EllieStepKind = 'vault_search' | 'vault_read' | 'vault_list' | 'web_search' | 'tasks' | 'calendar' | 'graph' | 'other';
+export type EllieStepKind = 'vault_search' | 'vault_read' | 'vault_list' | 'web_search' | 'tasks' | 'calendar' | 'graph' | 'server' | 'other';
 export type EllieStepStatus = 'running' | 'done' | 'error' | 'denied';
 
 // Une ligne de la liste dépliable d'une étape : un chemin (cliquable) et,
@@ -27,6 +28,9 @@ export type EllieStep = {
   kind: EllieStepKind;
   // Libellé complet, chemin exact compris (« 📄 Lecture : A/B.md (3 200 caractères, complet) »).
   label: string;
+  // Libellé À L'ACTIF affiché tant que l'étape est en cours (« 📄 Lit la note A/B.md »).
+  // Retiré dès que l'étape se termine : jamais enregistré.
+  liveLabel?: string;
   // Résumé du résultat (jamais le contenu d'une note).
   detail?: string;
   status: EllieStepStatus;
@@ -50,11 +54,21 @@ export type EllieStoredProcess = {
   reasoning?: string;
 };
 
+// Ce que fait l'assistant À CET INSTANT (en-tête du message en cours) :
+//   waiting   — requête envoyée, rien reçu encore (modèle qui charge, outil serveur) ;
+//   analyzing — il relit les résultats des outils ;
+//   thinking  — raisonnement en cours ;
+//   calling   — il rédige un appel d'outil (flux d'arguments, ou appel écrit en texte) ;
+//   tool      — l'app exécute un outil ;
+//   writing   — il écrit sa réponse.
+export type EllieLivePhase = 'waiting' | 'analyzing' | 'thinking' | 'calling' | 'tool' | 'writing';
+
 // État en direct (runtime) : en plus, le raisonnement est-il en train d'arriver ?
 export type EllieLiveProcess = {
   steps: EllieStep[];
   reasoning: string;
   reasoningLive: boolean;
+  phase: EllieLivePhase;
 };
 
 export const ELLIE_STEPS_MAX = 24;
@@ -64,7 +78,7 @@ const DETAIL_MAX = 200;
 const LABEL_MAX = 400;
 const PATH_MAX = 300;
 
-const KINDS: EllieStepKind[] = ['vault_search', 'vault_read', 'vault_list', 'web_search', 'tasks', 'calendar', 'graph', 'other'];
+const KINDS: EllieStepKind[] = ['vault_search', 'vault_read', 'vault_list', 'web_search', 'tasks', 'calendar', 'graph', 'server', 'other'];
 const STATUSES: EllieStepStatus[] = ['running', 'done', 'error', 'denied'];
 const DENIALS: EllieStepDenial[] = ['locked', 'outside', 'permission', 'disabled', 'other'];
 
@@ -99,7 +113,34 @@ function baseName(path: string): string {
 }
 
 export function emptyLiveProcess(): EllieLiveProcess {
-  return { steps: [], reasoning: '', reasoningLive: false };
+  return { steps: [], reasoning: '', reasoningLive: false, phase: 'waiting' };
+}
+
+// Phrase d'en-tête du message en cours, à la place du seul « … écrit… » :
+// « Murphy réfléchit… », « Murphy consulte le coffre… », « Murphy écrit… ».
+export function liveHeadline(subject: string, live: Pick<EllieLiveProcess, 'phase' | 'steps'>): string {
+  const verb = (() => {
+    switch (live.phase) {
+      case 'waiting':
+        return 'attend la réponse du serveur';
+      case 'analyzing':
+        return 'analyse les résultats';
+      case 'thinking':
+        return 'réfléchit';
+      case 'calling':
+        return 'prépare un appel d’outil';
+      case 'tool': {
+        const running = [...live.steps].reverse().find((s) => s.status === 'running');
+        if (running?.kind === 'web_search') return 'cherche sur le web';
+        if (running?.kind === 'server') return 'attend un outil du serveur';
+        if (running?.kind === 'vault_search' || running?.kind === 'vault_read' || running?.kind === 'vault_list') return 'consulte le coffre';
+        return 'utilise un outil';
+      }
+      case 'writing':
+        return 'écrit';
+    }
+  })();
+  return `${subject} ${verb}…`;
 }
 
 //////// Libellés des étapes (un « présentateur » par outil) /////////////////
@@ -164,7 +205,12 @@ const READ_PREFIX = '📄 Lecture : ';
 registerStepPresenter('list_files', {
   start: (args) => {
     const folder = normalizePath(argText(args, 'folder'));
-    return { kind: 'vault_list', label: `${LIST_PREFIX}${folder || 'racine du coffre'}`, ...(folder ? { path: folder, folder: true } : {}) };
+    return {
+      kind: 'vault_list',
+      label: `${LIST_PREFIX}${folder || 'racine du coffre'}`,
+      liveLabel: folder ? `📂 Liste le dossier ${folder}` : '📂 Liste la racine du coffre',
+      ...(folder ? { path: folder, folder: true } : {}),
+    };
   },
   finish: (o, args) => {
     const t = o.trace;
@@ -207,7 +253,12 @@ registerStepPresenter('list_files', {
 registerStepPresenter('read_file', {
   start: (args) => {
     const path = normalizePath(argText(args, 'path'));
-    return { kind: 'vault_read', label: `${READ_PREFIX}${path || '…'}`, ...(path ? { path, folder: false } : {}) };
+    return {
+      kind: 'vault_read',
+      label: `${READ_PREFIX}${path || '…'}`,
+      liveLabel: path ? `📄 Lit la note ${path}` : '📄 Lit une note…',
+      ...(path ? { path, folder: false } : {}),
+    };
   },
   finish: (o, args) => {
     const t = o.trace;
@@ -236,7 +287,10 @@ registerStepPresenter('read_file', {
 });
 
 registerStepPresenter('search', {
-  start: (args) => ({ kind: 'vault_search', label: `🔎 Recherche : « ${clip(argText(args, 'query'), 80)} »` }),
+  start: (args) => {
+    const q = clip(argText(args, 'query'), 80);
+    return { kind: 'vault_search', label: `🔎 Recherche : « ${q} »`, liveLabel: q ? `🔎 Cherche « ${q} » dans le coffre` : '🔎 Cherche dans le coffre…' };
+  },
   finish: (o, args) => {
     const t = o.trace;
     const q = clip(t?.query ?? argText(args, 'query'), 80);
@@ -255,7 +309,10 @@ registerStepPresenter('search', {
 });
 
 registerStepPresenter('web_search', {
-  start: (args) => ({ kind: 'web_search', label: `🌐 Recherche web : « ${clip(argText(args, 'query'), 80)} »` }),
+  start: (args) => {
+    const q = clip(argText(args, 'query'), 80);
+    return { kind: 'web_search', label: `🌐 Recherche web : « ${q} »`, liveLabel: q ? `🌐 Cherche « ${q} » sur le web` : '🌐 Cherche sur le web…' };
+  },
 });
 
 function normalizePath(p: string): string {
@@ -274,7 +331,14 @@ export function stepForCall(id: string, name: string, args: Record<string, unkno
     const s = presenter.start(args);
     return { ...s, id, label: clip(s.label, LABEL_MAX), status: 'running' };
   }
-  return { id, kind: 'other', label: `🛠 Outil « ${clip(name, 40)} »`, status: 'running' };
+  return { id, kind: 'other', label: `🛠 Outil « ${clip(name, 40)} »`, liveLabel: `🛠 Utilise l’outil « ${clip(name, 40)} »`, status: 'running' };
+}
+
+// Une étape qui se termine perd son libellé « à l'actif ».
+function withoutLiveLabel(step: EllieStep): EllieStep {
+  if (step.liveLabel === undefined) return step;
+  const { liveLabel: _live, ...rest } = step;
+  return rest;
 }
 
 // Étape terminée : libellé final (chemin exact, nombre d'éléments), liste
@@ -282,9 +346,9 @@ export function stepForCall(id: string, name: string, args: Record<string, unkno
 export function finishStep(step: EllieStep, name: string, args: Record<string, unknown>, outcome: EllieToolOutcomeLike): EllieStep {
   const presenter = presenters.get(name);
   const patch = outcome.isError && !outcome.trace?.denied && !outcome.trace?.notFound ? null : presenter?.finish?.(outcome, args) ?? null;
-  if (patch) return { ...step, ...patch, label: clip(patch.label ?? step.label, LABEL_MAX) };
+  if (patch) return withoutLiveLabel({ ...step, ...patch, label: clip(patch.label ?? step.label, LABEL_MAX) });
   const summary = summarizeToolResult(name, outcome.text, outcome.isError);
-  return { ...step, status: summary.status, detail: summary.detail };
+  return withoutLiveLabel({ ...step, status: summary.status, detail: summary.detail });
 }
 
 // Résumé court du résultat À PARTIR DU TEXTE (outils sans trace, web, erreurs).
@@ -323,7 +387,7 @@ export function summarizeToolResult(name: string, text: string, isError: boolean
 // Étape « déjà consulté » : même appel qu'un appel précédent du tour.
 export function repeatedStep(base: EllieStep): EllieStep {
   return {
-    ...base,
+    ...withoutLiveLabel(base),
     label: clip(`↩️ Déjà consulté : ${base.label.replace(/^\S+\s+/, '')}`, LABEL_MAX),
     detail: 'Même appel déjà fait dans cette réponse : résultat réutilisé, pas relancé.',
     status: 'done',
@@ -331,18 +395,49 @@ export function repeatedStep(base: EllieStep): EllieStep {
   };
 }
 
-export function statusIcon(status: EllieStepStatus): string {
+// 🔒 = verrouillé pour l'IA ; ⛔ = refus de la passerelle (dossier, permission…).
+export function statusIcon(status: EllieStepStatus, denial?: EllieStepDenial): string {
   if (status === 'running') return '⏳';
   if (status === 'done') return '✓';
-  if (status === 'denied') return '🔒';
+  if (status === 'denied') return denial && denial !== 'locked' ? '⛔' : '🔒';
   return '⚠️';
+}
+
+// Outil du SERVEUR (ex. Open WebUI) vu dans le flux : étape « 🛰 Outil serveur : … ».
+// Même clé = même étape (un statut « en cours » puis « terminé » la met à jour).
+export const ELLIE_SERVER_STEPS_MAX = 8;
+
+export function applyServerEvent(steps: readonly EllieStep[], event: EllieServerEvent): EllieStep[] {
+  const id = `srv-${event.key}`.slice(0, 80);
+  const isTool = event.kind === 'source' ? event.tool : true;
+  const label = clip(`${isTool ? '🛰 Outil serveur' : '📚 Source du serveur'} : ${event.label}`, LABEL_MAX);
+  const status: EllieStepStatus = event.kind === 'status' ? (event.error ? 'error' : event.done ? 'done' : 'running') : 'done';
+  const detail = event.detail ? clip(event.detail, DETAIL_MAX) : undefined;
+  const at = steps.findIndex((s) => s.id === id);
+  const next: EllieStep = { id, kind: 'server', label, status, ...(detail ? { detail } : {}) };
+  if (at !== -1) return steps.map((s, i) => (i === at ? { ...s, ...next, ...(detail ? {} : { detail: s.detail }) } : s));
+  if (steps.filter((s) => s.kind === 'server').length >= ELLIE_SERVER_STEPS_MAX) return [...steps];
+  return [...steps, next];
+}
+
+// Étape d'erreur ajoutée à la démarche quand le tour échoue (serveur injoignable,
+// HTTP 4xx/5xx, flux coupé…) : visible aussi dans la démarche enregistrée.
+export function withErrorStep<T extends { steps: readonly EllieStep[]; reasoning?: string }>(live: T, message: string): { steps: EllieStep[]; reasoning?: string } {
+  const step: EllieStep = {
+    id: `err${live.steps.length + 1}`,
+    kind: 'other',
+    label: '🛑 Erreur : la réponse s’est arrêtée',
+    detail: clip(message, DETAIL_MAX),
+    status: 'error',
+  };
+  return { steps: [...live.steps, step], ...(live.reasoning ? { reasoning: live.reasoning } : {}) };
 }
 
 // Forme enregistrée : étapes bornées, étapes encore « en cours » (arrêt,
 // fermeture de l'appli) marquées interrompues, raisonnement tronqué.
 export function toStoredProcess(live: { steps: readonly EllieStep[]; reasoning?: string }): EllieStoredProcess | undefined {
   const steps = live.steps.slice(0, ELLIE_STEPS_MAX).map((s) => {
-    const kept = s.entries ? { ...s, entries: s.entries.slice(0, ELLIE_STEP_ENTRIES_MAX) } : { ...s };
+    const kept = withoutLiveLabel(s.entries ? { ...s, entries: s.entries.slice(0, ELLIE_STEP_ENTRIES_MAX) } : { ...s });
     return s.status === 'running' ? { ...kept, status: 'error' as const, detail: 'interrompu' } : kept;
   });
   const reasoning = (live.reasoning ?? '').trim();
@@ -395,7 +490,12 @@ export function parseStoredProcess(raw: unknown): EllieStoredProcess | undefined
 export function processSummary(process: EllieStoredProcess): string {
   const n = process.steps.length;
   const parts: string[] = [];
-  if (n > 0) parts.push(`${n} étape${n > 1 ? 's' : ''}`);
+  if (n > 0) {
+    const denied = process.steps.filter((s) => s.status === 'denied').length;
+    const errors = process.steps.filter((s) => s.status === 'error').length;
+    const issues = [denied > 0 ? `${denied} refus` : '', errors > 0 ? `${errors} erreur${errors > 1 ? 's' : ''}` : ''].filter(Boolean);
+    parts.push(`${n} étape${n > 1 ? 's' : ''}${issues.length > 0 ? ` (${issues.join(', ')})` : ''}`);
+  }
   if (process.reasoning) parts.push('réflexion');
   return parts.join(' + ');
 }

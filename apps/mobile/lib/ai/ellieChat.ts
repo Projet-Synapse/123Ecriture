@@ -28,13 +28,16 @@ import {
   type EllieToolDef,
 } from './ellieClient';
 import {
+  applyServerEvent,
   emptyLiveProcess,
   fallbackSummary,
   finishStep,
   repeatedStep,
   stepForCall,
   toStoredProcess,
+  type EllieLivePhase,
   type EllieLiveProcess,
+  type EllieStep,
   type EllieStoredProcess,
 } from './ellieProcess';
 import { activeSourceIds, buildSourcesPrompt, SOURCE_TOOLS } from './ellieSources';
@@ -404,10 +407,20 @@ export async function runEllieTurn(options: {
   const live = emptyLiveProcess();
   const reasoningParts: string[] = [];
   let currentThinking = '';
+  // Ce que fait l'assistant à cet instant, et les appels d'outils qu'il est en train
+  // de rédiger (visibles AVANT la fin du flux, puis remplacés par les vraies étapes).
+  let phase: EllieLivePhase = 'waiting';
+  let preview: EllieStep[] = [];
   const emitProcess = () => {
     const reasoning = [...reasoningParts, currentThinking].filter(Boolean).join('\n\n');
-    options.onProcess?.({ steps: live.steps.map((s) => ({ ...s })), reasoning, reasoningLive: live.reasoningLive });
+    options.onProcess?.({
+      steps: [...live.steps, ...preview].map((s) => ({ ...s })),
+      reasoning,
+      reasoningLive: live.reasoningLive,
+      phase,
+    });
   };
+
 
   let calls = 0;
   let strayNoticed = false;
@@ -429,6 +442,9 @@ export async function runEllieTurn(options: {
     toolsOffered = toolsAllowed;
     currentThinking = '';
     live.reasoningLive = false;
+    preview = [];
+    phase = round === 0 ? 'waiting' : 'analyzing';
+    emitProcess();
     // Jusqu'à 3 tentatives : repli « sans raisonnement » puis « sans outils natifs ».
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
@@ -438,15 +454,37 @@ export async function runEllieTurn(options: {
           signal: options.signal,
           think,
           onDelta: (full) => {
-            if (live.reasoningLive) {
+            const shown = stripStrayToolCalls(mode === 'text' ? stripTextToolCall(full) : full);
+            // Un appel écrit en texte (<tool_call>, [OUTIL]) n'est pas une réponse : « prépare un appel ».
+            const next: EllieLivePhase = /<tool_call>|\[OUTIL\]/.test(full) ? 'calling' : shown.trim() ? 'writing' : phase;
+            if (live.reasoningLive || next !== phase) {
               live.reasoningLive = false;
+              phase = next;
               emitProcess();
             }
-            options.onDelta?.(stripStrayToolCalls(mode === 'text' ? stripTextToolCall(full) : full));
+            options.onDelta?.(shown);
           },
           onThinking: (full) => {
             currentThinking = full;
             live.reasoningLive = true;
+            phase = 'thinking';
+            emitProcess();
+          },
+          onToolCalls: (announced) => {
+            preview = announced.map((c, i) => {
+              const args = typeof c.arguments.__raw === 'string' ? {} : c.arguments;
+              const step = stepForCall(`s${live.steps.length + 1 + i}`, c.name, args);
+              // Arguments pas encore reçus : « racine du coffre » serait faux, on reste neutre.
+              return c.name === 'list_files' && Object.keys(args).length === 0 ? { ...step, liveLabel: '📂 Liste un dossier…' } : step;
+            });
+            live.reasoningLive = false;
+            phase = 'calling';
+            emitProcess();
+          },
+          onServerEvent: (event) => {
+            const steps = applyServerEvent(live.steps, event);
+            if (steps.length === live.steps.length && steps.every((s, i) => s === live.steps[i])) return;
+            live.steps = steps;
             emitProcess();
           },
         });
@@ -472,7 +510,11 @@ export async function runEllieTurn(options: {
     if (currentThinking) reasoningParts.push(currentThinking);
     currentThinking = '';
     live.reasoningLive = false;
-    emitProcess();
+    preview = [];
+    // Un statut serveur jamais clos (« en cours ») n'est plus en cours une fois le flux fini.
+    live.steps = live.steps.map((s) => (s.kind === 'server' && s.status === 'running' ? { ...s, status: 'done' as const } : s));
+    // Pas d'émission ici : si des appels suivent, l'aperçu est remplacé par la vraie étape
+    // dans le même mouvement (sinon l'étape disparaîtrait un instant) ; sinon on émet plus bas.
 
     // Appels demandés : natifs, ou ligne « [OUTIL] » en mode repli.
     let requested = last.toolCalls;
@@ -498,6 +540,7 @@ export async function runEllieTurn(options: {
     }
     if (!toolsAllowed || requested.length === 0) {
       lastRoundCalls = 0;
+      emitProcess();
       break;
     }
     lastRoundCalls = requested.length;
@@ -527,6 +570,7 @@ export async function runEllieTurn(options: {
       calls += 1;
       const step = stepForCall(stepId, call.name, call.arguments);
       live.steps.push(step);
+      phase = 'tool';
       emitProcess();
       const outcome = await runEllieTool(call, { ...options, settings }, webEnabled, disabled);
       // Le texte renvoyé au modèle tient dans ce qui reste du budget de contexte.
@@ -536,12 +580,13 @@ export async function runEllieTurn(options: {
       // L'étape dit ce que le modèle a VRAIMENT reçu (lecture coupée pour le contexte = « tronqué »).
       const shown: EllieToolOutcome =
         clipped && outcome.trace?.chars !== undefined ? { ...outcome, trace: { ...outcome.trace, truncated: true, chars: Math.min(outcome.trace.chars, room) } } : outcome;
-      live.steps[live.steps.length - 1] = finishStep(step, call.name, call.arguments, shown);
+      live.steps = live.steps.map((s) => (s.id === step.id ? finishStep(step, call.name, call.arguments, shown) : s));
       emitProcess();
       toolChars += fitted.length;
       seen.set(callKeyText, fitted);
       results.push({ call, text: fitted });
     }
+    emitProcess();
     if (calls >= ELLIE_MAX_TOOL_CALLS) wrapUp = 'limit';
     else if (repeats >= ELLIE_MAX_REPEATS) wrapUp = 'repeats';
     else if (toolChars >= ELLIE_TOOL_BUDGET_CHARS) wrapUp = 'budget';

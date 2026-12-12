@@ -301,8 +301,26 @@ facilement les 3 minutes sur un 7 b, sans gagner en qualité.
 
 ### La démarche, en direct
 
-Sous « Ellie écrit… », les étapes s’affichent au fur et à mesure, avec le
-**chemin exact** consulté :
+Pendant qu’une réponse charge, l’en-tête du message dit **ce que fait
+l’assistant maintenant** (et depuis combien de secondes, au-delà de 4 s) :
+
+| En-tête | Quand |
+| --- | --- |
+| « Murphy attend la réponse du serveur… » | requête envoyée, rien reçu (modèle qui charge, outil serveur qui tourne) |
+| « Murphy réfléchit… » | raisonnement reçu (`reasoning_content`, `thinking`, `<think>`) |
+| « Murphy prépare un appel d’outil… » | l’appel d’outil arrive en morceaux, ou est écrit en texte (`<tool_call>`, `[OUTIL]`) |
+| « Murphy consulte le coffre… » / « cherche sur le web… » / « attend un outil du serveur… » | un outil s’exécute |
+| « Murphy analyse les résultats… » | relecture des résultats avant de continuer |
+| « Murphy écrit… » | le texte de la réponse arrive |
+
+Sous cet en-tête, les étapes s’affichent au fur et à mesure, **avant même la
+fin du flux** : dès que le modèle a annoncé le nom de l’outil, l’étape existe
+(« 📄 Lit une note… »), puis son chemin apparaît (« 📄 Lit la note A/B.md »), puis
+elle se termine avec le libellé de résultat ci-dessous (✓, 🔒 / ⛔ ou ⚠️). Sur
+écran étroit, seules les 4 dernières étapes sont visibles ; les précédentes se
+replient en une ligne (« ▸ 3 étapes précédentes »). Le raisonnement en cours
+montre ses deux dernières lignes, le détail reste repliable. Chaque étape montre
+le **chemin exact** consulté :
 
 ```
 📂 Liste du dossier : L’homme volant/Worldbuilding → 12 éléments (5 dossiers, 7 notes)
@@ -329,10 +347,16 @@ Sous « Ellie écrit… », les étapes s’affichent au fur et à mesure, avec 
   tenir dans le contexte), et si le chemin a été corrigé.
 - `↩️ Déjà consulté` : appel identique, non relancé.
 - `🧠 Réflexion…` pendant que le modèle réfléchit.
+- `🛰 Outil serveur : …` : un outil exécuté **par le serveur** (Open WebUI), voir
+  § « Avec Open WebUI ».
+- **Erreurs visibles** : une étape en échec est en rouge (⚠️) ; si la réponse
+  s’arrête sur une erreur (serveur injoignable, HTTP 502, flux coupé), une étape
+  « 🛑 Erreur : la réponse s’est arrêtée » (avec le message) est ajoutée à la
+  démarche enregistrée, qui s’ouvre d’elle-même.
 
 Une fois la réponse terminée, la démarche reste dans le message sous la forme
-d’un bandeau repliable **🔎 Démarche d’Ellie · 8 étapes + réflexion** (fermé
-par défaut). Elle est enregistrée dans l’historique (et suit la variante
+d’un bandeau repliable **🔎 Démarche d’Ellie · 8 étapes (1 refus) + réflexion**
+(fermé par défaut, sauf après une erreur). Elle est enregistrée dans l’historique (et suit la variante
 affichée après un « Régénérer »). Une étape ne garde que des **chemins et des
 métadonnées** (nombre d’éléments, de caractères, indicateurs tronqué / mot par
 mot / refus, jusqu’à 40 chemins par liste) : **jamais le contenu d’une note**.
@@ -405,6 +429,29 @@ dossier hors liste, outil inconnu) apparaît toujours comme étape de la démarc
   outils (`ollama show <modèle>` annonce la capacité `tools`).
 - **Test de contrôle** : le même message dans l’interface web d’Open WebUI. Si le
   modèle s’y arrête aussi sur « … : », le problème vient du serveur.
+- **Ce que le serveur peut montrer à l’Assistant** (lu dans le code d’Open WebUI,
+  `middleware.py` / `main.py`). 123Écriture est un client API : il n’envoie ni
+  `chat_id` ni `session_id`, donc Open WebUI n’a pas d’émetteur d’événements
+  (`get_event_emitter` exige `chat_id` **et** `message_id`) et répond par un simple
+  flux de passage. Les événements `status`, `chat:completion`, `files`, `embeds`…
+  ne partent que sur le **WebSocket** de l’interface web : ils ne sont **pas** dans
+  `/api/chat/completions`. Seul passe, en tête de flux, un fragment
+  `data: {"sources":[{"source":{"name":…},"document":[…],"metadata":[{"parameters":{…}}],"tool_result":true}]}`
+  quand un outil serveur a répondu avant la génération (Function Calling **legacy** :
+  l'outil est choisi et exécuté par un appel préalable, puis son résultat est injecté
+  dans le prompt). L’Assistant le lit et l’affiche comme « 🛰 Outil serveur : nom »
+  avec ses paramètres (jamais le contenu). Il lit aussi, si un proxy ou une version
+  les envoie dans le flux, les fragments `{"type":"status","data":{…}}`,
+  `{"event":{…}}` et les cadres `{"data":{"type":"status",…}}`.
+- **Rien dans le flux ?** Pendant l’exécution d’un outil serveur en mode legacy
+  (avant le premier mot), le serveur n’envoie rien : l’en-tête reste sur « attend la
+  réponse du serveur… » avec le compteur de secondes. En mode **Natif**, Open WebUI
+  exécute ses outils dans une tâche de fond liée à un chat : un client API sans
+  `chat_id` reçoit les `tool_calls` tels que le modèle les écrit, sans résultat
+  d’outil serveur. Pour voir les étapes internes de l’outil de Murphy, il faudrait
+  que le serveur les renvoie dans le flux (fragments `sources`, ou `status` via un
+  filtre / pipe), ou que l’outil écrive lui-même une ligne de progression dans sa
+  réponse.
 
 ## 8. Sources : tâches, calendrier, vue graphique (façon « notebook »)
 

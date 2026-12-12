@@ -16,7 +16,7 @@
 
 import type { AiGatewaySettings } from './aiPolicy';
 import { runEllieTurn, type EllieNoteContext, type EllieTurnResult } from './ellieChat';
-import { consultedPrompt, emptyLiveProcess, type EllieLiveProcess } from './ellieProcess';
+import { consultedPrompt, emptyLiveProcess, withErrorStep, type EllieLiveProcess } from './ellieProcess';
 import { applyRegeneratedReply } from './ellieRegenerate';
 import { formatEllieError, type EllieChatMessage, type EllieHttp } from './ellieClient';
 import type { AiChatSettings } from './ellieSettings';
@@ -44,8 +44,11 @@ export type EllieRuntimeSnapshot = {
   regenerating: boolean;
   conversationId: string | null;
   draft: string;
-  // Démarche en direct : étapes (recherche, lecture, web) et raisonnement.
+  // Démarche en direct : étapes (recherche, lecture, web, outil serveur), raisonnement
+  // et ce que fait l'assistant à cet instant (phase).
   process: EllieLiveProcess;
+  // Début de la réponse en cours (ms) : sert au compteur « depuis 12 s ».
+  startedAt: number | null;
   error: string | null;
   conversation: EllieConversation | null;
 };
@@ -74,6 +77,7 @@ const idle = (): EllieRuntimeSnapshot => ({
   conversationId: null,
   draft: '',
   process: emptyLiveProcess(),
+  startedAt: null,
   error: null,
   conversation: null,
 });
@@ -222,6 +226,7 @@ export function startEllieTurn(options: StartEllieTurnOptions): boolean {
     conversationId: options.conversation.id,
     draft: '',
     process: emptyLiveProcess(),
+    startedAt: Date.now(),
     error: null,
     conversation: options.conversation,
   });
@@ -293,6 +298,7 @@ async function runEllieTurnInBackground(
       conversationId: null,
       draft: '',
       process: emptyLiveProcess(),
+      startedAt: null,
       error: warnings || null,
       conversation: completed,
     });
@@ -307,11 +313,13 @@ async function runEllieTurnInBackground(
         conversationId: null,
         draft: '',
         process: emptyLiveProcess(),
+        startedAt: null,
         error: isStopError(message) ? null : message,
         conversation: options.conversation,
       });
     } else {
-      const ended = withInterruptedReply(options.conversation, draft, new Date(), progress);
+      // L'échec reste visible dans la démarche enregistrée (pas seulement dans le bandeau d'erreur).
+      const ended = withInterruptedReply(options.conversation, draft, new Date(), isStopError(message) ? progress : withErrorStep(progress, message));
       await persistEllieConversation(options.persist, ended);
       maybeSyncSession(ended);
       emit({
@@ -320,6 +328,7 @@ async function runEllieTurnInBackground(
         conversationId: null,
         draft: '',
         process: emptyLiveProcess(),
+        startedAt: null,
         error: isStopError(message) ? null : message,
         conversation: ended,
       });
