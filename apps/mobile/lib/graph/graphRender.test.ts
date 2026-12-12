@@ -3,7 +3,20 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { applyCachedPositions, batchEdges, pickLabels, pointInRect, screenRect, segmentInRect, serializePositions } from './graphRender';
+import {
+  applyCachedPositions,
+  batchEdges,
+  drawEdgeSegments,
+  pickLabels,
+  pointInRect,
+  publishInterval,
+  PUBLISH_MAX_MS,
+  PUBLISH_MIN_MS,
+  screenRect,
+  segmentInRect,
+  serializePositions,
+  smoothRenderMs,
+} from './graphRender';
 
 describe('culling', () => {
   const rect = screenRect(100, 100, 10);
@@ -63,5 +76,78 @@ describe('positions en cache', () => {
     expect(nodes[1]).toEqual({ id: 'b.md', x: 1, y: 1 });
     expect(applyCachedPositions(nodes, '{pas du json')).toBe(0);
     expect(applyCachedPositions(nodes, '{"v":2,"p":{}}')).toBe(0);
+  });
+});
+
+// Contexte 2D factice : enregistre les tracés (un stroke par lot).
+function fakeCtx() {
+  const strokes: { width: number; alpha: number; style: unknown; moves: number; lines: number }[] = [];
+  let cur = { moves: 0, lines: 0 };
+  const ctx = {
+    lineWidth: 0,
+    globalAlpha: 1,
+    strokeStyle: '' as unknown,
+    beginPath: () => {
+      cur = { moves: 0, lines: 0 };
+    },
+    moveTo: () => {
+      cur.moves += 1;
+    },
+    lineTo: () => {
+      cur.lines += 1;
+    },
+    stroke: () => {
+      strokes.push({ width: ctx.lineWidth, alpha: ctx.globalAlpha, style: ctx.strokeStyle, ...cur });
+    },
+  };
+  return { ctx, strokes };
+}
+
+describe('drawEdgeSegments', () => {
+  const segs = [
+    { x1: 0, y1: 0, x2: 10, y2: 10, width: 2.5, opacity: 0.55 },
+    { x1: 5, y1: 5, x2: 20, y2: 0, width: 2.5, opacity: 0.55 },
+    { x1: 1, y1: 1, x2: 2, y2: 2, width: 2.5, opacity: 0.08 },
+    { x1: 5000, y1: 5000, x2: 6000, y2: 6000, width: 2.5, opacity: 0.55 },
+  ];
+  it('un stroke par lot (épaisseur, opacité), mêmes lots que batchEdges, hors-écran écarté', () => {
+    const { ctx, strokes } = fakeCtx();
+    const rect = screenRect(100, 100);
+    expect(drawEdgeSegments(ctx, segs, rect, '#c98a9a')).toBe(3);
+    expect(strokes).toHaveLength(batchEdges(segs, rect).length);
+    expect(strokes.map((s) => [s.width, s.alpha, s.moves, s.lines, s.style])).toEqual([
+      [2.5, 0.55, 2, 2, '#c98a9a'],
+      [2.5, 0.08, 1, 1, '#c98a9a'],
+    ]);
+    expect(ctx.globalAlpha).toBe(1);
+  });
+  it('widthCap : traits fins pendant le placement, opacités conservées', () => {
+    const { ctx, strokes } = fakeCtx();
+    drawEdgeSegments(ctx, [...segs, { x1: 0, y1: 0, x2: 1, y2: 1, width: 0.5, opacity: 0.55 }], null, '#000', 1);
+    expect(strokes.map((s) => [s.width, s.alpha])).toEqual([
+      [1, 0.55],
+      [1, 0.08],
+      [0.5, 0.55],
+    ]);
+  });
+  it('rien à dessiner : aucun stroke', () => {
+    const { ctx, strokes } = fakeCtx();
+    expect(drawEdgeSegments(ctx, [], null, '#000')).toBe(0);
+    expect(strokes).toHaveLength(0);
+  });
+});
+
+describe('budget de dessin adaptatif', () => {
+  it('dessin bon marché : 50 ms ; cher : ~3× son coût ; plafonné', () => {
+    expect(publishInterval(0)).toBe(PUBLISH_MIN_MS);
+    expect(publishInterval(Number.NaN)).toBe(PUBLISH_MIN_MS);
+    expect(publishInterval(10)).toBe(PUBLISH_MIN_MS);
+    expect(publishInterval(40)).toBe(120);
+    expect(publishInterval(1000)).toBe(PUBLISH_MAX_MS);
+  });
+  it('moyenne glissante : un pic isolé ne fait pas tout ralentir', () => {
+    expect(smoothRenderMs(0, 30)).toBe(30);
+    expect(smoothRenderMs(30, 130)).toBeCloseTo(70);
+    expect(smoothRenderMs(30, -1)).toBe(30);
   });
 });
