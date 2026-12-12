@@ -36,7 +36,7 @@ Fonctions utiles : `leadingSmartBlock(corps, type)` pour un bloc en tête, `find
 | Type | État | Rôle |
 |---|---|---|
 | `123-fiche` | Livré (supertags, PR 1) | Valeurs des champs des supertags et supertags de la note. Emplacement `head`. Voir [SUPERTAGS.md](SUPERTAGS.md). Pas de mise à jour automatique. |
-| `123-requete` | Prévu (PR 6) | Requête sur les notes (par exemple tous les #personnage de la faction X), avec un tableau calculé en direct. |
+| `123-requete` | Livré (Aperçu + `render`) | Requête sur les notes (tags, champs), tableau calculé en direct depuis l'index ; voir SUPERTAGS.md. |
 | `123-sommaire` | Futur | Sommaire tenu à jour quand on renomme des titres ou des chapitres. |
 
 ## Ajouter un type, par exemple « sommaire »
@@ -62,7 +62,7 @@ niveaux: 2
 <!-- 123-rendu:fin empreinte=9f2c41 -->
 ```
 
-**Livré (moteur)** : `lib/smartBlocks/rendu.ts` — `refreshRendus(texte, ctx, { force, keep })` écrit ou met à jour le rendu des types qui déclarent `render(valeur, ctx)` dans le registre, `renduAfter` le relit, `fingerprint` calcule l'empreinte (FNV-1a sur le texte normalisé). Aucun type livré n'a encore de rendu (la fiche est lisible telle quelle) : le premier consommateur sera `123-requete`, qui branchera l'appel sur la sauvegarde après pause, le bouton ⟳ et l'export.
+**Livré (moteur)** : `lib/smartBlocks/rendu.ts` — `refreshRendus(texte, ctx, { force, keep })` écrit ou met à jour le rendu des types qui déclarent `render(valeur, ctx)` dans le registre, `renduAfter` le relit, `fingerprint` calcule l'empreinte (FNV-1a sur le texte normalisé). Premier consommateur : `123-requete` (`render` = tableau Markdown, source = index des liens via `setRequeteSource`), testé avec `refreshRendus`. Reste à brancher l'appel dans l'appli (sauvegarde après pause, bouton ⟳, export) et l'interface Voir les différences / Remplacer / Garder.
 
 Pourquoi :
 - **Lisible partout.** Dans Obsidian, à l'export ou sur GitHub, on voit une vraie liste ou un vrai tableau. Les commentaires HTML sont invisibles en lecture.
