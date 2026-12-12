@@ -13,7 +13,8 @@
 //     `[texte](chemin.md)` / `[texte](<chemin avec espaces.md>)` (les
 //     adresses avec un schéma — https:, mailto:… — et les ancres seules
 //     `#titre` sont ignorées).
-//   • Le contenu n'est jamais conservé ; les propriétés sont plafonnées
+//   • Le contenu n'est jamais conservé (seulement l'ensemble de ses mots, sous
+//     forme d'empreintes, voir lib/mentions/wordIndex.ts) ; les propriétés sont plafonnées
 //     (MAX_PROPS_JSON) pour que le cache reste petit.
 //
 //////////////////////////////////////////////////////////////////////////////
@@ -22,6 +23,7 @@ import { extractNoteFacets } from '../graph/graphFacets';
 import { noteImageRef, type NoteImageRef } from '../graph/graphImages';
 import { TEXT_LINK_TYPE, typedLinks } from '../graph/graphLinkTypes';
 import { extractAttachmentTargets } from '../graph/localGraph';
+import { encodeWordSet, wordHashes } from '../mentions/wordIndex';
 
 export const MAX_PROPS_JSON = 4000;
 
@@ -36,6 +38,10 @@ export type ParsedNote = {
   data: Record<string, unknown>;
   image: NoteImageRef | null;
   size: number;
+  // Ensemble des mots de la note (empreintes, base64) : pré-filtre des
+  // mentions non liées (lib/mentions). Absent des anciens caches (la note
+  // est alors relue une fois). Le texte lui-même n'est jamais gardé.
+  words: string;
 };
 
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
@@ -71,7 +77,7 @@ function capped(data: Record<string, unknown>): Record<string, unknown> {
 }
 
 export function parseNote(content: string, isMarkdown = true): ParsedNote {
-  if (!isMarkdown) return { links: [], embeds: [], tags: [], props: {}, data: {}, image: null, size: content.length };
+  if (!isMarkdown) return { links: [], embeds: [], tags: [], props: {}, data: {}, image: null, size: content.length, words: '' };
   const facets = extractNoteFacets(content, true);
   const links: IndexedLink[] = typedLinks(content);
   for (const target of extractMarkdownLinks(content)) links.push({ target, type: TEXT_LINK_TYPE });
@@ -84,5 +90,6 @@ export function parseNote(content: string, isMarkdown = true): ParsedNote {
     data,
     image: noteImageRef(facets.data, content),
     size: content.length,
+    words: encodeWordSet(wordHashes(content)),
   };
 }

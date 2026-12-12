@@ -10,6 +10,8 @@ import {
   suggestNotePaths,
 } from '../lib/occurrences/occurrenceDictionary';
 import { effectiveKeywords } from '../lib/occurrences/occurrenceModel';
+import type { RewriteNote } from '../lib/mentions/applyLinks';
+import { OccurrenceMentions } from './mentions/OccurrenceMentions';
 import { NoteRenderer } from './vault/NoteRenderer';
 
 // ✒️ 123ECRITURE — components/OccurrencesPanel.tsx — la section « Occurrences » : petit dictionnaire
@@ -24,8 +26,9 @@ import { NoteRenderer } from './vault/NoteRenderer';
 //     définition), ajout d'une entrée ;
 //   • la FICHE d'une entrée : nom, mots-clés (pastilles, ajout/retrait),
 //     couleur, note liée (suggestions), définition Markdown (édition /
-//     aperçu), suppression confirmée, notes contenant l'ancienne syntaxe
-//     {{nom}}.
+//     aperçu), suppression confirmée, et les MENTIONS dans les notes
+//     (OccurrenceMentions.tsx) : mots-clés écrits en texte brut (avec « Lier »
+//     / « Tout lier » → {{mot}}) et notes qui contiennent déjà {{nom}}.
 // Les mots-clés sont reconnus dans toutes les notes (majuscules ignorées,
 // accents et pluriel exacts) et l'aperçu s'affiche sous le curseur — voir
 // lib/editor/occurrencePreview.ts.
@@ -63,11 +66,15 @@ type Props = {
   notePaths?: string[];
   // [[liens]] cliqués dans l'aperçu de la définition.
   onOpenWikilink?: (target: string) => void;
+  // Mentions non liées : lecture à jour d'une note (celle de l'éditeur pour
+  // la note ouverte) et réécriture d'une note (action « Lier »).
+  readNote?: (relPath: string) => Promise<string>;
+  rewriteNote?: RewriteNote;
 };
 
 const noteLabel = (relPath: string) => relPath.replace(/\.mdx?$/i, '');
 
-export function OccurrencesPanel({ theme, focusedWord, onFocusWord, onOpenNote, onChanged, notePaths, onOpenWikilink }: Props) {
+export function OccurrencesPanel({ theme, focusedWord, onFocusWord, onOpenNote, onChanged, notePaths, onOpenWikilink, readNote, rewriteNote }: Props) {
   const occurrencesBridge = typeof window !== 'undefined' ? window.occurrences : undefined;
 
   const [entries, setEntries] = useState<OccurrenceEntry[]>([]);
@@ -80,7 +87,6 @@ export function OccurrencesPanel({ theme, focusedWord, onFocusWord, onOpenNote, 
   const [noteQuery, setNoteQuery] = useState('');
   const [previewMode, setPreviewMode] = useState(true);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [notesForFocused, setNotesForFocused] = useState<string[]>([]);
 
   const refresh = useCallback(async () => {
     if (!occurrencesBridge) return;
@@ -112,14 +118,6 @@ export function OccurrencesPanel({ theme, focusedWord, onFocusWord, onOpenNote, 
   } else if (!focused && syncedFocusedId !== null) {
     setSyncedFocusedId(null);
   }
-
-  useEffect(() => {
-    if (!occurrencesBridge || !focused) return;
-    void occurrencesBridge
-      .findNotes(focused.word)
-      .then(setNotesForFocused)
-      .catch((err) => console.error('[occurrences] échec de la recherche des notes liées :', err));
-  }, [occurrencesBridge, focused]);
 
   const runAction = useCallback(
     async (action: () => Promise<OccurrenceEntry[]>): Promise<boolean> => {
@@ -345,18 +343,8 @@ export function OccurrencesPanel({ theme, focusedWord, onFocusWord, onOpenNote, 
           </Pressable>
         )}
 
-        {notesForFocused.length > 0 && (
-          <>
-            <View style={[styles.divider, { backgroundColor: theme.border }]} />
-            <Text style={[styles.sectionTitle, { color: theme.text }]}>Notes avec {`{{${focused.word}}}`}</Text>
-            {notesForFocused.map((relPath) => (
-              <Pressable key={relPath} onPress={() => onOpenNote(relPath)} style={styles.noteRow}>
-                <Text style={{ color: theme.accent, fontSize: 12 }} numberOfLines={1}>
-                  📝 {relPath}
-                </Text>
-              </Pressable>
-            ))}
-          </>
+        {readNote && rewriteNote && (
+          <OccurrenceMentions theme={theme} record={focused} readNote={readNote} rewriteNote={rewriteNote} onOpenNote={onOpenNote} />
         )}
       </ScrollView>
     );

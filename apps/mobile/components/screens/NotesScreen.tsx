@@ -90,6 +90,7 @@ import { MdxEditor } from '../editors/MdxEditor';
 import { MdxEditorWeb } from '../editors/MdxEditorWeb';
 import { MoveDialog } from '../dialogs/MoveDialog';
 import { NoteRenderer } from '../vault/NoteRenderer';
+import { NoteMentionsPanel } from '../mentions/NoteMentionsPanel';
 import { OccurrencesPanel } from '../OccurrencesPanel';
 import { resolveOccurrencePreviewSettings } from '../../lib/editor/occurrencePreview';
 import { PropertiesBlock } from '../properties/PropertiesBlock';
@@ -987,6 +988,37 @@ export function NotesScreen({
   // AppShell.tsx, un seul écouteur pour toute l'app : cet écran n'en a
   // pas de propre. La loupe 🔍 de listHeaderActions reste le clic dédié
   // aux filtres par propriété.)
+
+  // Mentions non liées (lib/mentions) : lecture à jour d'une note (celle de
+  // l'ÉDITEUR pour la note ouverte, pas la version du disque) et réécriture
+  // d'une note par « Lier » / « Tout lier ». Même précaution que le
+  // renommage (réécriture des liens) : la note ouverte est modifiée dans
+  // l'éditeur ET écrite ; les autres sont relues puis écrites SEULEMENT si le
+  // texte change. L'index des liens est mis à jour sans relecture.
+  const readNoteLive = useCallback(
+    async (relPath: string): Promise<string> => {
+      if (!vault) throw new Error('coffre indisponible');
+      return activeNoteRef.current?.relPath === relPath ? contentRef.current : vault.readNote(relPath);
+    },
+    [vault],
+  );
+  const rewriteNoteForMentions = useCallback(
+    async (relPath: string, transform: (source: string) => { content: string; count: number } | null): Promise<number> => {
+      if (!vault) throw new Error('coffre indisponible');
+      const isActive = activeNoteRef.current?.relPath === relPath;
+      const source = isActive ? contentRef.current : await vault.readNote(relPath);
+      const result = transform(source);
+      if (!result || result.count === 0 || result.content === source) return 0;
+      if (isActive) {
+        contentRef.current = result.content;
+        setContent(result.content);
+      }
+      await vault.writeNote(relPath, result.content);
+      vaultLinkIndex.updateFromContent(relPath, result.content);
+      return result.count;
+    },
+    [setContent, vault],
+  );
 
   const refreshOccurrences = useCallback(async () => {
     if (!occurrencesBridge) return;
@@ -4185,6 +4217,14 @@ export function NotesScreen({
                     width={rightPanelWidth.width}
                     footer={
                       activeNote ? (
+                        <>
+                        <NoteMentionsPanel
+                          theme={theme}
+                          activePath={/\.mdx?$/i.test(activeNote.relPath) ? activeNote.relPath : null}
+                          readNote={readNoteLive}
+                          rewriteNote={rewriteNoteForMentions}
+                          onOpenNote={openNoteByRelPath}
+                        />
                         <LocalGraphPanel
                           theme={theme}
                           vaultKey={vaultPath}
@@ -4196,6 +4236,7 @@ export function NotesScreen({
                             void updateGraphSettings((cur) => withFocus(cur, { ids: [relPath], depth, mode: 'dim' })).then(() => onRequestOpenGraph?.());
                           }}
                         />
+                        </>
                       ) : undefined
                     }
                   >
@@ -4246,6 +4287,8 @@ export function NotesScreen({
                         onChanged={() => void refreshOccurrences()}
                         notePaths={notePathList}
                         onOpenWikilink={(target) => void handleOpenWikilink(target)}
+                        readNote={readNoteLive}
+                        rewriteNote={rewriteNoteForMentions}
                       />
                     )}
                   </RightSidebar>

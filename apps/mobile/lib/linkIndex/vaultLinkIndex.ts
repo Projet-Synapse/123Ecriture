@@ -17,6 +17,10 @@
 //   • updateFromContent(relPath, content) : la note ouverte dans l'éditeur
 //     (sauvegarde) est réanalysée sans relire le disque.
 //
+// Chaque entrée retient aussi l'ensemble des MOTS de la note (empreintes,
+// lib/mentions/wordIndex.ts) : c'est ce qui permet de trouver les mentions
+// non liées d'un mot sans relire tout le coffre (lib/mentions/mentionFinder.ts).
+//
 // Invariants du fichier :
 //   • Ne lit que via `readNote` ; n'écrit JAMAIS dans le coffre (ni note, ni
 //     fichier caché) et ne supprime rien : le cache vit hors du coffre, n'est
@@ -112,6 +116,11 @@ export function createVaultLinkIndex(deps: {
   let generation = 0;
   let derivedCache: { version: number; index: LinkIndex } | null = null;
   const listeners = new Set<() => void>();
+  // Écouteurs du TEXTE des notes (mentions non liées) : prévenus à chaque
+  // réanalyse depuis l'éditeur, même quand liens/tags n'ont pas bougé (donc
+  // sans republier l'instantané : le graphe n'a pas à se redessiner).
+  const textListeners = new Set<() => void>();
+  let textRevision = 0;
   let publishTimer: ReturnType<typeof setTimeout> | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -142,6 +151,13 @@ export function createVaultLinkIndex(deps: {
     subscribe(fn: () => void): () => void {
       listeners.add(fn);
       return () => listeners.delete(fn);
+    },
+    subscribeText(fn: () => void): () => void {
+      textListeners.add(fn);
+      return () => textListeners.delete(fn);
+    },
+    textRevision(): number {
+      return textRevision;
     },
     getSnapshot(): LinkIndexSnapshot {
       if (!snapshot) snapshot = { vaultKey, version, entries, files, progress, fromCache };
@@ -214,6 +230,9 @@ export function createVaultLinkIndex(deps: {
         if (f.kind !== 'markdown') return false;
         const hit = entries.get(f.relPath);
         if (!hit) return true;
+        // Entrée d'un ancien cache (sans l'ensemble des mots, voir
+        // lib/mentions) : relue UNE fois, quelle que soit sa date.
+        if (typeof hit.words !== 'string') return true;
         const reliable = Number.isFinite(f.modifiedAt) && Math.abs(listedAt - f.modifiedAt) >= UNRELIABLE_MTIME_MS;
         return reliable && hit.modifiedAt !== f.modifiedAt;
       });
@@ -264,6 +283,8 @@ export function createVaultLinkIndex(deps: {
         JSON.stringify([previous.links, previous.embeds, previous.tags, previous.data, previous.image]) ===
           JSON.stringify([next.links, next.embeds, next.tags, next.data, next.image]);
       entries.set(relPath, { ...next, modifiedAt: -1 });
+      textRevision += 1;
+      for (const fn of [...textListeners]) fn();
       if (same) return false;
       publishNow();
       scheduleSave();
