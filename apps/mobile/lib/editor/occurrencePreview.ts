@@ -15,6 +15,14 @@
 //   • SURVOL SOURIS (desktop/web, option) : même bulle après le même délai.
 //   • SOULIGNEMENT en pointillés (option, désactivée par défaut) : lignes
 //     visibles seulement, recalcul différé après la frappe.
+//   • SUGGESTION DE LIEN (option linkSuggest, 2026-12) : quand le mot sous
+//     le curseur/la souris est une mention NON liée (texte brut, pas déjà
+//     dans {{…}}, [[…]], un lien, un tag, du code), la MÊME bulle ajoute
+//     « 🔗 Lier », « Tout lier (N) » et « Ignorer » (mémorisé pour cette
+//     note, lib/occurrences/linkSuggestIgnore.ts). Choix : une seule bulle,
+//     au même rythme que l'aperçu (curseur immobile ou survol) — jamais de
+//     bulle qui surgit pendant la frappe, ni plusieurs à la fois. La note
+//     n'est modifiée QUE sur clic (transaction annulable, Ctrl+Z).
 //
 // Performance : le dictionnaire est compilé une fois (occurrenceMatcher.ts)
 // à la création de l'extension ; la détection sous le curseur ne lit que
@@ -44,7 +52,9 @@ import {
   type ViewUpdate,
 } from '@codemirror/view';
 
+import { isUnlinkedSpan, linkMentions, occurrenceReplacement } from '../mentions/mentionScan';
 import { renderDefinitionHtml } from '../occurrences/definitionHtml';
+import { linkSuggestIgnore } from '../occurrences/linkSuggestIgnore';
 import type { OccurrenceRecord } from '../occurrences/occurrenceModel';
 import {
   compileOccurrenceMatcher,
@@ -91,6 +101,10 @@ export type OccurrencePreviewOptions = {
   allowMouseHover?: boolean;
   // Clic sur le nom dans la bulle : ouvrir l'entrée dans la barre latérale.
   onOpenEntry?: (entry: OccurrenceRecord) => void;
+  // Suggestion de lien sur les mentions non liées (absent = désactivée).
+  // getNoteKey : chemin de la note ouverte, lu à l'ouverture de la bulle
+  // (clé du choix « Ignorer » ; sans clé, « Ignorer » ferme seulement).
+  linkSuggest?: { getNoteKey?: () => string | null | undefined };
 };
 
 const setCursorTooltip = StateEffect.define<Tooltip | null>();
@@ -108,7 +122,71 @@ const cursorTooltipField = StateField.define<Tooltip | null>({
 
 //////// 2. Bulle (DOM) //////////////////////////////////////////////////////
 
-function buildTooltipDom(entry: OccurrenceRecord, options: OccurrencePreviewOptions): HTMLElement {
+type LinkSpot = { from: number; to: number; text: string };
+
+// Geste souris/tactile qui garde le focus de l'éditeur.
+function onPress(el: HTMLElement, run: () => void) {
+  el.addEventListener('mousedown', (event) => {
+    event.preventDefault();
+    run();
+  });
+  el.addEventListener('touchend', (event) => {
+    event.preventDefault();
+    run();
+  });
+}
+
+// Toutes les mentions non liées de CETTE occurrence dans la note.
+function noteMentions(view: EditorView, entry: OccurrenceRecord) {
+  const matcher = compileOccurrenceMatcher([entry]);
+  return linkMentions(view.state.doc.toString(), matcher, (m) => occurrenceReplacement(entry.word, m.text));
+}
+
+function buildLinkActions(view: EditorView, entry: OccurrenceRecord, spot: LinkSpot, options: OccurrencePreviewOptions): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'cm-occurrence-link';
+  const label = document.createElement('div');
+  label.className = 'cm-occurrence-link-label';
+  label.textContent = 'Lier « ' + spot.text + ' » à cette occurrence ?';
+  row.appendChild(label);
+  const buttons = document.createElement('div');
+  buttons.className = 'cm-occurrence-link-buttons';
+  const close = () => view.dispatch({ effects: setCursorTooltip.of(null) });
+  const button = (text: string, cls: string, run: () => void) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cm-occurrence-link-btn ' + cls;
+    b.textContent = text;
+    onPress(b, run);
+    buttons.appendChild(b);
+  };
+  button('🔗 Lier', 'cm-occurrence-link-one', () => {
+    // Le texte a pu changer depuis l'ouverture : on revérifie la plage.
+    if (view.state.sliceDoc(spot.from, spot.to) !== spot.text) return close();
+    const insert = occurrenceReplacement(entry.word, spot.text);
+    view.dispatch({ changes: { from: spot.from, to: spot.to, insert }, selection: { anchor: spot.from + insert.length }, userEvent: 'input.occurrence-link' });
+    view.focus();
+  });
+  const all = noteMentions(view, entry);
+  if (all.count > 1) {
+    button('Tout lier (' + all.count + ')', 'cm-occurrence-link-all', () => {
+      const fresh = noteMentions(view, entry);
+      if (fresh.count > 0) {
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: fresh.content }, userEvent: 'input.occurrence-link' });
+      }
+      view.focus();
+    });
+  }
+  button('Ignorer', 'cm-occurrence-link-ignore', () => {
+    linkSuggestIgnore.ignore(options.linkSuggest?.getNoteKey?.() ?? null, entry.id);
+    close();
+    view.focus();
+  });
+  row.appendChild(buttons);
+  return row;
+}
+
+function buildTooltipDom(entry: OccurrenceRecord, options: OccurrencePreviewOptions, link?: { view: EditorView; spot: LinkSpot }): HTMLElement {
   const dom = document.createElement('div');
   dom.className = 'cm-occurrence-preview';
   const head = document.createElement('div');
@@ -148,6 +226,7 @@ function buildTooltipDom(entry: OccurrenceRecord, options: OccurrencePreviewOpti
     body.classList.add('cm-occurrence-preview-empty');
   }
   dom.appendChild(body);
+  if (link) dom.appendChild(buildLinkActions(link.view, entry, link.spot, options));
   if (entry.notePath) {
     const foot = document.createElement('div');
     foot.className = 'cm-occurrence-preview-foot';
@@ -164,8 +243,17 @@ function tooltipFor(match: OccurrenceMatch, matcher: OccurrenceMatcher, options:
     pos: lineFrom + match.from,
     end: lineFrom + match.to,
     above: false,
-    create: () => ({ dom: buildTooltipDom(entry, options) }),
+    create: (view) => ({ dom: buildTooltipDom(entry, options, linkSpotFor(view, match, entry, options, lineFrom)) }),
   };
+}
+
+// Mention NON liée et non ignorée sous la bulle → actions de lien.
+function linkSpotFor(view: EditorView, match: OccurrenceMatch, entry: OccurrenceRecord, options: OccurrencePreviewOptions, lineFrom: number) {
+  if (!options.linkSuggest || view.state.readOnly) return undefined;
+  if (linkSuggestIgnore.isIgnored(options.linkSuggest.getNoteKey?.() ?? null, entry.id)) return undefined;
+  const line = view.state.doc.lineAt(lineFrom);
+  if (!isUnlinkedSpan(line.text, match.from, match.to)) return undefined;
+  return { view, spot: { from: lineFrom + match.from, to: lineFrom + match.to, text: line.text.slice(match.from, match.to) } };
 }
 
 function matchAtPos(view: EditorView, matcher: OccurrenceMatcher, pos: number): { match: OccurrenceMatch; lineFrom: number } | null {
@@ -344,6 +432,21 @@ export function occurrencePreviewExtension(options: OccurrencePreviewOptions): E
       '.cm-occurrence-preview-empty': { color: colors.textMuted, fontStyle: 'italic' },
       '.cm-occ-link': { color: colors.accent },
       '.cm-occurrence-preview-foot': { marginTop: '4px', color: colors.textMuted, fontSize: '0.9em' },
+      '.cm-occurrence-link': { marginTop: '8px', paddingTop: '6px', borderTop: '1px solid ' + colors.border },
+      '.cm-occurrence-link-label': { color: colors.textMuted, marginBottom: '6px' },
+      '.cm-occurrence-link-buttons': { display: 'flex', flexWrap: 'wrap', gap: '6px' },
+      '.cm-occurrence-link-btn': {
+        font: 'inherit',
+        fontSize: '0.95em',
+        padding: '4px 10px',
+        minHeight: '30px',
+        borderRadius: '6px',
+        border: '1px solid ' + colors.border,
+        background: 'transparent',
+        color: colors.text,
+        cursor: 'pointer',
+      },
+      '.cm-occurrence-link-one': { backgroundColor: colors.accent, borderColor: colors.accent, color: '#fff', fontWeight: '600' },
       '.cm-occurrence-underline': {
         textDecorationLine: 'underline',
         textDecorationStyle: 'dotted',
