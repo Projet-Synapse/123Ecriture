@@ -170,17 +170,18 @@ describe('Murphy : tours', () => {
     show('E1', o);
     expect(o.steps[0]).toMatch(/^error .*inconnu/);
   });
-  it('F1 chemin sans variation selector (⚙ au lieu de ⚙️) avec dossiers autorisés', async () => {
+  it('F1 chemin sans variation selector (⚙ au lieu de ⚙️) avec dossiers autorisés : accepté', async () => {
     const o = await run([sse(delta({ tool_calls: [{ index: 0, id: 'c0', function: { name: 'list_files', arguments: JSON.stringify({ folder: '0. ⚙ BASE' }) } }] }, 'tool_calls')), FOLLOW],
       gw({ allowedFolders: ['0. ⚙️ BASE', "2. 🧑 L'HOMME VOLANT"] }));
     show('F1', o);
-    expect(o.steps[0]).toMatch(/^denied/);
+    // Graphie approchée acceptée (normalisation des chemins) : le dossier réel est listé.
+    expect(o.steps[0]).toMatch(/^done.*0\. ⚙️ BASE/);
   });
-  it('F2 apostrophe typographique ’ vs ’ droite, dossiers autorisés', async () => {
+  it('F2 apostrophe typographique ’ vs droite, dossiers autorisés : accepté', async () => {
     const o = await run([sse(delta({ tool_calls: [{ index: 0, id: 'c0', function: { name: 'read_file', arguments: JSON.stringify({ path: '2. 🧑 L’HOMME VOLANT/Intrigue.md' }) } }] }, 'tool_calls')), FOLLOW],
       gw({ allowedFolders: ['0. ⚙️ BASE', "2. 🧑 L'HOMME VOLANT"] }));
     show('F2', o);
-    expect(o.steps[0]).toMatch(/^denied/); /* à corriger séparément : voir rapport */
+    expect(o.steps[0]).toMatch(/^done.*L'HOMME VOLANT\/Intrigue\.md/);
   });
   it('F3 chemin exact, dossiers autorisés', async () => {
     const o = await run([sse(delta({ tool_calls: [{ index: 0, id: 'c0', function: { name: 'read_file', arguments: JSON.stringify({ path: "2. 🧑 L'HOMME VOLANT/🌍 WORLDBUILDING/Monde.md" }) } }] }, 'tool_calls')), FOLLOW],

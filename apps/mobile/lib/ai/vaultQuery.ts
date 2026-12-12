@@ -22,11 +22,12 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
-// Casse, accents et apostrophes ignorés (NFC/NFD indifférents).
+// Casse, accents, apostrophes et sélecteurs de variation emoji (U+FE0E/U+FE0F)
+// ignorés (NFC/NFD indifférents).
 export function foldLoose(text: string): string {
   return text
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u0300-\u036f\uFE0E\uFE0F]/g, '')
     .replace(/[\u2018\u2019\u02bc`´]/g, "'")
     .toLowerCase();
 }
