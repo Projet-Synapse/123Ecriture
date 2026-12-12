@@ -61,6 +61,14 @@ Pourquoi ce format :
 
 Clés réservées de la fiche : `supertags` et `gabarits` (liens vers les gabarits d'origine). Règles : priorité à la fiche, puis au frontmatter en repli, avec des noms de clés comparés sans casse. Un YAML cassé est ignoré sans erreur et le texte reste intact. Une fiche vidée est supprimée. Un bloc `123-fiche` plus bas dans le texte n'est **pas** lu. L'index des liens, donc le tableau ▦, la Frise, le graphe et les requêtes, ainsi que le panneau Propriétés et les formules (`tags`) lisent la fiche (lib/graph/graphFacets → extractNoteFacets). Code : `lib/supertags/dataBlock.ts`.
 
+### Carte de la fiche dans l'éditeur
+
+- **Mode Intermédiaire** (web, Electron et éditeur Android, même extension CodeMirror : `lib/editor/ficheWidget.ts`) : le bloc est remplacé par une carte « 📇 Fiche » avec les supertags, un repère « 📄 gabarit lié » et une ligne par champ. **Clic sur une valeur** → champ de saisie ; **Entrée** ou sortie du champ enregistre, **Échap** annule. Le type est conservé (nombre, liste séparée par des virgules, oui/non) ; une valeur vidée retire le champ. « ＋ Champ » ajoute une ligne `Champ : valeur`. Les `[[liens]]` des valeurs sont cliquables.
+- **Revenir au texte brut** : bouton « ✎ Texte brut » (le curseur entre dans le bloc, le YAML réapparaît ; la carte revient quand le curseur en sort), ou mode **Source**, qui montre toujours le texte brut.
+- **Mode Aperçu** : même carte en lecture seule (`components/supertags/FicheCardView.tsx`), liens cliquables.
+- Un YAML illisible affiche « ⚠️ Contenu illisible » au lieu des champs, sans rien réécrire.
+- Seule la tête du document est lue pour trouver le bloc ; rien n'est écrit sans saisie.
+
 ### Migrer les anciennes notes
 
 Section **＃ Supertags** → encart « 🗂️ Fiches : valeurs encore dans le frontmatter », visible seulement s'il reste des notes concernées, repérées via l'index et sans parcourir le coffre :
@@ -88,7 +96,6 @@ Conflit de synchro : s'il existe une base commune, la fusion se fait par superta
 
 ## Limites
 
-- La fiche s'affiche pour l'instant comme un bloc de code dans l'éditeur. Elle s'édite par le panneau Propriétés, et la carte cliquable dans le texte viendra dans une PR suivante.
 - Le dossier de sauvegarde de la migration est dans `.123ecriture/` : il suit les règles de synchro de ce dossier.
 
 - Renommer un supertag ou un champ ne renomme pas les tags et les clés déjà écrits dans les notes. Supprimer un supertag ne touche aucune note.

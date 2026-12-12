@@ -88,4 +88,4 @@ Un gabarit reste **lié** aux notes créées à partir de lui. Le lien est rang�
 
 ## Limites actuelles
 
-- Le rendu en carte dans l'éditeur n'est pas encore branché : un bloc s'affiche comme un bloc de code. La fiche s'édite par le panneau Propriétés.
+- Rendu en carte : livré pour `123-fiche` (éditeur Intermédiaire via un StateField CodeMirror — `lib/editor/ficheWidget.ts` — et Aperçu via la règle `fence` de NoteRenderer). Un nouveau type ajoute son widget sur le même modèle.
