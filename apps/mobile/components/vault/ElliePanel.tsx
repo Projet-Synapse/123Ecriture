@@ -33,7 +33,13 @@ import {
   subscribeEllieRuntime,
   type EllieRuntimeSnapshot,
 } from '../../lib/ai/ellieRuntime';
-import { getEllieSessionConversation, resolveInitialConversation, setEllieSessionConversation } from '../../lib/ai/ellieSession';
+import {
+  getEllieSessionConversation,
+  isNewConversationShortcut,
+  resolveInitialConversation,
+  resolveNewConversation,
+  setEllieSessionConversation,
+} from '../../lib/ai/ellieSession';
 import { assistantSubject, assistantWithArticle, normalizeAiChat } from '../../lib/ai/ellieSettings';
 import { subscribeEllieSuggestion } from '../../lib/ai/ellieSuggestions';
 import {
@@ -227,6 +233,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
   const attachmentsRef = useRef(attachments);
   const scrollRef = useRef<ScrollView>(null);
   const notesLoadedRef = useRef(false);
+  const composerRef = useRef<TextInput>(null);
 
   const flushDraftsToVault = useCallback(() => {
     const vault = typeof window !== 'undefined' ? window.vault : undefined;
@@ -268,6 +275,43 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     },
     [active.id, applyComposer, attachments, input, scheduleDraftsPersist, setActive],
   );
+
+  // Bouton « + » (à côté de « Conversations »), bouton « Nouvelle » et
+  // Ctrl/Cmd+N sur la page : nouvelle conversation vide, sélectionnée,
+  // champ de saisie focalisé. Si l'active est déjà vide (sans brouillon),
+  // on la réutilise : pas de doublons vides.
+  const startNewConversation = useCallback(() => {
+    setEllieSessionDraft(active.id, input, attachments);
+    scheduleDraftsPersist(true);
+    const { conversation, reused } = resolveNewConversation(active, { text: input, attachments });
+    if (!reused) {
+      setActive(conversation);
+      applyComposer(conversation.id);
+    }
+    setError(null);
+    setListOpen(false);
+    // Après le rendu (la liste étroite se referme, le champ redevient éditable).
+    setTimeout(() => composerRef.current?.focus(), 0);
+  }, [active, applyComposer, attachments, input, scheduleDraftsPersist, setActive]);
+  const startNewRef = useRef(startNewConversation);
+  useEffect(() => {
+    startNewRef.current = startNewConversation;
+  }, [startNewConversation]);
+  const gatewayEnabled = gateway.enabled;
+  useEffect(() => {
+    // Page Assistant uniquement (dans Notes, Ctrl/Cmd+N crée une note).
+    if (!isPage || !gatewayEnabled || Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !isNewConversationShortcut(event)) return;
+      event.preventDefault();
+      startNewRef.current();
+    };
+    // En phase de capture : le champ de saisie (react-native-web) arrête la
+    // propagation de keydown, un écouteur en phase de bouillonnement ne
+    // recevrait rien quand le curseur est dans le champ.
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [gatewayEnabled, isPage]);
 
   const loadVaultNotes = useCallback(async () => {
     const vault = typeof window !== 'undefined' ? window.vault : undefined;
@@ -604,6 +648,18 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     </>
   );
 
+  const newConversationPlus = (
+    <Pressable
+      onPress={startNewConversation}
+      hitSlop={8}
+      accessibilityRole="button"
+      accessibilityLabel={isPage ? 'Nouvelle conversation (Ctrl+N)' : 'Nouvelle conversation'}
+      style={[styles.plusBtn, { borderColor: theme.border }]}
+    >
+      <Text style={{ color: theme.text, fontSize: 18, lineHeight: 20, fontWeight: '600' }}>＋</Text>
+    </Pressable>
+  );
+
   const onComposerKeyPress = isPage
     ? (event: { nativeEvent: unknown; preventDefault?: () => void }) => {
         // Entrée = envoyer, Maj+Entrée = retour à la ligne (clavier physique,
@@ -634,8 +690,9 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     <View style={[styles.body, wide && styles.pageRow]}>
       {wide && (
         <View style={[styles.pageSide, { borderRightColor: theme.border }]}>
-          <View style={[styles.header, { borderBottomColor: theme.border }]}>
-            <Text style={[styles.title, { color: theme.text }]}>Conversations</Text>
+          <View style={[styles.header, styles.sideHeader, { borderBottomColor: theme.border }]}>
+            <Text style={[styles.title, { color: theme.text, flex: 1 }]}>Conversations</Text>
+            {newConversationPlus}
           </View>
           <ScrollView style={styles.thread} accessibilityLabel="Conversations enregistrées">
             {conversationItems}
@@ -649,25 +706,21 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
               {chat.name}
             </Text>
             <View style={styles.headerBtns}>
-              <EllieBtn
-                theme={theme}
-                label="Nouvelle"
-                a11y="Nouvelle conversation"
-                onPress={() => {
-                  setEllieSessionDraft(active.id, input, attachments);
-                  scheduleDraftsPersist(true);
-                  const fresh = newConversation();
-                  setActive(fresh);
-                  setError(null);
-                  applyComposer(fresh.id);
-                }}
-              />
+              <EllieBtn theme={theme} label="Nouvelle" a11y="Nouvelle conversation" onPress={startNewConversation} />
               {!wide && <EllieBtn theme={theme} label={listOpen ? 'Fermer' : 'Historique'} onPress={() => setListOpen((v) => !v)} />}
             </View>
           </View>
 
           {listOpen && !wide && (
-            <ScrollView style={[styles.list, { borderBottomColor: theme.border }]}>{conversationItems}</ScrollView>
+            <>
+              {/* Écran étroit (Android, fenêtre < 900 px) : la liste s'ouvre
+                  sous l'en-tête ; son propre « Conversations » porte le +. */}
+              <View style={[styles.header, styles.sideHeader, { borderBottomColor: theme.border }]}>
+                <Text style={[styles.title, { color: theme.text, flex: 1, fontSize: 13 }]}>Conversations</Text>
+                {newConversationPlus}
+              </View>
+              <ScrollView style={[styles.list, { borderBottomColor: theme.border }]}>{conversationItems}</ScrollView>
+            </>
           )}
 
           <ScrollView ref={scrollRef} style={styles.thread} contentContainerStyle={styles.threadContent} onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}>
@@ -844,6 +897,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
               </View>
             )}
             <TextInput
+              ref={composerRef}
               value={input}
               onChangeText={(value) => {
                 setInput(value);
@@ -915,6 +969,8 @@ const styles = StyleSheet.create({
   pageMain: { flex: 1, minHeight: 0, width: '100%', maxWidth: 860 },
   header: { paddingHorizontal: 10, paddingVertical: 8, borderBottomWidth: 1, gap: 6 },
   title: { fontSize: 15, fontWeight: '700' },
+  sideHeader: { flexDirection: 'row', alignItems: 'center' },
+  plusBtn: { minWidth: 32, minHeight: 32, borderRadius: 6, borderWidth: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
   headerBtns: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   list: { maxHeight: 160, borderBottomWidth: 1 },
   listItem: { paddingHorizontal: 10, paddingVertical: 8 },

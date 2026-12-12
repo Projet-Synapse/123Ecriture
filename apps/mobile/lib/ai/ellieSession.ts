@@ -13,7 +13,7 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
-import type { EllieConversation } from './ellieStore';
+import { newConversation, type EllieConversation } from './ellieStore';
 
 let sessionActive: EllieConversation | null = null;
 
@@ -41,4 +41,30 @@ export function resolveInitialConversation(
     return session;
   }
   return stored[0] ?? null;
+}
+
+// « Nouvelle conversation » (bouton +, « Nouvelle », Ctrl/Cmd+N) : si la
+// conversation active est déjà vide (aucun message) et sans brouillon
+// (texte ou notes 📎), on la réutilise au lieu d'empiler des conversations
+// vides. Sinon on en crée une nouvelle. Module PUR, testé.
+export function resolveNewConversation(
+  active: EllieConversation,
+  composer: { text: string; attachments: readonly unknown[] },
+  now = new Date(),
+): { conversation: EllieConversation; reused: boolean } {
+  const empty = active.messages.length === 0 && composer.text.trim() === '' && composer.attachments.length === 0;
+  if (empty) return { conversation: active, reused: true };
+  return { conversation: newConversation(now), reused: false };
+}
+
+// Raccourci Ctrl/Cmd+N (sans Alt ni Maj) : nouvelle conversation.
+export function isNewConversationShortcut(event: {
+  key?: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+}): boolean {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return false;
+  return (event.key ?? '').toLowerCase() === 'n';
 }
