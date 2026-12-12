@@ -25,7 +25,7 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
-import { isAiLocked, normalizeLockPath, normalizeLockedPaths } from './aiLock';
+import { foldPathKey, isAiLocked, normalizeLockPath, normalizeLockedPaths } from './aiLock';
 
 export type AiAction = 'read' | 'search' | 'create' | 'edit' | 'move' | 'delete' | 'template' | 'format';
 export type AiPermission = 'deny' | 'ask' | 'allow';
@@ -102,7 +102,8 @@ export function normalizeAiGateway(raw: unknown): AiGatewaySettings {
 
 function isInvalidOrInternal(path: string): boolean {
   if (/^([a-z]:|\/|\\)/i.test(path.trim())) return true;
-  const segments = normalizeLockPath(path).split('/');
+  // Clé repliée : un segment caché derrière un caractère invisible (« \uFE0F.git ») reste interne.
+  const segments = foldPathKey(normalizeLockPath(path)).split('/');
   return segments.some((s) => s === '..' || s === '.' || s.startsWith('.'));
 }
 
@@ -121,6 +122,19 @@ export type AiRequest = {
   destPath?: string;
 };
 
+const ALLOWED_HINT_MAX = 12;
+
+// Aide à se corriger après un refus « hors des dossiers autorisés » : les dossiers
+// autorisés à l'IA. Jamais un dossier verrouillé (ni rien dedans) : le refus ne doit
+// pas révéler ce qui est verrouillé.
+export function allowedFoldersHint(settings: AiGatewaySettings, lockedPaths: readonly string[]): string {
+  const open = settings.allowedFolders.filter((f) => f && !isAiLocked(f, lockedPaths));
+  if (open.length === 0) return '';
+  const shown = open.slice(0, ALLOWED_HINT_MAX).map((f) => `« ${f} »`);
+  const more = open.length > shown.length ? ` (+${open.length - shown.length})` : '';
+  return ` Dossiers autorisés : ${shown.join(', ')}${more}. Recopie un chemin qui commence par l’un d’eux.`;
+}
+
 export function decideAiAction(
   settings: AiGatewaySettings,
   lockedPaths: readonly string[],
@@ -135,7 +149,7 @@ export function decideAiAction(
     if (!p || isInvalidOrInternal(raw)) return { decision: 'deny', reason: `Chemin refusé : « ${raw} ».` };
     if (isAiLocked(p, lockedPaths)) return { decision: 'deny', reason: `« ${p} » est verrouillé pour l’IA.` };
     if (!insideAllowed(p, settings.allowedFolders)) {
-      return { decision: 'deny', reason: `« ${p} » est hors des dossiers autorisés.` };
+      return { decision: 'deny', reason: `« ${p} » est hors des dossiers autorisés.${allowedFoldersHint(settings, lockedPaths)}` };
     }
   }
   const permission = settings.permissions[request.action] ?? 'deny';

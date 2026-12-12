@@ -21,8 +21,23 @@ export function normalizeLockPath(relPath: string): string {
   return relPath.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^\.?\/+|\/+$/g, '');
 }
 
+// Clé de comparaison d'un chemin (verrous ET dossiers autorisés) : NFC, casse
+// ignorée, sélecteurs de variation emoji U+FE0E / U+FE0F ignorés (« ⚙ » = « ⚙️ »,
+// un modèle les perd souvent en recopiant) et apostrophes typographiques unifiées
+// (’ ‘ ʼ ` ´ → '). Cette clé ne sert QU'À COMPARER : le chemin affiché, journalisé
+// ou lu est toujours le chemin réel du coffre. Elle ne fait que RAPPROCHER des
+// graphies équivalentes : un chemin verrouillé le reste sous toutes ses graphies.
+export function foldPathKey(path: string): string {
+  return path
+    .normalize('NFC')
+    .replace(/[\uFE0E\uFE0F]/g, '')
+    .replace(/[\u2018\u2019\u02bc`´]/g, "'")
+    .normalize('NFC')
+    .toLowerCase();
+}
+
 function key(relPath: string): string {
-  return normalizeLockPath(relPath).normalize('NFC').toLowerCase();
+  return foldPathKey(normalizeLockPath(relPath));
 }
 
 // Lecture tolérante du réglage : chaînes non vides, dédoublonnées.

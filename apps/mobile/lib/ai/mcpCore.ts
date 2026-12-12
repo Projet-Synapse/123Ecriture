@@ -167,8 +167,9 @@ export const TRACE_ENTRIES_MAX = 60;
 export const MAX_LIST_DEPTH = MAX_TREE_DEPTH;
 
 export function denialKind(reason: string): McpDenialKind {
+  // « hors des dossiers autorisés » d'abord, ancré : sa liste de dossiers autorisés peut contenir n'importe quel mot.
+  if (/^« [^»]*» est hors des dossiers autorisés\./.test(reason)) return 'outside';
   if (/verrouillé/i.test(reason)) return 'locked';
-  if (/hors des dossiers autorisés/i.test(reason)) return 'outside';
   if (/désactivée/i.test(reason)) return 'disabled';
   if (/interdite|Confirmation requise/i.test(reason)) return 'permission';
   return 'other';
@@ -254,16 +255,23 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
           trace: { ...base, notFound: true, hidden, entries: toEntries(near.map((n) => ({ path: n, folder: true }))), total: near.length },
         };
       }
-      log('read', label, 'allow', `${visible.length} fichier(s) listé(s).`);
+      // Chemin RÉEL du dossier dans le coffre (jamais la graphie écrite par l'IA : apostrophe,
+      // emoji sans U+FE0F, casse…) pour le journal, la trace et l'intitulé de la liste.
+      const askedFolder = normalizeFolderArg(folder);
+      const segCount = askedFolder.split('/').filter(Boolean).length;
+      const prefixes = new Set(visible.map((p) => p.split('/').slice(0, segCount).join('/')));
+      const realFolder = segCount > 0 && prefixes.size === 1 ? [...prefixes][0] : askedFolder;
+      const baseReal: McpTrace = { ...base, path: realFolder, ...(realFolder !== askedFolder ? { correctedFrom: askedFolder } : {}) };
+      log('read', realFolder, 'allow', `${visible.length} fichier(s) listé(s).`);
       if (depth !== undefined) {
         // Arborescence compacte (Ellie) : dossiers puis fichiers, plafonnée.
-        const items = treeOf(folder, visible, depth);
+        const items = treeOf(realFolder, visible, depth);
         const folders = items.filter((i) => i.folder).length;
         const notes = items.filter((i) => !i.folder && isNotePath(i.path)).length;
         return {
-          result: text(items.length === 0 ? '(aucun fichier)' : formatTree(folder, items, cap, depth)),
+          result: text(items.length === 0 ? '(aucun fichier)' : formatTree(realFolder, items, cap, depth)),
           trace: {
-            ...base,
+            ...baseReal,
             depth,
             total: items.length,
             folders,
@@ -276,9 +284,9 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
       }
       // Trop de fichiers : une liste à plat tronquée cacherait des dossiers
       // entiers (tri alphabétique). On montre l'arborescence de ce niveau.
-      const ov = overviewOf(folder, visible);
+      const ov = overviewOf(realFolder, visible);
       const trace: McpTrace = {
-        ...base,
+        ...baseReal,
         total: visible.length,
         folders: ov.folders.length,
         notes: ov.files.filter(isNotePath).length,
@@ -286,7 +294,7 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
         truncated: visible.length > cap,
         entries: toEntries(visible.map((p) => ({ path: p }))),
       };
-      if (visible.length > cap) return { result: text(formatOverview(folder, ov, visible.length, cap)), trace };
+      if (visible.length > cap) return { result: text(formatOverview(realFolder, ov, visible.length, cap)), trace };
       return { result: text(visible.join('\n') || '(aucun fichier)'), trace };
     }
     const limit = Math.min(100, Math.max(1, Number(args.limit) || 20));
