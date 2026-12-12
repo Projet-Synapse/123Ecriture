@@ -240,6 +240,8 @@ export function applySupertagWithTemplate(
   const b2 = s2.block ? s2.body : s2.body.slice(s2.bom.length);
   const c2 = parseDataBlock(b2);
   const rest = applyTemplateToBody(c2.rest, template.body);
-  const newBody = c2.raw + rest;
+  // Une ligne vide entre la fiche et le texte (lisibilité hors appli).
+  const sep = rest && !/\n[ \t]*\r?\n$/.test(c2.raw) ? s2.eol : '';
+  const newBody = c2.raw + sep + rest;
   return s2.block ? joinFrontmatter(s2.block, newBody) : s2.bom + newBody;
 }

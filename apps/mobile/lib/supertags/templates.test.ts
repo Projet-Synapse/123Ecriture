@@ -38,6 +38,9 @@ describe('gabarits', () => {
     expect(out).toContain('Texte');
     expect(out).toContain('## Apparence');
   });
+  test('note vide : ligne vide entre fiche et squelette', () => {
+    expect(applySupertagWithTemplate('', {}, { tags: ['p'] }, tpl)).toContain(F + '\n\n## Apparence');
+  });
   test('le lien au gabarit survit aux saisies', () => {
     const note = applySupertagWithTemplate('', {}, { tags: ['p'] }, tpl);
     const after = applyFieldDataChange(note, {}, { Âge: 5 });
