@@ -10,6 +10,7 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { ELLIE_CONVERSATIONS_FILE, mergeEllieConversationsText } from '../sync/ellieMerge';
+import { normalizeEllieSetup, type EllieSetup } from './ellieSetup';
 import { parseStoredProcess, toStoredProcess, type EllieStep, type EllieStoredProcess } from './ellieProcess';
 
 export const ELLIE_CONVERSATIONS_PATH = ELLIE_CONVERSATIONS_FILE;
@@ -46,6 +47,9 @@ export type EllieConversation = {
   createdAt: string;
   updatedAt: string;
   messages: EllieStoredMessage[];
+  // Outils, skills et consignes de CETTE conversation (bulle « + » du champ de
+  // saisie, ellieSetup.ts). Absent = réglages par défaut du coffre.
+  setup?: EllieSetup;
 };
 
 function parseStoredAttachments(raw: unknown): EllieStoredAttachment[] | undefined {
@@ -90,6 +94,7 @@ export function parseEllieConversations(text: string | null | undefined): EllieC
         title: typeof c.title === 'string' && c.title.trim() ? c.title : 'Sans titre',
         createdAt: typeof c.createdAt === 'string' ? c.createdAt : '',
         updatedAt: typeof c.updatedAt === 'string' ? c.updatedAt : '',
+        ...(c.setup && typeof c.setup === 'object' && !Array.isArray(c.setup) ? { setup: normalizeEllieSetup(c.setup) } : {}),
         messages: Array.isArray(c.messages)
           ? c.messages
               .filter(

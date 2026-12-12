@@ -469,6 +469,12 @@ long est coupé. Il peut oublier un paramètre, choisir `search` au lieu d’un
 (« regarde mes tâches », « quelles notes sont liées à Aelis ? ») aide. Un modèle
 plus grand ou plus récent sera sensiblement meilleur sur ces enchaînements.
 
+## 9. Outils, harnais et skills par conversation
+
+Le bouton **＋** à gauche du 📎 ouvre une bulle : interrupteur par outil, skills
+(notes Markdown d'un dossier du coffre), harnais (préréglages) et consignes, par
+conversation ou par défaut. Voir `docs/ASSISTANT-OUTILS.md`.
+
 ## Limites actuelles
 
 - Le panneau s’ouvre depuis l’éditeur (une note ouverte) ; la page Ellie

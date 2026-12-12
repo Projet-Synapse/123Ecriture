@@ -20,6 +20,7 @@ import { consultedPrompt, emptyLiveProcess, type EllieLiveProcess } from './elli
 import { applyRegeneratedReply } from './ellieRegenerate';
 import { formatEllieError, type EllieChatMessage, type EllieHttp } from './ellieClient';
 import type { AiChatSettings } from './ellieSettings';
+import type { EllieSetup } from './ellieSetup';
 import { getEllieSessionConversation, setEllieSessionConversation } from './ellieSession';
 import {
   ELLIE_CONVERSATIONS_PATH,
@@ -63,6 +64,8 @@ export type StartEllieTurnOptions = {
   persist: EllieConversationPersistence;
   // Si défini : régénération de cette réponse (variantes), pas un nouveau message.
   replaceAssistantId?: string;
+  // Outils coupés, skills et consignes de la conversation (bulle « + »).
+  setup?: EllieSetup;
 };
 
 const idle = (): EllieRuntimeSnapshot => ({
@@ -251,6 +254,7 @@ async function runEllieTurnInBackground(
       attachments: options.attachments,
       http: options.http,
       vault: options.vault,
+      setup: options.setup,
       // Ce qu'Ellie a déjà consulté plus tôt (chemins seulement) : elle ne revoit
       // pas les résultats d'outils d'un tour à l'autre.
       consulted: consultedPrompt(
