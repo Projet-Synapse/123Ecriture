@@ -10,7 +10,7 @@ La **Frise** (section ⏳ de la barre de navigation, aussi dans la palette Ctrl/
    - Sinon, deux champs **Début** et **Fin** de type *Date souple* sont créés.
    - Les menus **Début** / **Fin** permettent d'associer n'importe quel champ Date, Date souple, Texte ou Nombre (hérités compris). Fin vide = événement ponctuel.
 3. Les supertags enfants héritent du rôle (#bataille hérite de #evenement) ; il se règle sur le parent.
-4. **🗺️ Cartographique** est affiché « bientôt » : la structure existe dans le fichier, la carte viendra ensuite.
+4. **🗺️ Cartographique** (cumulable) place les notes sur la Cartographie — voir [CARTOGRAPHIE.md](CARTOGRAPHIE.md).
 
 Une note apparaît dès que son champ de début contient une date lisible. La frise n'écrit rien dans les notes.
 

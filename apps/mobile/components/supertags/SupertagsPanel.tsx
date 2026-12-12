@@ -444,12 +444,37 @@ function RolesEditor({ theme, supertags, tag, run, onOpenTimeline }: { theme: Th
           )}
         </View>
       )}
-      <View style={[styles.row, styles.soon]}>
-        <Text style={{ color: theme.textMuted, fontSize: 14 }}>☐</Text>
-        <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-          {ROLE_LABELS.cartographic.icon} {ROLE_LABELS.cartographic.label} · bientôt
+      <CartoRole theme={theme} supertags={supertags} tag={tag} run={run} />
+    </View>
+  );
+}
+
+// Rôle « 🗺️ Cartographique » : aucune donnée dans les notes ; les notes
+// portant ce supertag apparaissent sur la Cartographie avec sa couleur,
+// placées par leur épingle (.123ecriture/maps.json).
+function CartoRole({ theme, supertags, tag, run }: { theme: Theme; supertags: readonly Supertag[]; tag: Supertag; run: Run }) {
+  const own = tag.roles?.cartographic;
+  const effective = resolveRole(supertags, tag.id, 'cartographic');
+  const inheritedFrom = !own && effective ? effective.from : null;
+  return (
+    <View>
+      <Pressable
+        onPress={() => (inheritedFrom ? undefined : void run((f) => setSupertagRole(f, tag.id, 'cartographic', own ? null : {}, now())))}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: Boolean(effective), disabled: Boolean(inheritedFrom) }}
+        style={styles.row}
+      >
+        <Text style={{ color: effective ? theme.accent : theme.textMuted, fontSize: 14 }}>{effective ? '☑' : '☐'}</Text>
+        <Text style={{ color: theme.text, fontSize: 12 }}>
+          {ROLE_LABELS.cartographic.icon} {ROLE_LABELS.cartographic.label}
+          {inheritedFrom ? ' (hérité de #' + inheritedFrom.name + ')' : ''}
         </Text>
-      </View>
+      </Pressable>
+      {effective && (
+        <Text style={[styles.hint, styles.roleBody, { color: theme.textMuted }]}>
+          Les notes portant ce supertag apparaissent dans 🗺️ Cartographie, à la couleur du supertag. Leur position est leur épingle (rangée dans .123ecriture/maps.json, jamais dans la note) ; les notes sans épingle sont listées « À placer ».
+        </Text>
+      )}
     </View>
   );
 }
