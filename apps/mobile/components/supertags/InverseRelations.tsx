@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useVaultLinkIndex } from '../../lib/linkIndex';
-import { inverseFieldsByTag, inverseRelations } from '../../lib/supertags/relations';
+import { createLinkResolver, inverseFieldsByTag, inverseRelations } from '../../lib/supertags/relations';
 import type { Supertag } from '../../lib/supertags/supertags';
 import type { Theme } from '../../theme';
 
@@ -19,7 +19,8 @@ import type { Theme } from '../../theme';
 export function InverseRelations({ theme, supertags, relPath, onOpenNote }: { theme: Theme; supertags: readonly Supertag[]; relPath: string; onOpenNote?: (relPath: string) => void }) {
   const index = useVaultLinkIndex();
   const byTag = useMemo(() => inverseFieldsByTag(supertags), [supertags]);
-  const groups = useMemo(() => (relPath ? inverseRelations(supertags, index.entries, relPath, byTag) : []), [supertags, index.entries, relPath, byTag]);
+  const resolver = useMemo(() => createLinkResolver(index.entries.keys()), [index.entries]);
+  const groups = useMemo(() => (relPath ? inverseRelations(supertags, index.entries, relPath, byTag, resolver) : []), [supertags, index.entries, relPath, byTag, resolver]);
   if (groups.length === 0) return null;
   return (
     <View style={styles.wrap}>

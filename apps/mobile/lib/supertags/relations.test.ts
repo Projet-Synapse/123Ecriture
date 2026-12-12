@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 
-import { inverseRelations, linkTargets } from './relations';
+import { createLinkResolver, inverseRelations, linkTargets } from './relations';
 import { normalizeSupertagsFile, updateField } from './supertags';
 
 const file = normalizeSupertagsFile({ supertags: [
@@ -30,5 +30,22 @@ describe('relations inverses', () => {
     expect(res).toHaveLength(1);
     expect(res[0].name).toBe('Membres');
     expect(res[0].notes.map((x) => x.title)).toEqual(['Lyra', 'Orin']);
+  });
+  test('homonymes : résolution par chemin (dossier explicite, même dossier, puis chemin le plus court)', () => {
+    const entries: [string, { tags: string[]; data: Record<string, unknown> }][] = [
+      ['Factions/Les Ailés.md', { tags: [], data: {} }],
+      ['Archives/Vieux/Les Ailés.md', { tags: [], data: {} }],
+      ['Persos/Lyra.md', { tags: ['personnage'], data: { Faction: '[[Les Ailés]]' } }],
+      ['Archives/Vieux/Orin.md', { tags: ['personnage'], data: { Faction: '[[Les Ailés]]' } }],
+      ['Persos/Kael.md', { tags: ['personnage'], data: { Faction: '[[Vieux/Les Ailés|anciens]]' } }],
+    ];
+    const r = createLinkResolver(entries.map(([p]) => p));
+    expect(r('Les Ailés', 'Persos/Lyra.md')).toBe('Factions/Les Ailés.md');
+    expect(r('Les Ailes', 'Archives/Vieux/Orin.md')).toBe('Archives/Vieux/Les Ailés.md');
+    expect(r('Vieux/Les Ailés', 'Persos/Kael.md')).toBe('Archives/Vieux/Les Ailés.md');
+    expect(r('Absente', 'Persos/Kael.md')).toBeNull();
+    const titles = (p: string) => inverseRelations(file.supertags, entries, p)[0]?.notes.map((x) => x.title) ?? [];
+    expect(titles('Factions/Les Ailés.md')).toEqual(['Lyra']);
+    expect(titles('Archives/Vieux/Les Ailés.md')).toEqual(['Kael', 'Orin']);
   });
 });
