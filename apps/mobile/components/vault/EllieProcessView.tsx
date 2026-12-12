@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { processSummary, statusIcon, type EllieStep, type EllieStoredProcess } from '../../lib/ai/ellieProcess';
+import { liveHeadline, processSummary, statusIcon, type EllieLiveProcess, type EllieStep, type EllieStoredProcess } from '../../lib/ai/ellieProcess';
 import { assistantOf, assistantWithArticle } from '../../lib/ai/ellieSettings';
 import type { Theme } from '../../theme';
 
@@ -22,6 +22,10 @@ import type { Theme } from '../../theme';
 // hors dossiers autorisés). Jamais le contenu lu.
 //
 //////////////////////////////////////////////////////////////////////////////
+
+// En direct, au-delà de ce nombre d'étapes les plus anciennes se replient en une ligne
+// (écran étroit : la bulle ne doit pas grandir sans fin).
+export const LIVE_STEPS_VISIBLE = 4;
 
 type Props = {
   theme: Theme;
@@ -54,15 +58,38 @@ function PathLink({ path, folder, theme, onOpenPath, children }: { path: string;
 
 // Libellé de l'étape, avec son chemin principal cliquable au milieu du texte.
 function StepLabel({ step, theme, onOpenPath }: { step: EllieStep; theme: Theme; onOpenPath?: Props['onOpenPath'] }) {
-  const at = step.path ? step.label.indexOf(step.path) : -1;
-  const style = { color: theme.text, fontSize: 12, lineHeight: 17 } as const;
-  if (!step.path || at === -1) return <Text style={style}>{step.label}</Text>;
+  // En cours : « 📄 Lit la note A/B.md » ; terminée : « 📄 Lecture : A/B.md (… caractères) ».
+  const text = step.status === 'running' && step.liveLabel ? step.liveLabel : step.label;
+  const at = step.path ? text.indexOf(step.path) : -1;
+  const style = { color: step.status === 'error' ? theme.danger : theme.text, fontSize: 12, lineHeight: 17 } as const;
+  if (!step.path || at === -1) return <Text style={style}>{text}</Text>;
   return (
     <Text style={style}>
-      {step.label.slice(0, at)}
+      {text.slice(0, at)}
       <PathLink path={step.path} folder={step.folder === true} theme={theme} onOpenPath={onOpenPath} />
-      {step.label.slice(at + step.path.length)}
+      {text.slice(at + step.path.length)}
     </Text>
+  );
+}
+
+// En-tête du message en cours : ce que fait l'assistant MAINTENANT (« Murphy réfléchit… »,
+// « Murphy consulte le coffre… », « Murphy écrit… ») et depuis combien de temps.
+export function EllieLiveHeader({ theme, subject, live, startedAt }: { theme: Theme; subject: string; live: Pick<EllieLiveProcess, 'phase' | 'steps'>; startedAt?: number | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!startedAt) return undefined;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+  const seconds = startedAt ? Math.max(0, Math.floor((now - startedAt) / 1000)) : 0;
+  return (
+    <View style={styles.headerRow} accessibilityRole="text" accessibilityLiveRegion="polite">
+      <ActivityIndicator size="small" color={theme.accent} />
+      <Text style={{ color: theme.textMuted, fontSize: 11, fontWeight: '600', flexShrink: 1 }}>
+        {liveHeadline(subject, live)}
+        {seconds >= 4 ? ` · ${seconds} s` : ''}
+      </Text>
+    </View>
   );
 }
 
@@ -109,12 +136,14 @@ function StepRow({ step, theme, onOpenPath }: { step: EllieStep; theme: Theme; o
         {step.status === 'running' ? (
           <ActivityIndicator size="small" color={theme.accent} />
         ) : (
-          <Text style={{ color: step.status === 'done' ? theme.accent : theme.textMuted, fontSize: 12 }}>{statusIcon(step.status)}</Text>
+          <Text style={{ color: step.status === 'done' ? theme.accent : step.status === 'error' ? theme.danger : theme.textMuted, fontSize: 12 }}>
+            {statusIcon(step.status, step.denial)}
+          </Text>
         )}
       </View>
       <View style={styles.stepText}>
         <StepLabel step={step} theme={theme} onOpenPath={onOpenPath} />
-        {step.detail ? <Text style={{ color: theme.textMuted, fontSize: 11, lineHeight: 15 }}>{step.detail}</Text> : null}
+        {step.detail ? <Text style={{ color: step.status === 'error' ? theme.danger : theme.textMuted, fontSize: 11, lineHeight: 15 }}>{step.detail}</Text> : null}
         <EntriesList step={step} theme={theme} onOpenPath={onOpenPath} />
       </View>
     </View>
@@ -145,14 +174,38 @@ function ReasoningBlock({ text, theme, defaultOpen }: { text: string; theme: The
   );
 }
 
+// Fin du raisonnement en cours (aperçu sur 2 lignes, le détail reste repliable).
+function reasoningTail(text: string, max = 140): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `…${flat.slice(flat.length - max).trimStart()}` : flat;
+}
+
 export function EllieProcessView({ theme, steps, reasoning = '', live = false, reasoningLive = false, name, onOpenPath }: Props) {
-  const [open, setOpen] = useState(false);
+  // Une démarche qui s'est terminée sur une erreur s'ouvre d'elle-même : l'erreur doit se voir.
+  const failed = steps.some((s) => s.status === 'error' && s.id.startsWith('err'));
+  const [open, setOpen] = useState(failed);
+  const [showEarlier, setShowEarlier] = useState(false);
   const hasReasoning = reasoning.trim().length > 0;
   if (steps.length === 0 && !hasReasoning && !reasoningLive) return null;
 
+  const folded = live && !showEarlier && steps.length > LIVE_STEPS_VISIBLE ? steps.length - LIVE_STEPS_VISIBLE : 0;
+  const shownSteps = folded > 0 ? steps.slice(folded) : steps;
   const body = (
     <View style={styles.body}>
-      {steps.map((step) => (
+      {live && steps.length > LIVE_STEPS_VISIBLE ? (
+        <Pressable
+          onPress={() => setShowEarlier(!showEarlier)}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: showEarlier }}
+          accessibilityLabel={showEarlier ? 'Replier les étapes précédentes' : `Voir les ${steps.length - LIVE_STEPS_VISIBLE} étapes précédentes`}
+          hitSlop={6}
+        >
+          <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+            {showEarlier ? '▾ Replier les étapes précédentes' : `▸ ${folded} étape${folded > 1 ? 's' : ''} précédente${folded > 1 ? 's' : ''}`}
+          </Text>
+        </Pressable>
+      ) : null}
+      {shownSteps.map((step) => (
         <StepRow key={step.id} step={step} theme={theme} onOpenPath={onOpenPath} />
       ))}
       {reasoningLive ? (
@@ -160,7 +213,14 @@ export function EllieProcessView({ theme, steps, reasoning = '', live = false, r
           <View style={styles.icon}>
             <ActivityIndicator size="small" color={theme.accent} />
           </View>
-          <Text style={{ color: theme.text, fontSize: 12, lineHeight: 17 }}>🧠 Réflexion…</Text>
+          <View style={styles.stepText}>
+            <Text style={{ color: theme.text, fontSize: 12, lineHeight: 17 }}>🧠 Réflexion…</Text>
+            {hasReasoning ? (
+              <Text numberOfLines={2} style={{ color: theme.textMuted, fontSize: 11, lineHeight: 15, fontStyle: 'italic' }}>
+                {reasoningTail(reasoning)}
+              </Text>
+            ) : null}
+          </View>
         </View>
       ) : null}
       {hasReasoning ? <ReasoningBlock text={reasoning} theme={theme} defaultOpen={false} /> : null}
@@ -176,6 +236,7 @@ export function EllieProcessView({ theme, steps, reasoning = '', live = false, r
   }
 
   const summary = processSummary({ steps: [...steps], reasoning: hasReasoning ? reasoning : undefined } as EllieStoredProcess);
+  const hasError = steps.some((s) => s.status === 'error' && s.detail !== 'interrompu');
   return (
     <View style={[styles.box, { borderColor: theme.border, backgroundColor: theme.surface }]}>
       <Pressable
@@ -185,7 +246,7 @@ export function EllieProcessView({ theme, steps, reasoning = '', live = false, r
         accessibilityLabel={open ? 'Masquer la démarche' : 'Voir la démarche'}
         hitSlop={6}
       >
-        <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600' }}>
+        <Text style={{ color: hasError ? theme.danger : theme.textMuted, fontSize: 12, fontWeight: '600' }}>
           {open ? '▾' : '▸'} 🔎 Démarche {assistantOf(name)} · {summary}
         </Text>
       </Pressable>
@@ -195,6 +256,7 @@ export function EllieProcessView({ theme, steps, reasoning = '', live = false, r
 }
 
 const styles = StyleSheet.create({
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   box: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 6, gap: 6 },
   body: { gap: 5 },
   stepRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },

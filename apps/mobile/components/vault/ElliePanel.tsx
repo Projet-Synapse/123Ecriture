@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 
 import { isEmptySetup, normalizeEllieSetup, type EllieSetup } from '../../lib/ai/ellieSetup';
 import { useEllieSetupFile } from '../../lib/ai/ellieSetupState';
@@ -82,7 +82,7 @@ import type { Theme } from '../../theme';
 import { EllieModelPicker } from './EllieModelPicker';
 import { EllieNotePicker } from './EllieNotePicker';
 import { EllieSetupMenu, EllieSetupPills } from './EllieSetupMenu';
-import { EllieProcessView } from './EllieProcessView';
+import { EllieLiveHeader, EllieProcessView } from './EllieProcessView';
 import { NoteRenderer } from './NoteRenderer';
 
 // ✒️ 123ECRITURE — components/vault/ElliePanel.tsx — panneau de chat Ellie
@@ -795,10 +795,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 ]}
               >
                 {regeneratingThis ? (
-                  <View style={styles.whoRow}>
-                    <ActivityIndicator size="small" color={theme.accent} />
-                    <Text style={[styles.who, { color: theme.textMuted }]}>{assistantSubject(chat.name)} écrit…</Text>
-                  </View>
+                  <EllieLiveHeader theme={theme} subject={assistantSubject(chat.name)} live={runtime.process} startedAt={runtime.startedAt} />
                 ) : (
                   <Text style={[styles.who, { color: msg.role === 'user' ? userBubble.muted : theme.textMuted }]}>{msg.role === 'user' ? 'Toi' : chat.name}</Text>
                 )}
@@ -878,10 +875,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
             })}
             {busyHere && !regenerating && (
               <View style={[styles.bubble, { borderColor: theme.border, backgroundColor: theme.background }]}>
-                <View style={styles.whoRow}>
-                  <ActivityIndicator size="small" color={theme.accent} />
-                  <Text style={[styles.who, { color: theme.textMuted }]}>{assistantSubject(chat.name)} écrit…</Text>
-                </View>
+                <EllieLiveHeader theme={theme} subject={assistantSubject(chat.name)} live={runtime.process} startedAt={runtime.startedAt} />
                 <EllieProcessView
                   theme={theme}
                   name={chat.name}
@@ -1054,7 +1048,6 @@ const styles = StyleSheet.create({
   threadContent: { padding: 10, gap: 8, paddingBottom: 16 },
   bubble: { borderWidth: 1, borderRadius: 8, padding: 8, gap: 6 },
   who: { fontSize: 11, fontWeight: '600' },
-  whoRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
   variantNav: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   variantIndex: { fontSize: 12, fontWeight: '600', minWidth: 28, textAlign: 'center' },

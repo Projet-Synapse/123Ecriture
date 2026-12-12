@@ -64,6 +64,13 @@ export type EllieHttp = {
   ) => Promise<EllieHttpResult>;
 };
 
+// Événement vu dans le flux d'un serveur OpenAI-compatible qui fait lui-même des
+// outils (Open WebUI : `sources` d'un outil serveur, `status` d'une étape).
+// Jamais de contenu : un libellé, un résumé de paramètres, et si c'est fini.
+export type EllieServerEvent =
+  | { kind: 'status'; key: string; label: string; detail?: string; done: boolean; error: boolean }
+  | { kind: 'source'; key: string; label: string; detail?: string; tool: boolean };
+
 export type EllieChatDelta = {
   content: string;
   toolCalls: EllieToolCall[];
@@ -72,6 +79,8 @@ export type EllieChatDelta = {
   thinking: string;
   // Dernier `finish_reason` annoncé par le serveur (« stop », « tool_calls »…).
   finishReason?: string;
+  // Étapes / outils annoncés par le SERVEUR dans ce fragment (OpenAI-compatible seulement).
+  serverEvents?: EllieServerEvent[];
 };
 
 function headersOf(settings: AiChatSettings): Record<string, string> {
@@ -347,6 +356,71 @@ export function parseOllamaLine(line: string): EllieChatDelta | { error: string 
   };
 }
 
+//////// Événements du serveur (Open WebUI et proxys) ////////////////////////
+
+const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const flat = (v: unknown, max: number): string => {
+  const t = (typeof v === 'string' ? v : JSON.stringify(v) ?? '').replace(/\s+/g, ' ').trim();
+  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+};
+
+// Actions de statut connues d'Open WebUI (`data.action`), traduites.
+const SERVER_ACTIONS_FR: Record<string, string> = {
+  web_search: 'Recherche web',
+  web_search_queries_generated: 'Requêtes de recherche web',
+  knowledge_search: 'Recherche dans les connaissances',
+  queries_generated: 'Requêtes générées',
+  sources_retrieved: 'Sources récupérées',
+  tool_connection: 'Connexion à un serveur d’outils',
+  code_execution: 'Exécution de code',
+  image_generation: 'Génération d’image',
+};
+
+function serverStatus(data: Record<string, unknown>): EllieServerEvent | null {
+  if (data.hidden === true) return null;
+  const action = typeof data.action === 'string' ? data.action : '';
+  const raw = typeof data.description === 'string' ? data.description : '';
+  // Modèles de phrase Open WebUI : « {{count}} sources », « {{searchQuery}} »…
+  const description = raw.replace(/\{\{\s*(\w+)\s*\}\}/g, (_m, k: string) => (data[k] === undefined || data[k] === null ? '…' : flat(data[k], 60)));
+  const label = flat(description || SERVER_ACTIONS_FR[action] || action, 120);
+  if (!label) return null;
+  const query = typeof data.query === 'string' && data.query.trim() ? `« ${flat(data.query, 80)} »` : '';
+  const urls = Array.isArray(data.urls) && data.urls.length > 0 ? `${data.urls.length} adresse${data.urls.length > 1 ? 's' : ''}` : '';
+  const detail = [query, urls].filter(Boolean).join(' · ');
+  return { kind: 'status', key: action || label, label, ...(detail ? { detail } : {}), done: data.done === true, error: data.error === true || (typeof data.error === 'string' && data.error !== '') };
+}
+
+function serverSource(item: Record<string, unknown>): EllieServerEvent | null {
+  const src = isRec(item.source) ? item.source : {};
+  const name = flat(typeof src.name === 'string' && src.name ? src.name : typeof src.id === 'string' ? src.id : '', 80);
+  if (!name) return null;
+  const tool = item.tool_result === true;
+  const meta = Array.isArray(item.metadata) && isRec(item.metadata[0]) ? item.metadata[0] : {};
+  const params = isRec(meta.parameters) ? Object.entries(meta.parameters).slice(0, 3).map(([k, v]) => `${k} : ${flat(v, 40)}`).join(', ') : '';
+  const count = Array.isArray(item.document) ? item.document.length : 0;
+  const detail = [params, !tool && count > 0 ? `${count} extrait${count > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ');
+  return { kind: 'source', key: `src-${name}`, label: name, ...(detail ? { detail } : {}), tool };
+}
+
+// Événements du serveur portés par un fragment JSON du flux : `{"sources":[…]}`
+// (tête de flux d'Open WebUI quand un outil serveur a répondu), `{"type":"status","data":{…}}`,
+// `{"event":{"type":"status",…}}` ou le cadre de socket `{"data":{"type":"status",…}}`, avec ou
+// sans `chat_id` / `session_id`. Un fragment ordinaire (`choices`) n'en contient pas.
+export function parseServerEvents(json: Record<string, unknown>): EllieServerEvent[] {
+  const out: EllieServerEvent[] = [];
+  const push = (e: EllieServerEvent | null) => e && out.push(e);
+  const frames: Record<string, unknown>[] = [json];
+  if (isRec(json.event)) frames.push(json.event);
+  if (isRec(json.data) && typeof json.data.type === 'string') frames.push(json.data);
+  for (const f of frames) {
+    if (f.type === 'status' && isRec(f.data)) push(serverStatus(f.data));
+    else if ((f.type === 'source' || f.type === 'citation') && isRec(f.data)) push(serverSource(f.data));
+  }
+  if (Array.isArray(json.sources)) for (const item of json.sources.slice(0, 16)) if (isRec(item)) push(serverSource(item));
+  if (isRec(json.status) && (typeof json.status.description === 'string' || typeof json.status.action === 'string')) push(serverStatus(json.status));
+  return out;
+}
+
 export function parseOpenAiSseLine(line: string): EllieChatDelta | { error: string } | 'done' | null {
   const trimmed = line.trim();
   if (!trimmed || trimmed.startsWith(':')) return null;
@@ -375,11 +449,13 @@ export function parseOpenAiSseLine(line: string): EllieChatDelta | { error: stri
   };
   const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : undefined;
   const reasoning = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : typeof delta.reasoning === 'string' ? delta.reasoning : '';
+  const serverEvents = parseServerEvents(json);
   return {
     content: typeof delta.content === 'string' ? delta.content : '',
     thinking: reasoning,
     toolCalls: parseToolCalls(delta.tool_calls, true),
     ...(finishReason ? { finishReason } : {}),
+    ...(serverEvents.length > 0 ? { serverEvents } : {}),
   };
 }
 
@@ -584,6 +660,11 @@ export async function streamEllieChat(
     // Raisonnement streamé (cumul). `think` : demande le raisonnement à Ollama.
     onThinking?: (fullThinking: string) => void;
     think?: boolean;
+    // Appels d'outils en cours de réception (noms connus, arguments encore en morceaux
+    // ou complets) : permet d'afficher « prépare un appel… » avant la fin du flux.
+    onToolCalls?: (calls: EllieToolCall[]) => void;
+    // Étapes / outils annoncés par le serveur lui-même (Open WebUI).
+    onServerEvent?: (event: EllieServerEvent) => void;
   },
 ): Promise<EllieChatDelta> {
   if (!settings.model.trim()) throw new Error('Choisis un modèle dans Paramètres → 🤖 IA / Passerelle.');
@@ -598,6 +679,7 @@ export async function streamEllieChat(
   let shownThinking = '';
   let toolCalls: EllieToolCall[] = [];
   let finishReason: string | undefined;
+  let shownCalls = '';
   const onLine = (line: string) => {
     const parsed = openai ? parseOpenAiSseLine(line) : parseOllamaLine(line);
     if (!parsed || parsed === 'done') return;
@@ -615,7 +697,16 @@ export async function streamEllieChat(
       shownThinking = thinking;
       options.onThinking?.(thinking);
     }
-    if (parsed.toolCalls.length) toolCalls = mergeToolCalls(toolCalls, parsed.toolCalls, openai);
+    if (parsed.serverEvents) for (const event of parsed.serverEvents) options.onServerEvent?.(event);
+    if (parsed.toolCalls.length) {
+      toolCalls = mergeToolCalls(toolCalls, parsed.toolCalls, openai);
+      const named = toolCalls.filter((c) => c.name);
+      const signature = named.map((c) => `${c.name}|${typeof c.arguments.__raw === 'string' ? 'raw' : JSON.stringify(c.arguments)}`).join(';');
+      if (named.length > 0 && signature !== shownCalls) {
+        shownCalls = signature;
+        options.onToolCalls?.(named.map((c) => ({ ...c, arguments: { ...c.arguments } })));
+      }
+    }
   };
   try {
     const input = {
