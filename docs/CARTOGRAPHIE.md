@@ -107,7 +107,26 @@ Stockage : champs facultatifs de l'épingle dans .123ecriture/maps.json (icon, c
 - Rendu : react-native-svg, avec des tracés calculés une fois en pixels d'image. Le zoom ne change que la transformation du groupe, et les traits gardent leur épaisseur grâce à vectorEffect non-scaling-stroke.
 - Stockage : tableau facultatif zones de la carte dans .123ecriture/maps.json, avec pour chaque zone id, points (relatifs, de 0 à 1), name, color, opacity, note et updatedAt. La fusion de synchro sans base fait l'union par id. Rien n'est écrit dans le frontmatter.
 
+## Chemins et routes
+
+- **〰 Chemin** : même principe que les zones. On pose les points en touchant la carte, **↶ Point** retire le dernier, **✓ Terminer** valide (2 points minimum) et **✕** abandonne.
+- Toucher un chemin (tolérance de quelques pixels autour du trait) ouvre sa **fiche** :
+  - nom ;
+  - couleur : palette, ou **Auto**, qui prend la couleur du supertag de la note liée, sinon brun ;
+  - **épaisseur** : 2, 3, 5 ou 8 px à l'écran, constante au zoom ;
+  - **trait** : plein, tirets ou pointillés ;
+  - note liée ;
+  - **✎ Sommets** : déplacer, ajouter par les points du milieu, retirer en touchant, jamais en dessous de 2 points ;
+  - **Supprimer**.
+- **↶** annule aussi les modifications de chemins.
+- Le nom s'affiche à mi-longueur du chemin. La recherche et les filtres s'appliquent comme pour les zones. Les chemins sont dessinés au-dessus des zones et reçoivent le clic en priorité.
+- Stockage : tableau facultatif paths de la carte dans .123ecriture/maps.json, avec pour chaque chemin id, points, name, color, width, dash (solid, dash ou dot), note et updatedAt. La fusion se fait par id. Rien n'est écrit dans le frontmatter.
+
 ## Limites
+
+- Zones et chemins en très grand nombre : avec 60 zones, 81 chemins et 372 épingles, le déplacement reste fluide (55 à 58 im/s). Le zoom a été mesuré à 54 im/s en 400 px, mais à 25 im/s sur PC dans Chrome headless sans GPU (rendu SVG logiciel) ; à vérifier sur une vraie machine. Si besoin, pistes : masquer les tracés hors écran ou simplifier les traits pendant le geste.
+- Une épingle posée sur un chemin ou une zone reçoit le clic en priorité. Pour sélectionner l'objet, touche-le à côté de l'épingle ou passe par la recherche.
+- L'annulation (↶) concerne les zones et les chemins de la session en cours, pas les épingles.
 
 - Une épingle = une note ; pas d'étiquette libre, d'icône ni de couleur par épingle (hors couleur du supertag).
 - Android : la liste « ＋ Carte » ne montre que les images visibles dans l'arborescence ; utiliser « Importer une image… » sinon.
