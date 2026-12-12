@@ -130,6 +130,9 @@ export type Supertag = {
   // Dossier conseillé (lib/supertags/placement) : l'appli PROPOSE d'y
   // ranger les notes du supertag, sans jamais déplacer seule.
   folder?: string;
+  // Guide pour l'Assistant (lib/supertags/guide) : consignes jointes au
+  // prompt quand une note de ce supertag est la note courante.
+  guide?: string;
   updatedAt?: string;
 };
 
@@ -216,6 +219,7 @@ function normalizeSupertag(raw: unknown): Supertag | null {
   if (typeof raw.color === 'string' && raw.color.trim()) tag.color = raw.color.trim();
   if (typeof raw.icon === 'string' && raw.icon.trim()) tag.icon = raw.icon.trim();
   if (typeof raw.folder === 'string' && normalizeFolder(raw.folder)) tag.folder = normalizeFolder(raw.folder);
+  if (typeof raw.guide === 'string' && raw.guide.trim()) tag.guide = raw.guide.trim().slice(0, GUIDE_MAX_CHARS);
   const roles = normalizeRoles(raw.roles);
   if (roles) tag.roles = roles;
   const templates = normalizeTemplates(raw.templates);
@@ -504,7 +508,9 @@ export function applySupertagToData(
 
 //////// 7. Édition du modèle (créer, modifier, supprimer) ////////////////////
 
-export type SupertagPatch = Partial<Pick<Supertag, 'name' | 'extends' | 'color' | 'icon' | 'folder'>>;
+export type SupertagPatch = Partial<Pick<Supertag, 'name' | 'extends' | 'color' | 'icon' | 'folder' | 'guide'>>;
+
+export const GUIDE_MAX_CHARS = 2000;
 
 // Dossier relatif propre (« Monde/Personnages ») ; '' si vide ou invalide
 // (« .. », chemin absolu nettoyé).
@@ -548,6 +554,11 @@ export function updateSupertag(file: SupertagsFile, id: string, patch: SupertagP
   if ('icon' in patch) {
     if (patch.icon && patch.icon.trim()) next.icon = patch.icon.trim();
     else delete next.icon;
+  }
+  if ('guide' in patch) {
+    const clean = (patch.guide ?? '').trim().slice(0, GUIDE_MAX_CHARS);
+    if (clean) next.guide = clean;
+    else delete next.guide;
   }
   if ('folder' in patch) {
     const clean = normalizeFolder(patch.folder ?? '');

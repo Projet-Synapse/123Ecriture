@@ -126,7 +126,9 @@ import { VaultTreeView } from '../vault/VaultTreeView';
 import { NoteIconByKind } from '../vault/FileIcons';
 import { FolderPreview } from '../vault/FolderPreview';
 import { errorMessage } from '../../lib/errorMessage';
-import { backlinkCountFor, vaultLinkIndex } from '../../lib/linkIndex';
+import { backlinkCountFor, useVaultLinkIndex, vaultLinkIndex } from '../../lib/linkIndex';
+import { useSupertags } from '../../lib/supertags';
+import { supertagGuide } from '../../lib/supertags/guide';
 import { NoteTasksButton } from '../vault/NoteTasksButton';
 
 // Trois modes d'affichage d'une note — "Source" (CodeMirror nu, texte brut,
@@ -2911,6 +2913,15 @@ export function NotesScreen({
   // de nouveau `content` complet, d'où le doublon revenu sur téléphone
   // (rapporté le 2026-11-14).
   const bodyOnly = useMemo(() => splitFrontmatter(content).body, [content]);
+  // Guide des supertags pour l'Assistant : tags lus dans l'INDEX (mis à jour
+  // à la sauvegarde), pas à chaque frappe ; joint seulement avec la note.
+  const { file: supertagsForGuide } = useSupertags();
+  const guideIndex = useVaultLinkIndex();
+  const activeRelPath = activeNote?.relPath;
+  const ellieGuide = useMemo(() => {
+    const tags = activeRelPath ? guideIndex.entries.get(activeRelPath)?.tags : undefined;
+    return tags ? supertagGuide(supertagsForGuide.supertags, tags) : '';
+  }, [activeRelPath, guideIndex.entries, supertagsForGuide]);
   // Compteur mots/caractères (barre bas d'éditeur, markdown uniquement) —
   // compté sur le CORPS (frontmatter exclu) quel que soit le mode
   // d'affichage : c'est le texte lu/écrit qui compte, pas la config YAML.
@@ -4373,7 +4384,7 @@ export function NotesScreen({
                     ) : sidebarTab === 'ellie' ? (
                       <ElliePanel
                         theme={theme}
-                        currentNote={activeNote ? { relPath: activeNote.relPath, name: activeNote.name, content: bodyOnly } : null}
+                        currentNote={activeNote ? { relPath: activeNote.relPath, name: activeNote.name, content: bodyOnly, guide: ellieGuide || undefined } : null}
                         onInsertIntoNote={insertEllieText}
                         onOpenWikilink={(target) => void handleOpenWikilink(target)}
                         onOpenPath={(path, isFolder) => (isFolder ? revealFolder(path) : openNoteByRelPath(path))}
@@ -4405,7 +4416,7 @@ export function NotesScreen({
                     </View>
                     <ElliePanel
                       theme={theme}
-                      currentNote={activeNote ? { relPath: activeNote.relPath, name: activeNote.name, content: bodyOnly } : null}
+                      currentNote={activeNote ? { relPath: activeNote.relPath, name: activeNote.name, content: bodyOnly, guide: ellieGuide || undefined } : null}
                       onInsertIntoNote={insertEllieText}
                       onOpenWikilink={(target) => void handleOpenWikilink(target)}
                       onOpenPath={(path, isFolder) => {

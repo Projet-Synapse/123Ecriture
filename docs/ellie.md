@@ -604,3 +604,8 @@ conversation ou par défaut. Voir `docs/ASSISTANT-OUTILS.md`.
   Studio n’a pas de `repeat_penalty` : la pénalité est envoyée comme
   `frequency_penalty` égal à (valeur − 1), l’équivalent le plus proche
   (1 reste neutre des deux côtés).
+
+
+## Supertags : guide et fiches
+
+Les consignes « Guide pour l'Assistant » des supertags de la note courante sont jointes au prompt avec la note (jamais si elle est verrouillée 🔒). La note jointe contient sa fiche `123-fiche` ; la recherche (`search`) compte les valeurs des fiches comme des propriétés. L'Assistant ne lit pas l'index des liens directement. Voir docs/SUPERTAGS.md.

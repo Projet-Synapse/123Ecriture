@@ -26,6 +26,14 @@ Un champ de type **lien** (par exemple « Faction » → `[[Les Ailés]]`) peut 
 
 Comme dans Obsidian : `[[Dossier/Nom]]` vise la note dont le chemin finit par ce dossier et ce nom ; `[[Nom]]` vise la note de ce nom, et s'il y a des homonymes, celle du même dossier que la note qui écrit le lien, sinon le chemin le plus court. Deux notes homonymes ne se confondent plus.
 
+## Guide pour l'Assistant
+
+Chaque supertag a un champ **« Guide pour l'Assistant »** (2000 caractères au plus) : des consignes sur les notes de ce type. Quand la note ouverte porte ce supertag (ou un enfant), ses consignes et celles des parents sont ajoutées au prompt de l'Assistant, juste après la note jointe.
+- Elles ne sont jointes **qu'avec la note** : note verrouillée 🔒 (aiLock), hors des dossiers autorisés, ou non jointe, alors pas de guide.
+- Tags lus dans l'index (mis à jour à la sauvegarde), pas à chaque frappe.
+- La note jointe est le corps sans frontmatter, **fiche comprise** : l'Assistant lit les valeurs de la fiche de la note courante.
+- Code : `lib/supertags/guide.ts`, `buildEllieSystemPrompt` (`lib/ai/ellieChat.ts`).
+
 ## Rangement suggéré
 
 Chaque supertag peut avoir un **dossier conseillé** (réglage « Dossier », ex. `Monde/Personnages`), hérité par ses enfants. Une note qui porte ce supertag hors de ce dossier affiche en tête de ses Propriétés : « 📁 Ranger dans « Monde/Personnages » ? — Déplacer · Plus tard ».
