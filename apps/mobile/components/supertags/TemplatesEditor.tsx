@@ -8,6 +8,7 @@ import { applySupertagToData, type Supertag, type SupertagsFile } from '../../li
 import { patchTemplate, setTemplates, templatesForTag, type SupertagTemplate } from '../../lib/supertags/templates';
 import type { Theme } from '../../theme';
 import { DraftTextField } from '../editors/DraftTextField';
+import { TemplatePropagation } from './TemplatePropagation';
 
 // ✒️ 123ECRITURE — components/supertags/TemplatesEditor.tsx — gabarits d'un supertag + « Nouvelle note »
 //////////////////////////////////////////////////////////////////////////////
@@ -75,6 +76,7 @@ export function TemplatesEditor({ theme, supertags, tag, run, onOpenNote }: { th
             </Pressable>
           </View>
           <TemplateBody theme={theme} value={t.body} onCommit={(body) => body !== t.body && save(patchTemplate(own, t.id, { body }))} />
+          <TemplatePropagation theme={theme} supertags={supertags} tag={tag} template={t} />
         </View>
       ))}
       <Pressable onPress={add} accessibilityRole="button" style={[styles.button, styles.selfStart, { borderColor: theme.accent }]}>
