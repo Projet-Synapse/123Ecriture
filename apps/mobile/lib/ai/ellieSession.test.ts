@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { newConversation, type EllieConversation } from './ellieStore';
 import {
   getEllieSessionConversation,
+  isNewConversationShortcut,
   resolveInitialConversation,
+  resolveNewConversation,
   setEllieSessionConversation,
 } from './ellieSession';
 
@@ -43,5 +45,40 @@ describe('ellieSession', () => {
   it('avec session plus avancée que le fichier (écriture échouée) : garde la session', () => {
     const session = withMessages('a', 6);
     expect(resolveInitialConversation([withMessages('a', 2)], session)).toBe(session);
+  });
+});
+
+describe('resolveNewConversation', () => {
+  const blank = { text: '', attachments: [] };
+  it('réutilise la conversation active si elle est vide et sans brouillon', () => {
+    const active = newConversation();
+    const r = resolveNewConversation(active, blank);
+    expect(r.reused).toBe(true);
+    expect(r.conversation).toBe(active);
+  });
+  it('crée une nouvelle conversation si l’active a des messages', () => {
+    const active = withMessages('a', 2);
+    const r = resolveNewConversation(active, blank);
+    expect(r.reused).toBe(false);
+    expect(r.conversation.id).not.toBe('a');
+    expect(r.conversation.messages).toEqual([]);
+    expect(r.conversation.title).toBe('Nouvelle conversation');
+  });
+  it('crée une nouvelle conversation si l’active vide a un brouillon (texte ou note jointe)', () => {
+    const active = newConversation();
+    expect(resolveNewConversation(active, { text: 'début', attachments: [] }).reused).toBe(false);
+    expect(resolveNewConversation(active, { text: '   ', attachments: [{}] }).reused).toBe(false);
+    expect(resolveNewConversation(active, { text: '  ', attachments: [] }).reused).toBe(true);
+  });
+});
+
+describe('isNewConversationShortcut', () => {
+  it('reconnaît Ctrl+N et Cmd+N, ignore les autres combinaisons', () => {
+    expect(isNewConversationShortcut({ key: 'n', ctrlKey: true })).toBe(true);
+    expect(isNewConversationShortcut({ key: 'N', metaKey: true })).toBe(true);
+    expect(isNewConversationShortcut({ key: 'n' })).toBe(false);
+    expect(isNewConversationShortcut({ key: 'n', ctrlKey: true, shiftKey: true })).toBe(false);
+    expect(isNewConversationShortcut({ key: 'n', ctrlKey: true, altKey: true })).toBe(false);
+    expect(isNewConversationShortcut({ key: 'm', ctrlKey: true })).toBe(false);
   });
 });

@@ -26,6 +26,8 @@ import {
   type FrontmatterData,
 } from '../../lib/properties/frontmatter';
 import { applyFormulas, formulaContext, readFormulas } from '../../lib/properties/formulas/dynamicProperties';
+import { vaultFormulasFor } from '../../lib/properties/formulas/vaultFormulaCache';
+import { applyAutoVaultFormulas, applyAutoVaultFormulasToContent } from '../../lib/properties/formulas/vaultFormulas';
 import { applyPathChange, isPathAffected, mergeRestoredOpenTabs, tabScrollOffset, visibleOpenTabs } from '../../lib/notes/openTabs';
 import { aiLockMenuItem, normalizeLockedPaths } from '../../lib/ai/aiLock';
 import { normalizeAiGateway } from '../../lib/ai/aiPolicy';
@@ -663,13 +665,24 @@ export function NotesScreen({
         // Elles tournent aussi sans pont getTimestamps (Android natif) —
         // dates du fichier alors approchées par l'heure courante.
         const formulaNames = Object.keys(readFormulas(data));
-        if (!vault?.getTimestamps && formulaNames.length === 0) return text;
+        // Fonctions de propriété du COFFRE en mise à jour auto (properties.json,
+        // lib/properties/formulas/vaultFormulas.ts) : seulement les clés déjà
+        // présentes, la formule de la note restant prioritaire.
+        const vaultFormulas = await vaultFormulasFor(vaultPath);
+        const hasVaultAuto = [...vaultFormulas].some(([name, f]) => f.auto && name in data);
+        if (!vault?.getTimestamps && formulaNames.length === 0 && !hasVaultAuto) return text;
         const timestamps = vault?.getTimestamps ? await vault.getTimestamps(relPath).catch(() => null) : null;
         const nowMs = Date.now();
         let next = data;
         if (formulaNames.length > 0) {
           const ctx = { ...formulaContext(relPath, body, { createdAt: timestamps?.createdAt, modifiedAt: nowMs }, nowMs), backlinks: backlinkCountFor(relPath) };
           next = applyFormulas(data, ctx, ['sauvegarde']).data;
+        }
+        if (hasVaultAuto) {
+          const ctx = { ...formulaContext(relPath, body, { createdAt: timestamps?.createdAt, modifiedAt: nowMs }, nowMs), backlinks: backlinkCountFor(relPath) };
+          const applied = applyAutoVaultFormulas(next, vaultFormulas, ctx);
+          next = applied.data;
+          formulaNames.push(...applied.driven);
         }
         if (vault?.getTimestamps) {
           next = ensureTimestamps(next, timestamps?.createdAt ?? nowMs, nowMs, {
@@ -686,7 +699,7 @@ export function NotesScreen({
         return text;
       }
     },
-    [vault],
+    [vault, vaultPath],
   );
   // Onglets — même rôle que contentRef : lire la liste COURANTE depuis
   // openNote/closeTab/cycleOpenTabs (closures d'un rendu potentiellement
@@ -1206,6 +1219,29 @@ export function NotesScreen({
             console.error('[properties] échec des formules à l’ouverture :', error);
           }
         }
+        // Fonctions de propriété du coffre en mise à jour auto : recalculées
+        // à l'ouverture, écrites clé par clé (reste du fichier intact) et
+        // seulement si une valeur change. Échec → la note s'ouvre telle quelle.
+        if (node.kind === 'markdown') {
+          try {
+            const vaultFormulas = await vaultFormulasFor(vaultPath);
+            const auto = new Map([...vaultFormulas].filter(([name, f]) => f.auto && text.includes(name)));
+            if (auto.size > 0) {
+              const times = vault.getTimestamps ? await vault.getTimestamps(node.relPath).catch(() => null) : null;
+              const result = applyAutoVaultFormulasToContent(text, auto, (body) => ({
+                ...formulaContext(node.relPath, body, times, Date.now()),
+                backlinks: backlinkCountFor(node.relPath),
+              }));
+              if (result.changed) {
+                noteOwnEdit(node.relPath);
+                await vault.writeNote(node.relPath, result.content);
+                text = result.content;
+              }
+            }
+          } catch (error) {
+            console.error('[properties] échec des fonctions du coffre à l’ouverture :', error);
+          }
+        }
         savedFrontmatterRef.current.set(node.relPath, parseFrontmatter(text).data);
         if (navigatingBackRef.current) navigatingBackRef.current = false;
         else setNoteHistory((history) => pushNoteHistory(history, leftRelPath, node.relPath));
@@ -1236,7 +1272,7 @@ export function NotesScreen({
         setStatus('error');
       }
     },
-    [vault, setContent, preferences.editorDefaultMode, materializeTimestamps, applyOpenTabs],
+    [vault, vaultPath, setContent, preferences.editorDefaultMode, materializeTimestamps, applyOpenTabs],
   );
 
 
