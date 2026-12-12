@@ -10,6 +10,7 @@ import { hexToRgba } from '../../lib/theme/appearance';
 import type { Theme } from '../../theme';
 import { AudioEmbed } from './AudioEmbed';
 import { FicheCardView } from '../supertags/FicheCardView';
+import { RequeteCardView } from '../supertags/RequeteCardView';
 
 // ✒️ 123ECRITURE — components/vault/NoteRenderer.tsx — le rendu Markdown des notes
 //////////////////////////////////////////////////////////////////////////////
@@ -387,6 +388,9 @@ export function NoteRenderer({
         const info = String((node as ASTNode & { sourceInfo?: string }).sourceInfo ?? '').trim();
         if (info === '123-fiche') {
           return <FicheCardView key={node.key} content={String(node.content ?? '')} theme={theme} onOpenWikilink={onOpenWikilink} />;
+        }
+        if (info === '123-requete') {
+          return <RequeteCardView key={node.key} content={String(node.content ?? '')} theme={theme} onOpenWikilink={onOpenWikilink} />;
         }
         return defaultRules.fence ? defaultRules.fence(node, children, parent, styles, inherited) : null;
       },
