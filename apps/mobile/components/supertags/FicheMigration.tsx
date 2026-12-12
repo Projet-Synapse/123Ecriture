@@ -110,7 +110,7 @@ export function FicheMigration({ theme, supertags }: { theme: Theme; supertags: 
     <View style={[styles.box, { borderColor: theme.border }]}>
       <Text style={[styles.title, { color: theme.text }]}>🗂️ Fiches : valeurs encore dans le frontmatter</Text>
       <Text style={[styles.muted, { color: theme.textMuted }]}>
-        Les champs des supertags vivent maintenant dans une fiche en tête de la note. {candidates.length} note(s) ont encore des valeurs dans le frontmatter (toujours lues). La migration les déplace, après sauvegarde, et ne touche jamais aux clés techniques.
+        Les champs des supertags vivent maintenant dans une fiche en tête de la note. Les valeurs encore dans le frontmatter restent lues. « Analyser » vérifie les {candidates.length} note(s) à supertags qui ont des valeurs ; la migration les déplace dans la fiche, après sauvegarde, sans jamais toucher aux clés techniques.
       </Text>
       {plans === null ? (
         <Pressable disabled={busy || !vault} onPress={() => void analyse()} accessibilityRole="button" style={[styles.button, { borderColor: theme.accent }]}>
