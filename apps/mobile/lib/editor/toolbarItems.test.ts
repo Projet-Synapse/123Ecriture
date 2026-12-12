@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   DEFAULT_NOTES_TOOLBAR_GROUPS,
+  DEFAULT_PLACED_TOOLBAR_IDS,
   NOTES_TOOLBAR_ACTION_IDS,
   NOTES_TOOLBAR_ACTIONS,
   NOTES_TOOLBAR_DESCRIPTIONS,
@@ -144,7 +145,8 @@ describe('cohérence Paramètres ↔ barre de l’éditeur', () => {
     }
     expect(Object.keys(NOTES_TOOLBAR_DESCRIPTIONS).sort()).toEqual([...ids].sort());
     const placed = DEFAULT_NOTES_TOOLBAR_GROUPS.flatMap((group) => group.buttons);
-    expect([...placed].sort()).toEqual([...ids].sort());
+    // Tous placés par défaut, sauf les boutons « Insérer… » à épingler soi-même.
+    expect([...placed].sort()).toEqual([...DEFAULT_PLACED_TOOLBAR_IDS].sort());
     expect(new Set(placed).size).toBe(placed.length);
   });
 
@@ -186,7 +188,7 @@ describe('cohérence Paramètres ↔ barre de l’éditeur', () => {
     // Préférences d'avant le champ `notesToolbarKnownButtons` : tout ce qui
     // manque est nouveau → visible, dans son groupe par défaut (recréé).
     const migrated = normalizeNotesToolbarGroups(stored);
-    expect(migrated.flatMap((group) => group.buttons).sort()).toEqual([...NOTES_TOOLBAR_ACTION_IDS].sort());
+    expect(migrated.flatMap((group) => group.buttons).sort()).toEqual([...DEFAULT_PLACED_TOOLBAR_IDS].sort());
     expect(migrated.find((group) => group.id === 'alignement')?.buttons).toEqual([
       'align-left',
       'align-center',

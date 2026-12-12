@@ -42,7 +42,10 @@ export type EditorCommand =
   | { kind: 'select'; from: number; to: number }
   // Donne le focus à l'éditeur SANS changer la sélection (Tab depuis le
   // titre de la note).
-  | { kind: 'focus' };
+  | { kind: 'focus' }
+  // Bouton « / » de la barre : ouvre le menu des commandes slash à la
+  // position du curseur (lib/editor/slashMenu.ts, openSlashMenu).
+  | { kind: 'slashMenu' };
 
 export function parseEditorCommand(raw: unknown): EditorCommand | null {
   let value: unknown = raw;
@@ -55,7 +58,7 @@ export function parseEditorCommand(raw: unknown): EditorCommand | null {
   }
   if (!value || typeof value !== 'object') return null;
   const cmd = value as Record<string, unknown>;
-  if (cmd.kind === 'undo' || cmd.kind === 'redo' || cmd.kind === 'focus') return { kind: cmd.kind };
+  if (cmd.kind === 'undo' || cmd.kind === 'redo' || cmd.kind === 'focus' || cmd.kind === 'slashMenu') return { kind: cmd.kind };
   if (cmd.kind === 'format' && typeof cmd.id === 'string') return { kind: 'format', id: cmd.id };
   if (cmd.kind === 'insert' && typeof cmd.text === 'string') return { kind: 'insert', text: cmd.text };
   if (cmd.kind === 'formatDoc') return { kind: 'formatDoc', settings: cmd.settings };
@@ -99,11 +102,11 @@ export function applyTextCommand(text: string, selection: Selection, cmd: Editor
 // Boutons qui ne sont PAS une mise en forme du texte : traités par
 // NotesScreen (sélecteur de fichier, menu des modèles, correcteur) ou par
 // l'historique de CodeMirror (undo/redo).
-const NATIVE_SPECIAL_IDS = new Set(['attach', 'template', 'lint', 'undo', 'redo']);
+const NATIVE_SPECIAL_IDS = new Set(['attach', 'template', 'lint', 'undo', 'redo', 'slash']);
 
-export type ToolbarRoute = 'format' | 'undo' | 'redo' | 'attach' | 'template' | 'lint';
+export type ToolbarRoute = 'format' | 'undo' | 'redo' | 'attach' | 'template' | 'lint' | 'slash';
 
 export function toolbarRoute(id: string): ToolbarRoute {
-  if (id === 'undo' || id === 'redo' || id === 'attach' || id === 'template' || id === 'lint') return id;
+  if (id === 'undo' || id === 'redo' || id === 'attach' || id === 'template' || id === 'lint' || id === 'slash') return id;
   return 'format';
 }

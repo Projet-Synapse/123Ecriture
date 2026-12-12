@@ -54,6 +54,7 @@ import { isPathChanging, shouldWriteSave } from '../../lib/notes/saveGuard';
 import type { FormattingResult, Selection } from '../../lib/editor/mdxFormatting';
 import { NOTES_TOOLBAR_ACTIONS, type ToolbarAction } from '../../lib/editor/notesToolbarActions';
 import { toolbarRoute, type EditorCommand } from '../../lib/editor/editorCommands';
+import { openSlashMenu } from '../../lib/editor/slashMenu';
 import { buildNotesToolbarItems } from '../../lib/editor/toolbarItems';
 import { resolveNewNoteParent, wikilinkCreationTarget } from '../../lib/notes/newNotePath';
 import { openSearchResult } from '../../lib/notes/searchResults';
@@ -3177,6 +3178,22 @@ export function NotesScreen({
     }
   }, [vault, activeNote, scheduleSave, refreshTree, setContent]);
 
+  // Commandes slash (lib/editor/slashMenu.ts) : les actions de l'appli du
+  // menu — mêmes fonctions que les boutons Pièce jointe / Modèle / Formater
+  // de la barre d'outils — et l'explication quand le bouton « / » est
+  // pressé dans un code, un lien ou une URL.
+  const runSlashApp = useCallback(
+    (id: 'attach' | 'template' | 'lint') => {
+      if (id === 'template') showTemplateMenu();
+      else if (id === 'lint') formatActiveFile();
+      else void handleInsertAttachment();
+    },
+    [showTemplateMenu, formatActiveFile, handleInsertAttachment],
+  );
+  const notifySlashBlocked = useCallback(() => {
+    setWikilinkNotice('Les commandes slash ne s’ouvrent pas dans un bloc de code, un lien ou une URL.');
+  }, []);
+
 
 //////// 7. Favoris, multi-sélection et vue Tags ///////////////////////////
 
@@ -4030,6 +4047,13 @@ export function NotesScreen({
                             void handleInsertAttachment();
                             return;
                           }
+                          if (item.run.id === 'slash') {
+                            // Menu des commandes slash à la position du curseur :
+                            // desktop/web sur l'EditorView, natif par le pont WebView.
+                            if (isNativeNotes) nativeEditorCommandRef.current?.({ kind: 'slashMenu' });
+                            else if (viewRef.current && !openSlashMenu(viewRef.current)) notifySlashBlocked();
+                            return;
+                          }
                           if (isNativeNotes) {
                             // Mise en forme / annuler / rétablir : appliqués
                             // par la page web sur SON EditorView.
@@ -4113,6 +4137,8 @@ export function NotesScreen({
                             resolveEmbedUrl={embedUrlResolver}
                             importAttachment={vault?.importAttachmentData ? importAttachmentFile : undefined}
                             onAttachmentError={setAttachmentError}
+                            onSlashAppCommand={runSlashApp}
+                            onSlashBlocked={notifySlashBlocked}
                             theme={theme}
                             fontSize={preferences.editorFontSize}
                             fontFamily={preferences.editorFontFamily}
@@ -4143,6 +4169,8 @@ export function NotesScreen({
                             noteNames={noteNameList}
                             importAttachment={vault?.importAttachmentData ? importAttachmentFile : undefined}
                             onAttachmentError={setAttachmentError}
+                            onSlashAppCommand={runSlashApp}
+                            onSlashBlocked={notifySlashBlocked}
                             theme={theme}
                             fontSize={preferences.editorFontSize}
                             fontFamily={preferences.editorFontFamily}
@@ -4186,6 +4214,7 @@ export function NotesScreen({
                             fontFamily={preferences.editorFontFamily}
                             closeBrackets={preferences.editorCloseBrackets}
                             shortcuts={noteShortcuts}
+                            onSlashAppCommand={runSlashApp}
                             onReady={(ref: ReactCodeMirrorRef) => {
                               viewRef.current = ref.view ?? null;
                             }}
@@ -4215,6 +4244,7 @@ export function NotesScreen({
                             fontFamily={preferences.editorFontFamily}
                             closeBrackets={preferences.editorCloseBrackets}
                             shortcuts={noteShortcuts}
+                            onSlashAppCommand={runSlashApp}
                             onReady={(ref: ReactCodeMirrorRef) => {
                               viewRef.current = ref.view ?? null;
                             }}
