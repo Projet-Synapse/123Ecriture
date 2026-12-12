@@ -25,6 +25,7 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { parseFrontmatter } from '../properties/frontmatter';
+import { mergeFieldData, parseDataBlock } from '../supertags/dataBlock';
 import { matchDocument, type SearchDoc } from './queryMatch';
 import { parseSearchQuery, queryNeedles, queryNeedsContent, type QueryNode } from './queryParser';
 import { createSlicer, type SliceControl } from './yieldToEventLoop';
@@ -284,13 +285,26 @@ function rememberNote(relPath: string, note: CachedNote): void {
   }
 }
 
-function parseNote(raw: string, modifiedAt: number | undefined): CachedNote {
+// Les valeurs de la FICHE des supertags (bloc 123-fiche, lib/supertags/
+// dataBlock) comptent comme des propriétés ([Faction:Ailés]) et ses
+// supertags comme des tags (tag:personnage) — pour la recherche de l'appli
+// ET l'outil search de l'Assistant. Le corps reste intact (décalages).
+export function parseNote(raw: string, modifiedAt: number | undefined): CachedNote {
   let data: Record<string, unknown> = {};
   let body = raw;
   try {
     ({ data, body } = parseFrontmatter(raw));
   } catch {
     // Frontmatter invalide : tout le texte compte comme corps.
+  }
+  const fiche = parseDataBlock(body);
+  if (fiche.raw) {
+    data = mergeFieldData(data, fiche.data);
+    if (fiche.tags.length > 0) {
+      const own = data.tags ?? data.tag;
+      const list = (Array.isArray(own) ? own : own === undefined || own === null ? [] : String(own).split(/[\s,]+/)).map(String).filter(Boolean);
+      data = { ...data, tags: [...new Set([...list, ...fiche.tags])] };
+    }
   }
   const bodyOffset = raw.endsWith(body) ? raw.length - body.length : 0;
   return { modifiedAt, body, data, bodyOffset };

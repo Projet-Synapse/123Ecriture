@@ -34,6 +34,29 @@ Chaque supertag a un champ **« Guide pour l'Assistant »** (2000 caractères au
 - La note jointe est le corps sans frontmatter, **fiche comprise** : l'Assistant lit les valeurs de la fiche de la note courante.
 - Code : `lib/supertags/guide.ts`, `buildEllieSystemPrompt` (`lib/ai/ellieChat.ts`).
 
+## Recherche et Assistant : lecture des fiches
+
+La recherche du coffre (`lib/search/vaultSearch.ts`), qui sert aussi l'outil `search` de l'Assistant, compte les valeurs de la fiche comme des propriétés (`[Faction:Ailés]`) et ses supertags comme des tags (requêtes strictes : groupes, requêtes). Le corps n'est pas modifié. Constat de vérification : l'Assistant **ne lit pas l'index des liens** ; il lit les fiches par `read_note` (texte brut, fiche comprise) et par la recherche. La recherche de fichiers garde son comportement historique pour `tag:` (mots-clés du texte seulement).
+
+## Requêtes (bloc `123-requete`)
+
+Dans n'importe quelle note :
+
+````
+```123-requete
+requete: tag:personnage [Faction:Ailés]
+colonnes: [Âge, Faction]
+tri: -Âge
+limite: 50
+```
+````
+
+- Même syntaxe que la recherche et les groupes du graphe (`tag:`, `[Champ:valeur]`, `path:`, `file:`, ET/OU/NON). Les mots libres (texte des notes) sont refusés : seul l'index est lu, jamais le coffre entier.
+- **Aperçu** : tableau calculé en direct (recalculé quand l'index change), noms de notes cliquables. `tri` : colonne (`-` = décroissant), sinon le titre. `limite` : 100 par défaut, 500 au plus.
+- **Version lisible hors appli** : le type déclare `render` (premier consommateur du moteur `123-rendu`, voir SMART-INTERFACES.md) ; le tableau Markdown est prêt et testé.
+- Limites actuelles : dans l'éditeur (Source / Intermédiaire) le bloc reste du texte ; l'écriture du rendu sous le bloc (sauvegarde après pause, bouton ⟳, export, choix Voir les différences / Remplacer / Garder) n'est pas encore branchée.
+- Code : `lib/supertags/requete.ts`, `components/supertags/RequeteCardView.tsx`.
+
 ## Rangement suggéré
 
 Chaque supertag peut avoir un **dossier conseillé** (réglage « Dossier », ex. `Monde/Personnages`), hérité par ses enfants. Une note qui porte ce supertag hors de ce dossier affiche en tête de ses Propriétés : « 📁 Ranger dans « Monde/Personnages » ? — Déplacer · Plus tard ».
