@@ -1,3 +1,5 @@
+import { sanitizeHexColor, sanitizeIcon, sanitizeLabelMode, sanitizeShape, sanitizeSize, type LabelMode, type PinShape, type PinSize } from './mapStyle';
+
 // ✒️ 123ECRITURE — lib/maps/mapsFile.ts — cartes du coffre et leurs épingles (pur)
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -32,7 +34,9 @@
 export const MAPS_PATH = '.123ecriture/maps.json';
 export const MAPS_VERSION = 1;
 
-export type MapPin = { id: string; x: number; y: number; note: string; label?: string; updatedAt?: string };
+// Apparence (facultative, rétrocompatible) : icon (emoji), color (#hex,
+// sinon couleur du supertag), shape, size, labelMode.
+export type MapPin = { id: string; x: number; y: number; note: string; label?: string; icon?: string; color?: string; shape?: PinShape; size?: PinSize; labelMode?: LabelMode; updatedAt?: string };
 export type VaultMap = { id: string; name: string; image: string; width?: number; height?: number; updatedAt?: string; pins: MapPin[] };
 export type MapsFile = { version: number; maps: VaultMap[] };
 
@@ -50,7 +54,12 @@ function normalizePin(v: unknown): MapPin | null {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   // Clés inconnues conservées (version future de l'app).
   const out: MapPin = { ...(v as Record<string, unknown>), id: v.id, x: clamp01(x), y: clamp01(y), note: v.note } as MapPin;
-  if (typeof v.label !== 'string' || !v.label) delete out.label;
+  if (typeof v.label !== 'string' || !v.label.trim()) delete out.label;
+  const style: [keyof MapPin, unknown][] = [['icon', sanitizeIcon(v.icon)], ['color', sanitizeHexColor(v.color)], ['shape', sanitizeShape(v.shape)], ['size', sanitizeSize(v.size)], ['labelMode', sanitizeLabelMode(v.labelMode)]];
+  for (const [k, val] of style) {
+    if (val === undefined) delete (out as Record<string, unknown>)[k];
+    else (out as Record<string, unknown>)[k] = val;
+  }
   return out;
 }
 
@@ -118,13 +127,19 @@ export function addPin(file: MapsFile, mapId: string, pin: Omit<MapPin, 'updated
   return { ...file, maps: file.maps.map((m) => (m.id === mapId ? touch({ ...m, pins: [...m.pins, p] }, now) : m)) };
 }
 
+// Un champ facultatif mis à undefined est RETIRÉ (« Auto »).
+function dropUndefined<T extends object>(o: T): T {
+  for (const k of Object.keys(o)) if ((o as Record<string, unknown>)[k] === undefined) delete (o as Record<string, unknown>)[k];
+  return o;
+}
+
 export function updatePin(file: MapsFile, mapId: string, pinId: string, patch: Partial<Omit<MapPin, 'id'>>, now: string): MapsFile {
   return {
     ...file,
     maps: file.maps.map((m) =>
       m.id !== mapId
         ? m
-        : touch({ ...m, pins: m.pins.map((p) => (p.id === pinId ? touch({ ...p, ...patch, x: clamp01(patch.x ?? p.x), y: clamp01(patch.y ?? p.y) }, now) : p)) }, now),
+        : touch({ ...m, pins: m.pins.map((p) => (p.id === pinId ? touch(dropUndefined({ ...p, ...patch, x: clamp01(patch.x ?? p.x), y: clamp01(patch.y ?? p.y) }), now) : p)) }, now),
     ),
   };
 }
