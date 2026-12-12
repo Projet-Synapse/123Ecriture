@@ -186,8 +186,13 @@ const fallbackStyles = StyleSheet.create({
   },
 });
 
+// Version texte des blocs calculés (« 123-rendu », ex. 123-requete) :
+// bouton ⟳ dans la carte, et choix quand la version texte a été retouchée.
+export type RenduActions = { onRefresh: () => void; edited: boolean; onResolve: (choice: 'replace' | 'keep') => void };
+
 type Props = {
   content: string;
+  renduActions?: RenduActions;
   theme: Theme;
   onOpenWikilink: (target: string) => void;
   // Mots du dictionnaire personnel connus (voir OccurrencesPanel.tsx) —
@@ -240,7 +245,11 @@ export function NoteRenderer({
   knownOccurrenceWords,
   onOpenOccurrence,
   isWikilinkResolved,
+  renduActions,
 }: Props) {
+  // La version texte des blocs calculés (123-rendu) sert HORS de l'appli :
+  // l'Aperçu affiche déjà la carte en direct, on ne la montre pas deux fois.
+  const shown = useMemo(() => (content.includes('123-rendu:debut') ? content.replace(/<!-- 123-rendu:debut -->[\s\S]*?<!-- 123-rendu:fin[^>]*-->\n?/g, '') : content), [content]);
   // Recréé seulement quand le dictionnaire change (pas à chaque frappe) —
   // la configuration (règles enregistrées) ne change sinon jamais après
   // coup.
@@ -390,12 +399,12 @@ export function NoteRenderer({
           return <FicheCardView key={node.key} content={String(node.content ?? '')} theme={theme} onOpenWikilink={onOpenWikilink} />;
         }
         if (info === '123-requete') {
-          return <RequeteCardView key={node.key} content={String(node.content ?? '')} theme={theme} onOpenWikilink={onOpenWikilink} />;
+          return <RequeteCardView key={node.key} content={String(node.content ?? '')} theme={theme} onOpenWikilink={onOpenWikilink} rendu={renduActions} />;
         }
         return defaultRules.fence ? defaultRules.fence(node, children, parent, styles, inherited) : null;
       },
     }),
-    [theme, onOpenWikilink, onOpenOccurrence, isWikilinkResolved],
+    [theme, onOpenWikilink, onOpenOccurrence, isWikilinkResolved, renduActions],
   );
 
   const codeBg = `${theme.accent}14`;
@@ -436,7 +445,7 @@ export function NoteRenderer({
         },
       }}
     >
-      {content}
+      {shown}
     </Markdown>
   );
 }

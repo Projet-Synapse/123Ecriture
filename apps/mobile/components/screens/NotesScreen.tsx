@@ -129,6 +129,8 @@ import { errorMessage } from '../../lib/errorMessage';
 import { backlinkCountFor, useVaultLinkIndex, vaultLinkIndex } from '../../lib/linkIndex';
 import { useSupertags } from '../../lib/supertags';
 import { supertagGuide } from '../../lib/supertags/guide';
+import { refreshRendus } from '../../lib/smartBlocks/rendu';
+import '../../lib/supertags/requete';
 import { NoteTasksButton } from '../vault/NoteTasksButton';
 
 // Trois modes d'affichage d'une note — "Source" (CodeMirror nu, texte brut,
@@ -2918,6 +2920,33 @@ export function NotesScreen({
   const { file: supertagsForGuide } = useSupertags();
   const guideIndex = useVaultLinkIndex();
   const activeRelPath = activeNote?.relPath;
+  // Version texte des blocs calculés (123-rendu) : sur CLIC (⟳) seulement.
+  // Une version retouchée à la main n'est jamais écrasée sans choix.
+  const [renduState, setRenduState] = useState<{ relPath: string; blocks: ReadonlySet<number> } | null>(null);
+  const renduEdited = renduState && renduState.relPath === activeRelPath ? renduState.blocks : null;
+  const applyRendus = useCallback(
+    (opts: { force?: ReadonlySet<number>; keep?: ReadonlySet<number> }) => {
+      const relPath = activeNoteRef.current?.relPath;
+      if (!relPath) return;
+      const full = contentRef.current;
+      const { body } = splitFrontmatter(full);
+      const offset = full.length - body.length;
+      const shift = (s?: ReadonlySet<number>) => (s ? new Set([...s].map((n) => n + offset)) : undefined);
+      const res = refreshRendus(full, { relPath, body }, { force: shift(opts.force), keep: shift(opts.keep) });
+      const edited = res.reports.filter((r) => r.state === 'edited').map((r) => r.blockStart - offset);
+      setRenduState(edited.length > 0 ? { relPath, blocks: new Set(edited) } : null);
+      if (res.text !== null) handleChangeContent(res.text);
+    },
+    [handleChangeContent],
+  );
+  const renduActions = useMemo(
+    () => ({
+      edited: !!renduEdited,
+      onRefresh: () => applyRendus({}),
+      onResolve: (choice: 'replace' | 'keep') => applyRendus(choice === 'replace' ? { force: renduEdited ?? undefined } : { keep: renduEdited ?? undefined }),
+    }),
+    [renduEdited, applyRendus],
+  );
   const ellieGuide = useMemo(() => {
     const tags = activeRelPath ? guideIndex.entries.get(activeRelPath)?.tags : undefined;
     return tags ? supertagGuide(supertagsForGuide.supertags, tags) : '';
@@ -4126,6 +4155,7 @@ export function NotesScreen({
                           />
                           <NoteRenderer
                             content={bodyOnly}
+                            renduActions={renduActions}
                             isWikilinkResolved={isWikilinkResolved}
                             theme={theme}
                             onOpenWikilink={(t) => void handleOpenWikilink(t)}

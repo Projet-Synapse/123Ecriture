@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useVaultLinkIndex } from '../../lib/linkIndex';
 import { parseRequete, runRequete, setRequeteSource } from '../../lib/supertags/requete';
 import type { Theme } from '../../theme';
+import type { RenduActions } from '../vault/NoteRenderer';
 
 // ✒️ 123ECRITURE — components/supertags/RequeteCardView.tsx — bloc « 123-requete » dans l'Aperçu
 //////////////////////////////////////////////////////////////////////////////
@@ -14,7 +15,7 @@ import type { Theme } from '../../theme';
 //
 //////////////////////////////////////////////////////////////////////////////
 
-export function RequeteCardView({ content, theme, onOpenWikilink }: { content: string; theme: Theme; onOpenWikilink?: (target: string) => void }) {
+export function RequeteCardView({ content, theme, onOpenWikilink, rendu }: { content: string; theme: Theme; onOpenWikilink?: (target: string) => void; rendu?: RenduActions }) {
   const index = useVaultLinkIndex();
   const r = useMemo(() => parseRequete(content), [content]);
   const res = useMemo(() => runRequete(r, index.entries), [r, index.entries]);
@@ -46,6 +47,19 @@ export function RequeteCardView({ content, theme, onOpenWikilink }: { content: s
           {res.total > res.rows.length && <Text style={{ color: theme.textMuted, fontSize: 11 }}>{res.rows.length} sur {res.total} notes</Text>}
         </View>
       )}
+      {rendu && (
+        rendu.edited ? (
+          <View style={styles.actions}>
+            <Text style={{ color: theme.textMuted, fontSize: 11 }}>⚠️ La version texte sous le bloc a été retouchée à la main.</Text>
+            <Pressable accessibilityRole="button" onPress={() => rendu.onResolve('replace')}><Text style={{ color: theme.accent, fontSize: 12 }}>Remplacer</Text></Pressable>
+            <Pressable accessibilityRole="button" onPress={() => rendu.onResolve('keep')}><Text style={{ color: theme.accent, fontSize: 12 }}>Garder mes retouches</Text></Pressable>
+          </View>
+        ) : (
+          <Pressable accessibilityRole="button" onPress={rendu.onRefresh}>
+            <Text style={{ color: theme.accent, fontSize: 12 }}>⟳ Mettre à jour la version texte (lisible hors appli)</Text>
+          </Pressable>
+        )
+      )}
     </View>
   );
 }
@@ -56,4 +70,5 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 3 },
   cell: { flex: 1, fontSize: 12, paddingRight: 6 },
   head: { fontWeight: '700' },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'center' },
 });

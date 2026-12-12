@@ -62,7 +62,7 @@ niveaux: 2
 <!-- 123-rendu:fin empreinte=9f2c41 -->
 ```
 
-**Livré (moteur)** : `lib/smartBlocks/rendu.ts` — `refreshRendus(texte, ctx, { force, keep })` écrit ou met à jour le rendu des types qui déclarent `render(valeur, ctx)` dans le registre, `renduAfter` le relit, `fingerprint` calcule l'empreinte (FNV-1a sur le texte normalisé). Premier consommateur : `123-requete` (`render` = tableau Markdown, source = index des liens via `setRequeteSource`), testé avec `refreshRendus`. Reste à brancher l'appel dans l'appli (sauvegarde après pause, bouton ⟳, export) et l'interface Voir les différences / Remplacer / Garder.
+**Livré (moteur)** : `lib/smartBlocks/rendu.ts` — `refreshRendus(texte, ctx, { force, keep })` écrit ou met à jour le rendu des types qui déclarent `render(valeur, ctx)` dans le registre, `renduAfter` le relit, `fingerprint` calcule l'empreinte (FNV-1a sur le texte normalisé). Premier consommateur : `123-requete` (`render` = tableau Markdown, source = index des liens via `setRequeteSource`), testé avec `refreshRendus`. Branché sur le bouton ⟳ de la carte (Aperçu), avec Remplacer / Garder mes retouches. Restent : la sauvegarde après pause, l'export et « Voir les différences ».
 
 Pourquoi :
 - **Lisible partout.** Dans Obsidian, à l'export ou sur GitHub, on voit une vraie liste ou un vrai tableau. Les commentaires HTML sont invisibles en lecture.
