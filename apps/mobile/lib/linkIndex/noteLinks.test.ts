@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { decodeWordSet, hasAllHashes, termHashes } from '../mentions/wordIndex';
 import { extractMarkdownLinks, parseNote } from './noteLinks';
 
 describe('parseNote — liens', () => {
@@ -34,5 +35,17 @@ describe('parseNote — liens', () => {
 
   it('extractMarkdownLinks ignore les liens échappés', () => {
     expect(extractMarkdownLinks('\\[x](a.md) [y](b.md)')).toEqual(['b.md']);
+  });
+});
+
+describe('parseNote — mots (pré-filtre des mentions)', () => {
+  it("retient l'ensemble des mots, jamais le texte", () => {
+    const p = parseNote('Une Enchanteresse très élégante. {{Orc}} et [[Alpha]]');
+    expect(p.words).not.toContain('Enchanteresse');
+    const set = decodeWordSet(p.words);
+    for (const term of ['enchanteresse', 'ÉLÉGANTE', 'orc', 'alpha']) expect(hasAllHashes(set, termHashes(term))).toBe(true);
+    expect(hasAllHashes(set, termHashes('enchanteresses'))).toBe(false);
+    expect(parseNote('', true).words).toBe('');
+    expect(parseNote('x', false).words).toBe('');
   });
 });

@@ -122,4 +122,19 @@ describe('vaultLinkIndex', () => {
     expect(index.backlinks('B.md')).toEqual(['A.md']);
     expect(index.getSnapshot().progress.running).toBe(false);
   });
+
+  it("prévient les écouteurs de texte à chaque réanalyse depuis l'éditeur, même sans changement de liens", async () => {
+    const env = setup({ 'A.md': '[[B]]', 'B.md': 'rien' });
+    const index = env.make();
+    await index.open('coffre');
+    await index.syncTree([note('A.md'), note('B.md')]);
+    let texts = 0;
+    let publishes = 0;
+    index.subscribeText(() => (texts += 1));
+    index.subscribe(() => (publishes += 1));
+    expect(index.updateFromContent('B.md', 'rien du tout')).toBe(false); // liens inchangés : pas de republication
+    expect(texts).toBe(1);
+    expect(publishes).toBe(0);
+    expect(index.textRevision()).toBe(1);
+  });
 });
