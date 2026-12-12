@@ -26,7 +26,7 @@ import { DocSync, minimalChange } from '../lib/editor/docSync';
 import { formatMarkdown, normalizeFormattingSettings } from '../lib/editor/formatter';
 import { applyTextCommand, parseEditorCommand } from '../lib/editor/editorCommands';
 import { createLivePreviewExtension } from '../lib/editor/mdxLivePreview';
-import { occurrenceCompletionSource } from '../lib/editor/occurrenceAutocomplete';
+import { occurrenceAutoCreate, occurrenceCompletionSource } from '../lib/editor/occurrenceAutocomplete';
 import { occurrencePreviewExtension, resolveOccurrencePreviewSettings, type OccurrencePreviewSettings } from '../lib/editor/occurrencePreview';
 import type { OccurrenceRecord } from '../lib/occurrences/occurrenceModel';
 import { wikilinkCompletionSource } from '../lib/editor/wikilinkAutocomplete';
@@ -328,6 +328,11 @@ function EditorApp() {
           }),
           wikilinkCompletionSource(() => config.noteNames),
         ],
+      }),
+      // Fermer soi-même {{mot}} crée l'occurrence (lib/editor/occurrenceAutocomplete.ts).
+      occurrenceAutoCreate({
+        getKnownWords: () => config.occurrenceWords,
+        onCreateWord: async (word) => send('createOccurrence', { word }),
       }),
       searchExtension({ top: true }),
       keymap.of(searchKeymap),

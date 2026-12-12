@@ -11,7 +11,7 @@ import { attachmentPasteExtension } from '../../lib/editor/attachmentPaste';
 import { DocSync } from '../../lib/editor/docSync';
 import { createLivePreviewExtension } from '../../lib/editor/mdxLivePreview';
 import { enableOsEmojiInsertion } from '../../lib/editor/osEmojiInsertion';
-import { occurrenceCompletionSource } from '../../lib/editor/occurrenceAutocomplete';
+import { occurrenceAutoCreate, occurrenceCompletionSource } from '../../lib/editor/occurrenceAutocomplete';
 import { occurrencePreviewExtension, type OccurrencePreviewSettings } from '../../lib/editor/occurrencePreview';
 import { wikilinkCompletionSource } from '../../lib/editor/wikilinkAutocomplete';
 import { slashAddToOptions, slashCompletionSource, slashMenuStyles, type SlashMenuEnv } from '../../lib/editor/slashMenu';
@@ -340,7 +340,7 @@ export function MdxEditor({
   );
 
   const completionExtension = useMemo(
-    () =>
+    () => [
       autocompletion({
         addToOptions: slashAddToOptions,
         override: [
@@ -356,6 +356,14 @@ export function MdxEditor({
           wikilinkCompletionSource(() => noteNames ?? []),
         ],
       }),
+      // Fermer soi-même {{mot}} crée l'occurrence (lib/editor/occurrenceAutocomplete.ts).
+      occurrenceAutoCreate({
+        getKnownWords: () => occurrenceWords ?? [],
+        onCreateWord: async (word) => {
+          await onCreateOccurrence?.(word);
+        },
+      }),
+    ],
     [slashSource, occurrenceWords, onCreateOccurrence, noteNames],
   );
 
