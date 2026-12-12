@@ -15,14 +15,14 @@ Un **supertag** est un tag qui porte un modèle de champs (inspiré de Tana). Ex
 
 ## Bloc « fiche » (données des supertags)
 
-Les valeurs des champs vivent dans un bloc de code délimité, langage `fiche`, placé **en tête du corps**, juste après le frontmatter (lignes vides tolérées avant) :
+Les valeurs des champs vivent dans un bloc de code délimité, langage `123-fiche`, une [interface intelligente](SMART-INTERFACES.md) de type « fiche »,, placé **en tête du corps**, juste après le frontmatter (lignes vides tolérées avant) :
 
 ````markdown
 ---
 created: 2026-12-12
 ---
 
-```fiche
+```123-fiche
 supertags: [personnage]
 Âge: 900
 Faction: '[[Les Ailés]]'
@@ -37,7 +37,7 @@ Pourquoi ce format :
 - **Rapide** : le bloc n'est cherché qu'en tête du corps (coût constant, pas de parcours du texte) et lu avec le même parseur YAML que le frontmatter.
 - **Supertags dans la fiche** : la clé `supertags` porte les supertags ajoutés depuis l'appli. La propriété `tags` du frontmatter et les `#tag` du texte restent reconnus.
 
-Règles : priorité à la fiche, puis au frontmatter en repli, avec des noms de clés comparés sans casse. Un YAML cassé est ignoré sans erreur et le texte reste intact. Une fiche vidée est supprimée. Un bloc `fiche` plus bas dans le texte n'est **pas** lu. L'index des liens, donc le tableau ▦, la Frise, le graphe et les requêtes, ainsi que le panneau Propriétés et les formules (`tags`) lisent la fiche (lib/graph/graphFacets → extractNoteFacets). Code : `lib/supertags/dataBlock.ts`.
+Règles : priorité à la fiche, puis au frontmatter en repli, avec des noms de clés comparés sans casse. Un YAML cassé est ignoré sans erreur et le texte reste intact. Une fiche vidée est supprimée. Un bloc `123-fiche` plus bas dans le texte n'est **pas** lu. L'index des liens, donc le tableau ▦, la Frise, le graphe et les requêtes, ainsi que le panneau Propriétés et les formules (`tags`) lisent la fiche (lib/graph/graphFacets → extractNoteFacets). Code : `lib/supertags/dataBlock.ts`.
 
 ### Migrer les anciennes notes
 

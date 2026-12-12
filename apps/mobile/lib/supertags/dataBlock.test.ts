@@ -8,22 +8,22 @@ const F = '```';
 
 describe('bloc fiche', () => {
   test('lecture en tête du corps, après le frontmatter', () => {
-    const note = '---\ncreated: 2026-01-01\n---\n\n' + F + 'fiche\nsupertags: [personnage]\nÂge: 900\n' + F + '\n\nTexte';
+    const note = '---\ncreated: 2026-01-01\n---\n\n' + F + '123-fiche\nsupertags: [personnage]\nÂge: 900\n' + F + '\n\nTexte';
     const b = dataBlockOf(note);
     expect(b.data).toEqual({ Âge: 900 });
     expect(b.tags).toEqual(['personnage']);
     expect(b.rest).toBe('Texte');
   });
   test('un bloc plus bas dans le texte est ignoré', () => {
-    expect(dataBlockOf('Intro\n\n' + F + 'fiche\na: 1\n' + F + '\n').raw).toBe('');
+    expect(dataBlockOf('Intro\n\n' + F + '123-fiche\na: 1\n' + F + '\n').raw).toBe('');
   });
   test('YAML cassé : pas d’exception, données vides', () => {
-    expect(dataBlockOf(F + 'fiche\na: [\n' + F + '\nX').data).toEqual({});
+    expect(dataBlockOf(F + '123-fiche\na: [\n' + F + '\nX').data).toEqual({});
   });
   test('écriture : crée, remplace, supprime sans toucher au reste', () => {
     const note = '---\ncreated: x\n---\n\nTexte\n';
     const a = replaceDataBlock(note, { Âge: 900 }, ['personnage']);
-    expect(a).toBe('---\ncreated: x\n---\n\n' + F + 'fiche\nsupertags: [personnage]\nÂge: 900\n' + F + '\n\nTexte\n');
+    expect(a).toBe('---\ncreated: x\n---\n\n' + F + '123-fiche\nsupertags: [personnage]\nÂge: 900\n' + F + '\n\nTexte\n');
     const b = replaceDataBlock(a, { Âge: 901 }, ['personnage']);
     expect(dataBlockOf(b).data).toEqual({ Âge: 901 });
     expect(replaceDataBlock(b, {}, [])).toBe(note);
@@ -54,7 +54,7 @@ describe('bloc fiche', () => {
     expect(migrateFieldsToBlock(res!.content, new Set(['âge']))).toBeNull();
   });
   test('index et supertags lisent le bloc', () => {
-    const note = F + 'fiche\nsupertags: [mage]\nÉcole: Feu\n' + F + '\nTexte #autre';
+    const note = F + '123-fiche\nsupertags: [mage]\nÉcole: Feu\n' + F + '\nTexte #autre';
     const f = extractNoteFacets(note);
     expect(f.tags.sort()).toEqual(['autre', 'mage']);
     expect(f.data).toEqual({ École: 'Feu' });

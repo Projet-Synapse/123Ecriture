@@ -4,14 +4,15 @@
 // Les valeurs des champs de supertags vivent dans UN BLOC en tête du corps,
 // juste après le frontmatter (réservé aux informations techniques) :
 //
-//   ```fiche
+//   ```123-fiche
 //   supertags: [personnage]
 //   Âge: 900
 //   Faction: "[[Les Ailés]]"
 //   ```
 //
-// Choix du format (docs/SUPERTAGS.md) : bloc de code délimité, langage
-// « fiche », contenu YAML à plat (une clé par ligne). Lisible tel quel dans
+// Choix du format (docs/SUPERTAGS.md, docs/SMART-INTERFACES.md) : bloc de
+// code délimité, langage « 123-fiche » (type « fiche » du socle
+// lib/smartBlocks), contenu YAML à plat (une clé par ligne). Lisible tel quel dans
 // Obsidian ou sur GitHub, une ligne par valeur → les fusions de synchro se
 // font ligne par ligne, et l'analyse réutilise js-yaml (déjà là pour le
 // frontmatter). Le bloc n'est reconnu QU'EN TÊTE du corps (lignes vides
@@ -29,13 +30,14 @@
 
 import { dump, load } from 'js-yaml';
 
+import { leadingSmartBlock, registerSmartBlockType, serializeSmartBlock } from '../smartBlocks/smartBlocks';
 import { joinFrontmatter, replaceFrontmatterData, splitFrontmatter, type FrontmatterData } from '../properties/frontmatter';
 
-export const DATA_BLOCK_LANG = 'fiche';
+// Type d'interface intelligente (lib/smartBlocks) : bloc ```123-fiche.
+export const DATA_BLOCK_TYPE = 'fiche';
 // Clé du bloc qui porte les supertags ajoutés depuis l'appli.
 export const DATA_BLOCK_TAGS_KEY = 'supertags';
 
-const BLOCK_PATTERN = /^((?:[ \t]*\r?\n)*)```fiche[ \t]*\r?\n([\s\S]*?)(?:\r?\n)?```[ \t]*(?:\r?\n|$)((?:[ \t]*\r?\n)*)/;
 
 export type DataBlock = {
   // Valeurs des champs (sans la clé supertags).
@@ -55,14 +57,12 @@ function tagList(value: unknown): string[] {
 // Bloc en tête d'un CORPS (sans frontmatter).
 export function parseDataBlock(body: string): DataBlock {
   const none: DataBlock = { data: {}, tags: [], raw: '', rest: body };
-  if (body.indexOf('```fiche') === -1) return none;
-  const m = BLOCK_PATTERN.exec(body);
+  const m = leadingSmartBlock(body, DATA_BLOCK_TYPE);
   if (!m) return none;
-  const raw = m[0];
-  const rest = body.slice(raw.length);
+  const { raw, rest } = m;
   let parsed: unknown;
   try {
-    parsed = m[2].trim() === '' ? {} : load(m[2]);
+    parsed = m.content.trim() === '' ? {} : load(m.content);
   } catch {
     return { data: {}, tags: [], raw, rest };
   }
@@ -86,8 +86,7 @@ export function serializeDataBlock(data: FrontmatterData, tags: readonly string[
   if (tags.length > 0) obj[DATA_BLOCK_TAGS_KEY] = [...tags];
   for (const [k, v] of Object.entries(data)) if (v !== undefined) obj[k] = v;
   if (Object.keys(obj).length === 0) return '';
-  const yaml = dump(obj, { lineWidth: -1, flowLevel: 1 }).trimEnd().split('\n').join(eol);
-  return '```fiche' + eol + yaml + eol + '```' + eol;
+  return serializeSmartBlock(DATA_BLOCK_TYPE, dump(obj, { lineWidth: -1, flowLevel: 1 }).trimEnd(), eol);
 }
 
 // Remplace (ou crée, ou supprime si vide) le bloc d'une note.
@@ -182,3 +181,20 @@ export function migrateFieldsToBlock(content: string, fieldNames: ReadonlySet<st
   const withFm = replaceFrontmatterData(content, fm);
   return { content: replaceDataBlock(withFm, blockData, cur.tags), moved };
 }
+
+// Enregistrement dans le registre des interfaces intelligentes : pas de
+// mise à jour automatique (les valeurs ne changent que par saisie).
+registerSmartBlockType<{ data: FrontmatterData; tags: string[] }>({
+  type: DATA_BLOCK_TYPE,
+  label: 'Fiche (supertags)',
+  placement: 'head',
+  parse: (content) => {
+    const b = parseDataBlock(serializeSmartBlock(DATA_BLOCK_TYPE, content || ' '));
+    return { data: b.data, tags: b.tags };
+  },
+  serialize: ({ data, tags }) => {
+    const text = serializeDataBlock(data, tags);
+    const m = leadingSmartBlock(text, DATA_BLOCK_TYPE);
+    return m ? m.content : '';
+  },
+});
