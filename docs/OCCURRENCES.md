@@ -23,11 +23,11 @@ Le curseur posé ~1,5 s sur un mot-clé (ou le survol souris sur PC) ouvre la d�
 
 ## Suggestion de lien sous le mot
 
-Quand la bulle d'aperçu s'ouvre sur un mot (nom ou mot-clé d'une occurrence) écrit en **texte brut** — pas déjà dans \`{{…}}\`, \`[[…]]\`, un lien, un tag ou du code — elle propose en plus :
+Quand la bulle d'aperçu s'ouvre sur un mot (nom ou mot-clé d'une occurrence) écrit en **texte brut** — pas déjà dans `{{…}}`, `[[…]]`, un lien, un tag ou du code — elle propose en plus :
 
-- **🔗 Lier** : remplace ce mot par \`{{Nom}}\` (la casse est gardée si c'est le nom lui-même, sinon le nom de l'occurrence est utilisé, comme « Lier » de #330) ;
+- **🔗 Lier** : remplace ce mot par `{{Nom}}` (la casse est gardée si c'est le nom lui-même, sinon le nom de l'occurrence est utilisé, comme « Lier » de #330) ;
 - **Tout lier (N)** : lie toutes les mentions non liées de cette occurrence dans la note ouverte (hors code, frontmatter et liens) ;
-- **Ignorer** : ne plus proposer ce lien pour cette occurrence dans cette note (mémorisé sur l'appareil, \`lib/occurrences/linkSuggestIgnore.ts\`).
+- **Ignorer** : ne plus proposer ce lien pour cette occurrence dans cette note (mémorisé sur l'appareil, `lib/occurrences/linkSuggestIgnore.ts`).
 
 Choix d'ergonomie : une seule bulle, celle de l'aperçu, au même rythme (curseur immobile ~1,5 s, ou survol souris sur PC) — rien ne surgit pendant la frappe. La note n'est modifiée que sur clic (annulable avec Ctrl+Z). Fonctionne aussi dans la WebView Android (boutons tactiles).
 
