@@ -17,9 +17,10 @@ import { DraftTextField } from "../editors/DraftTextField";
 import { PropertyValueField } from "./PropertyValueField";
 import { splitFrontmatter } from "../../lib/properties/frontmatter";
 import { useSupertags } from "../../lib/supertags";
-import { supertagsOfNote } from "../../lib/supertags/supertags";
+import { noteTags, supertagsOfNote } from "../../lib/supertags/supertags";
 import { keysShownBySupertags, supertagGroups } from "../../lib/supertags/noteFields";
 import { InverseRelations } from "../supertags/InverseRelations";
+import { CoherenceHints } from "../supertags/CoherenceList";
 import {
   applyFieldDataChange,
   applySupertagWithTemplate,
@@ -137,6 +138,7 @@ export function PropertiesPanel({
     () => mergeFieldData(data, ficheData),
     [data, ficheData],
   );
+  const noteTagList = useMemo(() => noteTags(content), [content]);
   const shownBySupertags = useMemo(
     () =>
       keysShownBySupertags(
@@ -195,6 +197,14 @@ export function PropertiesPanel({
               body={bodyText}
               tree={tree}
               onCommitData={commitSupertagData}
+            />
+          )}
+          {matchedSupertags.length > 0 && (
+            <CoherenceHints
+              theme={theme}
+              supertags={allSupertags}
+              tags={noteTagList}
+              data={fieldData}
             />
           )}
           <InverseRelations

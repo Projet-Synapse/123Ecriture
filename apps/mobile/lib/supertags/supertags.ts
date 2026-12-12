@@ -90,6 +90,10 @@ export type SupertagField = {
   // Lien (type 'link') : nom de la relation inverse affichée sur la note
   // cible (ex. « Membres » pour « Faction »), calculée (lib/supertags/relations).
   inverse?: string;
+  // Cohérence (lib/supertags/coherence) : champ obligatoire ; pour un lien,
+  // nom du supertag attendu sur la note visée.
+  required?: boolean;
+  expects?: string;
 };
 
 // RÔLES d'un supertag (cumulables) : ce que l'app fait des notes qui le
@@ -170,6 +174,8 @@ function normalizeField(raw: unknown): SupertagField | null {
   if (def !== undefined) field.default = def;
   if (typeof raw.formula === 'string' && raw.formula.trim()) field.formula = raw.formula;
   if (type === 'link' && typeof raw.inverse === 'string' && raw.inverse.trim()) field.inverse = raw.inverse.trim();
+  if (raw.required === true) field.required = true;
+  if (type === 'link' && typeof raw.expects === 'string' && raw.expects.trim()) field.expects = raw.expects.trim().replace(/^#+/, '');
   return field;
 }
 
@@ -562,6 +568,8 @@ function normalizeFieldPatch(field: SupertagField): SupertagField {
     if (field.formula && field.formula.trim()) out.formula = field.formula;
   } else if (field.default !== undefined && field.default !== '') out.default = field.default;
   if (field.type === 'link' && field.inverse && field.inverse.trim()) out.inverse = field.inverse.trim();
+  if (field.required) out.required = true;
+  if (field.type === 'link' && field.expects && field.expects.trim()) out.expects = field.expects.trim().replace(/^#+/, '');
   return out;
 }
 
