@@ -91,6 +91,22 @@ Stockage : champs facultatifs de l'épingle dans .123ecriture/maps.json (icon, c
 - Choisir un résultat, ou appuyer sur **Entrée** pour le premier, **centre la carte** dessus avec une animation. Si besoin, la carte zoome jusqu'à environ trois fois la vue d'ensemble, et l'épingle est entourée d'un anneau. **Échap** efface la recherche.
 - Pendant une recherche, les épingles qui ne correspondent pas sont **estompées** au lieu d'être masquées : elles restent visibles comme repères, sans étiquette ni clic. Les filtres de supertags (pastilles et légende) estompent de la même façon.
 
+## Zones dessinées
+
+- **⬠ Zone** : touche ou clique la carte pour poser les sommets. **↶ Point** retire le dernier, **✓ Terminer** valide la zone (3 sommets minimum) et **✕** abandonne le tracé. Pendant le tracé, les épingles ne réagissent pas, mais le zoom et le déplacement restent disponibles.
+- Toucher une zone ouvre sa **fiche** :
+  - nom ;
+  - couleur : palette, ou **Auto**, qui prend la couleur du supertag 🗺️ de la note liée ;
+  - opacité : 15, 30 ou 50 % ;
+  - **Lier une note** ou **Changer de note**, et **Ouvrir** ;
+  - **✎ Sommets** : glisser un sommet le déplace, glisser un point du milieu ajoute un sommet, toucher un sommet le retire (jamais en dessous de 3) ;
+  - **Supprimer**.
+- **↶** dans la barre d'outils annule la dernière modification de zone (création, sommets, style, note ou suppression), jusqu'à 50 pas pendant la session.
+- Le nom de la zone s'affiche en son centre, à taille constante. Il passe après les étiquettes d'épingles en cas de chevauchement.
+- La **recherche** trouve aussi les zones par leur nom ou leur note, et centre la carte dessus. Les zones hors recherche, ou dont la note porte un supertag filtré, sont estompées.
+- Rendu : react-native-svg, avec des tracés calculés une fois en pixels d'image. Le zoom ne change que la transformation du groupe, et les traits gardent leur épaisseur grâce à vectorEffect non-scaling-stroke.
+- Stockage : tableau facultatif zones de la carte dans .123ecriture/maps.json, avec pour chaque zone id, points (relatifs, de 0 à 1), name, color, opacity, note et updatedAt. La fusion de synchro sans base fait l'union par id. Rien n'est écrit dans le frontmatter.
+
 ## Limites
 
 - Une épingle = une note ; pas d'étiquette libre, d'icône ni de couleur par épingle (hors couleur du supertag).
