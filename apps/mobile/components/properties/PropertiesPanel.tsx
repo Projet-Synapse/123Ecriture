@@ -19,6 +19,7 @@ import { splitFrontmatter } from "../../lib/properties/frontmatter";
 import { useSupertags } from "../../lib/supertags";
 import { supertagsOfNote } from "../../lib/supertags/supertags";
 import { keysShownBySupertags, supertagGroups } from "../../lib/supertags/noteFields";
+import { InverseRelations } from "../supertags/InverseRelations";
 import {
   applyFieldDataChange,
   applySupertagWithTemplate,
@@ -90,6 +91,8 @@ type Props = {
   getContent?: () => string;
   onChangeContent: (text: string) => void;
   tree?: VaultTreeNode[];
+  // Ouvre une note (relations inverses des supertags).
+  onOpenNote?: (relPath: string) => void;
 };
 
 //////// 2. PropertiesPanel — la liste des valeurs + le bouton d'ajout ////////////////////
@@ -101,6 +104,7 @@ export function PropertiesPanel({
   onChangeContent,
   tree,
   getContent,
+  onOpenNote,
 }: Props) {
   const propertiesBridge =
     typeof window !== "undefined" ? window.properties : undefined;
@@ -193,6 +197,12 @@ export function PropertiesPanel({
               onCommitData={commitSupertagData}
             />
           )}
+          <InverseRelations
+            theme={theme}
+            supertags={allSupertags}
+            relPath={activeNote?.relPath ?? ""}
+            onOpenNote={onOpenNote}
+          />
           {lines
             .filter((line) => !shownBySupertags.has(line.name))
             .map((line) => (

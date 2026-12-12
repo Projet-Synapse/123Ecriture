@@ -13,6 +13,15 @@ Un **supertag** est un tag qui porte un modèle de champs (inspiré de Tana). Ex
 - **Rôles** (cumulables) : « ⏳ Chronologique » associe un champ de début (et de fin) et fait apparaître les notes dans la **Frise** — voir [FRISE.md](FRISE.md). « 🗺️ Cartographique » fait apparaître les notes sur la **Cartographie**, à la couleur du supertag, avec un filtre par supertag et une liste « À placer » ; la position est l'épingle de la note dans `.123ecriture/maps.json`, jamais le frontmatter — voir [CARTOGRAPHIE.md](CARTOGRAPHIE.md). Type de champ **Date souple** (⏳) : texte libre lu par la frise (« vers 1200 », « XIIe siècle »…).
 - Éditeur (PC) : les `#tags` qui portent un supertag prennent sa couleur, avec un soulignement pointillé discret.
 
+## Relations dans les deux sens
+
+Un champ de type **lien** (par exemple « Faction » → `[[Les Ailés]]`) peut déclarer une **relation inverse**, par exemple « Membres ». Le réglage se fait dans la section Supertags → champ → « Relation inverse ». La note visée, ici « Les Ailés », affiche alors en tête de ses **Propriétés** une liste « ↩ Membres (n, via « Faction » de #personnage) », et un clic ouvre la note.
+
+- La liste est **calculée** depuis l'index des liens (tags + données de chaque note, fiche comprise). Rien n'est écrit dans les fichiers, et le coffre n'est pas relu. Elle n'est recalculée que si l'index ou les supertags changent, jamais à la frappe.
+- Héritage compris : un `#mage` qui hérite de `#personnage` compte aussi.
+- Résolution : nom de note sans dossier, sans casse ni accents (`[[Factions/Les Ailés|alias]]` → « Les Ailés »). La valeur peut être un lien, une liste de liens ou un simple nom.
+- Limite : deux notes homonymes dans des dossiers différents reçoivent la même liste inverse.
+
 ## Gabarits multiples
 
 Un supertag peut avoir **plusieurs gabarits**. Un gabarit est un squelette de note en Markdown (titres, sections). On les règle dans la section **＃ Supertags** → un supertag → **📄 Gabarits** : nom, squelette (enregistré à la sortie du champ), suppression avec confirmation. Chaque modification du squelette augmente la **version** du gabarit (v1, v2…). Les gabarits des parents sont proposés aussi (`#mage` propose ceux de `#personnage`).
