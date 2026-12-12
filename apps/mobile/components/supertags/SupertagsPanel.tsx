@@ -36,6 +36,7 @@ import type { Theme } from '../../theme';
 import { DraftTextField } from '../editors/DraftTextField';
 import { FicheMigration } from './FicheMigration';
 import { SupertagTable } from './SupertagTable';
+import { TemplatesEditor } from './TemplatesEditor';
 
 // ✒️ 123ECRITURE — components/supertags/SupertagsPanel.tsx — onglet « Supertags » de la barre latérale
 //////////////////////////////////////////////////////////////////////////////
@@ -173,7 +174,7 @@ export function SupertagsPanel({ theme, onOpenNote, onOpenTimeline }: Props) {
               </Text>
             </Pressable>
             {active && selected && (
-              <SupertagEditor theme={theme} supertags={supertags} tag={selected} run={run} onOpenTable={() => setTableId(t.id)} onOpenTimeline={onOpenTimeline ? () => onOpenTimeline(t.id) : undefined} onDeleted={() => setSelectedId(null)} />
+              <SupertagEditor theme={theme} supertags={supertags} tag={selected} run={run} onOpenTable={() => setTableId(t.id)} onOpenTimeline={onOpenTimeline ? () => onOpenTimeline(t.id) : undefined} onDeleted={() => setSelectedId(null)} onOpenNote={onOpenNote} />
             )}
           </View>
         );
@@ -207,6 +208,7 @@ function SupertagEditor({
   onOpenTable,
   onOpenTimeline,
   onDeleted,
+  onOpenNote,
 }: {
   theme: Theme;
   supertags: readonly Supertag[];
@@ -215,6 +217,7 @@ function SupertagEditor({
   onOpenTable: () => void;
   onOpenTimeline?: () => void;
   onDeleted: () => void;
+  onOpenNote?: (relPath: string) => void;
 }) {
   const [parentOpen, setParentOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -316,6 +319,7 @@ function SupertagEditor({
 
       <RolesEditor theme={theme} supertags={supertags} tag={tag} run={run} onOpenTimeline={onOpenTimeline} />
 
+      <TemplatesEditor theme={theme} supertags={supertags} tag={tag} run={run} onOpenNote={onOpenNote} />
       <View style={[styles.row, styles.footer]}>
         <Pressable onPress={onOpenTable} accessibilityRole="button" style={[styles.button, { borderColor: theme.accent }]}>
           <Text style={{ color: theme.accent, fontSize: 12 }}>▦ Tableau des notes</Text>

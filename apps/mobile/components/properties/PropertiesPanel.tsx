@@ -21,6 +21,7 @@ import { supertagsOfNote } from "../../lib/supertags/supertags";
 import { keysShownBySupertags, supertagGroups } from "../../lib/supertags/noteFields";
 import {
   applyFieldDataChange,
+  applySupertagWithTemplate,
   dataBlockOf,
   mergeFieldData,
 } from "../../lib/supertags/dataBlock";
@@ -314,9 +315,19 @@ export function PropertiesPanel({
             relPath={activeNote?.relPath ?? ""}
             supertags={allSupertags}
             matched={matchedSupertags}
-            data={data}
+            data={fieldData}
             body={bodyText}
             onCommitData={commitSupertagData}
+            onApplyTemplate={(next, template) =>
+              onChangeContent(
+                applySupertagWithTemplate(
+                  getContent ? getContent() : content,
+                  fieldData,
+                  next,
+                  template,
+                ),
+              )
+            }
           />
         </>
       )}

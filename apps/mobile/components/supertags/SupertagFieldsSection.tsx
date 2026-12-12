@@ -5,6 +5,7 @@ import { formulaContext, setFormula, tryEvaluate } from '../../lib/properties/fo
 import { makePropertyDefinition } from '../../lib/properties/propertyTypes';
 import { applySupertagToData, defaultValueOf, FIELD_TYPE_ICONS, propertyTypeForField, setFieldValue, type Supertag } from '../../lib/supertags/supertags';
 import { dataAfterFieldInput, isEmptyValue, supertagGroups, type SupertagGroup } from '../../lib/supertags/noteFields';
+import { templatesForTag, type SupertagTemplate } from '../../lib/supertags/templates';
 import type { Theme } from '../../theme';
 import { PropertyValueField } from '../properties/PropertyValueField';
 
@@ -125,6 +126,11 @@ export function SupertagFieldsSection({ theme, relPath, supertags, matched, data
 
 //////// 2. Ajout d'un supertag à la note ///////////////////////////////////////
 
+// Contexte des formules au moment du clic (hors rendu).
+function contextAtAdd(relPath: string, body: string) {
+  return formulaContext(relPath, body, null, Date.now());
+}
+
 export function AddSupertagButton({
   theme,
   relPath,
@@ -133,8 +139,22 @@ export function AddSupertagButton({
   data,
   body,
   onCommitData,
-}: Omit<Props, 'tree'>) {
+  onApplyTemplate,
+}: Omit<Props, 'tree'> & {
+  // Ajout avec choix de gabarit (squelette + lien dans la fiche).
+  onApplyTemplate?: (next: Record<string, unknown>, template: SupertagTemplate | null) => void;
+}) {
   const [open, setOpen] = useState(false);
+  // Supertag choisi qui a des gabarits : étape « choisir un gabarit ».
+  const [pending, setPending] = useState<string | null>(null);
+  const apply = (id: string, template: SupertagTemplate | null) => {
+    setOpen(false);
+    setPending(null);
+    const next = applySupertagToData(data, supertags, id, contextAtAdd(relPath, body));
+    if (onApplyTemplate) onApplyTemplate(next, template);
+    else onCommitData(next);
+  };
+  const pendingTemplates = pending ? templatesForTag(supertags, pending) : [];
   const available = supertags.filter((t) => !matched.some((m) => m.id === t.id));
   if (supertags.length === 0) return null;
   return (
@@ -144,13 +164,26 @@ export function AddSupertagButton({
       </Pressable>
       {open && (
         <View style={[styles.picker, { borderColor: theme.border }]}>
-          {available.length === 0 && <Text style={[styles.muted, { color: theme.textMuted }]}>La note porte déjà tous les supertags.</Text>}
-          {available.map((t) => (
+          {pending !== null && (
+            <View>
+              <Text style={[styles.muted, { color: theme.textMuted }]}>Choisir un gabarit :</Text>
+              {pendingTemplates.map(({ template }) => (
+                <Pressable key={template.id} onPress={() => apply(pending, template)} style={styles.pickerRow} accessibilityRole="button">
+                  <Text style={{ color: theme.text, fontSize: 12 }}>📄 {template.name}</Text>
+                </Pressable>
+              ))}
+              <Pressable onPress={() => apply(pending, null)} style={styles.pickerRow} accessibilityRole="button">
+                <Text style={{ color: theme.textMuted, fontSize: 12 }}>Sans gabarit</Text>
+              </Pressable>
+            </View>
+          )}
+          {pending === null && available.length === 0 && <Text style={[styles.muted, { color: theme.textMuted }]}>La note porte déjà tous les supertags.</Text>}
+          {pending === null && available.map((t) => (
             <Pressable
               key={t.id}
               onPress={() => {
-                setOpen(false);
-                onCommitData(applySupertagToData(data, supertags, t.id, formulaContext(relPath, body, null, Date.now())));
+                if (onApplyTemplate && templatesForTag(supertags, t.id).length > 0) setPending(t.id);
+                else apply(t.id, null);
               }}
               style={styles.pickerRow}
             >

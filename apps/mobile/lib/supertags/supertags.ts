@@ -39,6 +39,7 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { extractNoteFacets } from '../graph/graphFacets';
+import { normalizeTemplates, type SupertagTemplate } from './templates';
 import { setFormula, tryEvaluate, FORMULAS_KEY } from '../properties/formulas/dynamicProperties';
 import type { FormulaContext } from '../properties/formulas/expression';
 
@@ -117,6 +118,8 @@ export type Supertag = {
   icon?: string;
   fields: SupertagField[];
   roles?: SupertagRoles;
+  // Gabarits de note (lib/supertags/templates).
+  templates?: SupertagTemplate[];
   updatedAt?: string;
 };
 
@@ -201,6 +204,8 @@ function normalizeSupertag(raw: unknown): Supertag | null {
   if (typeof raw.icon === 'string' && raw.icon.trim()) tag.icon = raw.icon.trim();
   const roles = normalizeRoles(raw.roles);
   if (roles) tag.roles = roles;
+  const templates = normalizeTemplates(raw.templates);
+  if (templates) tag.templates = templates;
   if (typeof raw.updatedAt === 'string') tag.updatedAt = raw.updatedAt;
   return tag;
 }
