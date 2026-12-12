@@ -30,6 +30,7 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { randomUUID } from './webUuid';
+import { remapLinkedNotes, sanitizeLinkedNotes, withLinkedNotes } from '../tasks/taskNoteLinks';
 import { parseFrontmatter } from '../properties/frontmatter';
 import { createPropertyScanMerger } from '../properties/propertyScanMerge';
 import { type FsaDirectoryHandleLike, listNoteRelPaths, readFileText, writeFileText } from './webFs';
@@ -262,6 +263,32 @@ export const webTaskListsAdapter = {
     return data.lists;
   },
 
+  // Association liste ↔ notes du coffre (lib/tasks/taskNoteLinks.ts) : le
+  // chemin vit dans tasklists.json (synchronisé), jamais dans la note.
+  setLinkedNotes: async (id: string, relPaths: string[]): Promise<TaskList[]> => {
+    const configDir = await requireConfigDir();
+    const data = await migrateTaskLists(configDir);
+    const list = findListOrThrow(data.lists, id);
+    if (list.isFolder) throw new Error('Un dossier de listes ne peut pas être associé à une note.');
+    data.lists = data.lists.map((entry) => (entry.id === id ? withLinkedNotes(entry, sanitizeLinkedNotes(relPaths)) : entry));
+    await writeJson(configDir, 'tasklists.json', data);
+    return data.lists;
+  },
+
+  // Suit le renommage/déplacement d'une note ou d'un dossier. Lecture BRUTE
+  // (pas migrateTaskLists, qui crée la liste par défaut) et aucune écriture
+  // sans association concernée : appelé à chaque renommage.
+  remapNotePath: async (from: string, to: string): Promise<TaskList[]> => {
+    const configDir = await optionalConfigDir();
+    if (!configDir) return [];
+    const raw = await readJson<TaskListsData>(configDir, 'tasklists.json');
+    if (!raw || !Array.isArray(raw.lists)) return [];
+    const remapped = remapLinkedNotes(raw.lists, from, to);
+    if (!remapped.changed) return raw.lists;
+    await writeJson(configDir, 'tasklists.json', { ...raw, lists: remapped.lists });
+    return remapped.lists;
+  },
+
   // Le pont desktop n'a pas d'évènement tasklists:changed en web (pas de
   // process principal pour diffuser) : retourne un no-op. Les écrans se
   // rafraîchissent déjà par re-fetch après chaque mutation (même contrat).
@@ -276,12 +303,15 @@ export const webTasksAdapter = {
     return (await readTasks(configDir)).filter((task) => task.listId === activeListId);
   },
 
-  add: async (text: string): Promise<Task[]> => {
+  add: async (text: string, listId?: string): Promise<Task[]> => {
     const configDir = await requireConfigDir();
     const trimmed = (text ?? '').trim();
     if (!trimmed) throw new Error('Le texte de la tâche ne peut pas être vide.');
     const data = await migrateTaskLists(configDir);
-    if (!data.activeListId) throw new Error('Aucune liste sélectionnée — crées-en une d’abord.');
+    // `listId` : ajout dans CETTE liste sans changer la liste active.
+    const targetListId = listId ?? data.activeListId;
+    if (!targetListId) throw new Error('Aucune liste sélectionnée — crées-en une d’abord.');
+    if (listId && findListOrThrow(data.lists, listId).isFolder) throw new Error('Liste introuvable.');
 
     const tasks = await readTasks(configDir);
     // En tête plutôt qu'en fin de liste (voir tasks.ts : une tâche ajoutée
@@ -291,13 +321,13 @@ export const webTasksAdapter = {
       text: trimmed,
       done: false,
       createdAt: new Date().toISOString(),
-      listId: data.activeListId,
+      listId: targetListId,
       description: '',
       subtasks: [],
       attachments: [],
     });
     await writeTasks(configDir, tasks);
-    return tasks.filter((task) => task.listId === data.activeListId);
+    return tasks.filter((task) => task.listId === targetListId);
   },
 
   toggle: async (id: string): Promise<Task[]> => {

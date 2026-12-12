@@ -112,6 +112,10 @@ export interface TaskList {
   isFolder?: boolean;
   folderId?: string | null;
   order?: number;
+  // Association à des notes du coffre (relPath, séparateurs « / ») — voir
+  // apps/mobile/lib/tasks/taskNoteLinks.ts. Absent = aucune note associée.
+  // Jamais écrit dans les notes ; une note supprimée laisse son chemin ici.
+  linkedNotes?: string[];
 }
 
 export interface TaskListsData {

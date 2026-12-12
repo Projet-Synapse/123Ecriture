@@ -145,7 +145,7 @@ contextBridge.exposeInMainWorld('sync', {
 
 contextBridge.exposeInMainWorld('tasks', {
   list: () => ipcRenderer.invoke('tasks:list'),
-  add: (text: string) => ipcRenderer.invoke('tasks:add', text),
+  add: (text: string, listId?: string) => ipcRenderer.invoke('tasks:add', text, listId),
   toggle: (id: string) => ipcRenderer.invoke('tasks:toggle', id),
   remove: (id: string) => ipcRenderer.invoke('tasks:remove', id),
   update: (id: string, patch: { text?: string; description?: string; dueDate?: string | null; listId?: string }) =>
@@ -203,6 +203,8 @@ contextBridge.exposeInMainWorld('taskLists', {
   switch: (id: string) => ipcRenderer.invoke('tasklists:switch', id),
   moveList: (id: string, folderId: string | null) => ipcRenderer.invoke('tasklists:move-list', id, folderId),
   setOrder: (entries: { id: string; order: number }[]) => ipcRenderer.invoke('tasklists:set-order', entries),
+  setLinkedNotes: (id: string, relPaths: string[]) => ipcRenderer.invoke('tasklists:set-linked-notes', id, relPaths),
+  remapNotePath: (from: string, to: string) => ipcRenderer.invoke('tasklists:remap-note-path', from, to),
   onChanged: (callback: (lists: unknown) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, lists: unknown) => callback(lists);
     ipcRenderer.on('tasklists:changed', handler);

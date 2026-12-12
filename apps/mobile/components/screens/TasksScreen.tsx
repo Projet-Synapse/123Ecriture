@@ -14,6 +14,8 @@ import { getNotificationsPermission, syncTaskDueNotifications } from '../../lib/
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { ActionMenu, type ActionMenuItem } from '../dialogs/ActionMenu';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
+import { LinkedNotesDialog } from '../tasks/LinkedNotesDialog';
+import { linkedNotesOf } from '../../lib/tasks/taskNoteLinks';
 import { DraftTextField } from '../editors/DraftTextField';
 import { errorMessage } from '../../lib/errorMessage';
 
@@ -159,6 +161,8 @@ export function TasksScreen({
   // aux suppressions simples (tâche/sous-étape) qui restent directes :
   // re-taper une tâche perdue reste supportable, une liste entière non.
   const [confirmDeleteList, setConfirmDeleteList] = useState<TaskList | null>(null);
+  // Liste dont on règle les notes associées (menu ⋯ → « Associer à des notes… »).
+  const [linkingList, setLinkingList] = useState<TaskList | null>(null);
   // Masquage des tâches terminées + tri par échéance — PRÉFÉRENCES
   // persistées (tasksHideCompleted/tasksSortByDueDate, voir
   // PreferencesContext) : ce sont des préférences de lecture stables, au
@@ -239,7 +243,8 @@ export function TasksScreen({
           setTaskLists(await taskListsBridge.switch(pendingOpenTask.taskListId));
           setActiveListId(pendingOpenTask.taskListId);
         }
-        setExpandedTaskId(pendingOpenTask.taskId);
+        // taskId vide = « ouvrir la liste » seulement (aperçu des tâches d'une note).
+        setExpandedTaskId(pendingOpenTask.taskId || null);
       } catch (error) {
         console.error('[tasks] échec de la révélation de la tâche demandée :', error);
       } finally {
@@ -731,6 +736,7 @@ export function TasksScreen({
           ]
         : [
             { id: 'new-task', label: 'Nouvelle tâche' },
+            { id: 'link-notes', label: '🔗 Associer à des notes…' },
             { id: 'rename', label: 'Renommer' },
             { id: 'move', label: 'Déplacer vers…' },
             ...reorderItems,
@@ -744,6 +750,7 @@ export function TasksScreen({
           else setConfirmDeleteList(item);
         }
         if (choice === 'move') showMoveToMenu(item);
+        if (choice === 'link-notes') setLinkingList(item);
         if (choice === 'move-up') moveInScope(item, -1);
         if (choice === 'move-down') moveInScope(item, 1);
         if (choice === 'new-list-here') setCreateTarget({ isFolder: false, folderId: item.id });
@@ -1209,6 +1216,14 @@ export function TasksScreen({
                 </Text>
               )}
             </Pressable>
+            {linkedNotesOf(item).length > 0 && (
+              <Pressable
+                onPress={() => setLinkingList(item)}
+                accessibilityLabel={`${linkedNotesOf(item).length} note${linkedNotesOf(item).length > 1 ? 's' : ''} associée${linkedNotesOf(item).length > 1 ? 's' : ''} à ${item.name}`}
+              >
+                <Text style={{ color: theme.textMuted, fontSize: 11 }}>🔗 {linkedNotesOf(item).length}</Text>
+              </Pressable>
+            )}
             <Text style={{ color: theme.textMuted, fontSize: 11 }}>{pendingTaskCount(listTasksAll)}</Text>
             <Pressable
               onPress={() => requestFocusListField(item.id)}
@@ -1413,6 +1428,14 @@ export function TasksScreen({
           onConfirm={() => handleRemoveList(confirmDeleteList.id)}
           onCancel={() => setConfirmDeleteList(null)}
           onSettled={() => setConfirmDeleteList(null)}
+        />
+      )}
+      {linkingList && (
+        <LinkedNotesDialog
+          theme={theme}
+          list={taskLists.find((entry) => entry.id === linkingList.id) ?? linkingList}
+          onChanged={setTaskLists}
+          onClose={() => setLinkingList(null)}
         />
       )}
       {touchMenu && (

@@ -798,7 +798,9 @@ declare global {
 
   interface TasksBridge {
     list: () => Promise<Task[]>;
-    add: (text: string) => Promise<Task[]>;
+    // `listId` optionnel : ajoute dans CETTE liste sans changer la liste
+    // active (aperçu de tâches de l'éditeur) ; absent = liste active.
+    add: (text: string, listId?: string) => Promise<Task[]>;
     toggle: (id: string) => Promise<Task[]>;
     remove: (id: string) => Promise<Task[]>;
     update: (
@@ -824,6 +826,10 @@ declare global {
     isFolder?: boolean;
     folderId?: string | null;
     order?: number;
+    // Association à des notes du coffre (relPath, séparateurs « / ») — voir
+    // apps/mobile/lib/tasks/taskNoteLinks.ts. Absent = aucune note associée.
+    // Jamais écrit dans les notes ; une note supprimée laisse son chemin ici.
+    linkedNotes?: string[];
   }
 
   interface TaskListsBridge {
@@ -838,6 +844,13 @@ declare global {
     moveList: (id: string, folderId: string | null) => Promise<TaskList[]>;
     // Persiste l'ordre manuel (glisser-déposer) : ordre final par item.
     setOrder: (entries: { id: string; order: number }[]) => Promise<TaskList[]>;
+    // Associe la liste à des notes du coffre (chemins relatifs, remplace
+    // l'ensemble ; [] = dissocier tout). N'écrit jamais dans les notes.
+    setLinkedNotes: (id: string, relPaths: string[]) => Promise<TaskList[]>;
+    // Suit le renommage/déplacement d'une note ou d'un dossier : réécrit les
+    // chemins associés (et ceux situés dessous). N'écrit RIEN s'il n'y a
+    // aucune association concernée.
+    remapNotePath: (from: string, to: string) => Promise<TaskList[]>;
     onChanged: (callback: (lists: TaskList[]) => void) => () => void;
   }
 
