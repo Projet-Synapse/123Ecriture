@@ -20,6 +20,9 @@ export const SECTIONS: Section[] = [
   { id: 'tables', label: 'Tables', icon: '🗂️' },
   { id: 'tasks', label: 'Tâches', icon: '✅' },
   { id: 'calendar', label: 'Calendrier', icon: '📅' },
+  // Frise chronologique (supertags au rôle Chronologique) — après les 5
+  // premières sections : les raccourcis Alt+1..5 ne bougent pas.
+  { id: 'timeline', label: 'Frise', icon: '⏳' },
   { id: 'ellie', label: 'Assistant', icon: '💬' },
   { id: 'settings', label: 'Paramètres', icon: '⚙️' },
 ];

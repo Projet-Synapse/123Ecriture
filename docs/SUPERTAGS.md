@@ -9,6 +9,7 @@ Un **supertag** est un tag qui porte un modèle de champs (inspiré de Tana). Ex
 - Panneau **Propriétés** d'une note : remplir un champ écrit sa valeur dans le frontmatter, sous le nom du champ (clé YAML simple, lisible par Obsidian). Un champ vide n'écrit **rien**. « ＃ Ajouter un supertag » ajoute le tag à `tags` et écrit les valeurs par défaut et les formules des champs encore absents, sans jamais écraser une valeur existante.
 - Formules : même moteur et même syntaxe que les propriétés dynamiques ([PROPRIETES-DYNAMIQUES.md](PROPRIETES-DYNAMIQUES.md)). La valeur est calculée à l'affichage ; « Écrire » la pose dans la note avec sa formule dans `_formules`, et elle est ensuite recalculée à la sauvegarde.
 - ▦ **Tableau des notes** : une ligne par note portant le supertag (ou un de ses descendants), une colonne par champ, tri par clic sur l'en-tête, filtre texte, clic sur une ligne pour ouvrir la note. Les données viennent de l'index des liens : le coffre n'est pas relu.
+- **Rôles** (cumulables) : « ⏳ Chronologique » associe un champ de début (et de fin) et fait apparaître les notes dans la **Frise** — voir [FRISE.md](FRISE.md). « 🗺️ Cartographique » : bientôt. Type de champ **Date souple** (⏳) : texte libre lu par la frise (« vers 1200 », « XIIe siècle »…).
 - Éditeur (PC) : les `#tags` qui portent un supertag prennent sa couleur, avec un soulignement pointillé discret.
 
 ## Où c'est rangé
@@ -17,8 +18,11 @@ Un **supertag** est un tag qui porte un modèle de champs (inspiré de Tana). Ex
 
 ```json
 { "version": 1, "supertags": [ { "id": "st-…", "name": "mage", "extends": "st-…", "color": "#7c6cf0", "icon": "🧙",
-  "fields": [ { "id": "st-…", "name": "École", "type": "choice", "options": ["Feu", "Eau"], "default": "Feu" } ] } ] }
+  "fields": [ { "id": "st-…", "name": "École", "type": "choice", "options": ["Feu", "Eau"], "default": "Feu" } ],
+  "roles": { "chronological": { "start": "<id du champ début>", "end": "<id du champ fin>" } } } ] }
 ```
+
+Le champ « roles » est facultatif (absent = aucun rôle) ; un rôle inconnu est conservé tel quel.
 
 Conflit de synchro : s'il existe une base commune, la fusion se fait par supertag, puis par clé et par champ. Sinon, c'est une union par supertag, et pour un même supertag la version modifiée le plus récemment gagne. Un supertag supprimé sur un appareil peut alors revenir, mais rien n'est perdu. Le fichier n'est écrit que lorsque son contenu change, et un JSON cassé est sauvegardé en `.corrupt-*` avant d'être réécrit.
 
