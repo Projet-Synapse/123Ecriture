@@ -36,6 +36,6 @@ export function useMaps(): MapsSnapshot {
   return useSyncExternalStore(mapsStore.subscribe, mapsStore.getSnapshot, mapsStore.getSnapshot);
 }
 
-export function newMapId(prefix: 'map' | 'pin'): string {
+export function newMapId(prefix: 'map' | 'pin' | 'zone' | 'path'): string {
   return prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 }

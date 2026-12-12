@@ -3,7 +3,7 @@ import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDim
 
 import { isImageFile } from '../../lib/files/imageFormats';
 import { mapsStore, newMapId, useMaps } from '../../lib/maps';
-import { addMap, addPin, baseName, removeMap, removePin, updatePin, type VaultMap } from '../../lib/maps/mapsFile';
+import { addMap, addPin, addShape, baseName, removeMap, removePin, removeShape, shapesOf, updatePin, updateShape, type VaultMap } from '../../lib/maps/mapsFile';
 import { useVaultLinkIndex } from '../../lib/linkIndex';
 import { cartoSpecs, cartoTagOf, unplacedNotes } from '../../lib/maps/mapTags';
 import { useSupertags } from '../../lib/supertags';
@@ -15,7 +15,10 @@ import { MapCanvas, type PinDisplay } from './MapView';
 import { MapLegend } from './MapLegend';
 import { PinStyleEditor, type PinStylePatch } from './PinStyleEditor';
 import { excerptOf } from '../../lib/maps/noteExcerpt';
-import { searchPins } from '../../lib/maps/mapSearch';
+import { foldText, searchPins } from '../../lib/maps/mapSearch';
+import { centroid, DEFAULT_PATH_COLOR, DEFAULT_PATH_WIDTH, DEFAULT_ZONE_COLOR, DEFAULT_ZONE_OPACITY, minPoints, type MapPath, type MapZone, type Pt, type ShapeKind } from '../../lib/maps/mapShapes';
+import { ShapeCard } from './ShapeCard';
+import type { ShapeDisplay } from './ShapesLayer';
 import { DEFAULT_PIN_COLOR } from '../../lib/maps/mapStyle';
 
 // ✒️ 123ECRITURE — components/maps/MapsScreen.tsx — la section 🗺️ Cartographie
@@ -88,7 +91,7 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
   const [img, setImg] = useState<{ image: string; uri: string; w: number; h: number } | { image: string; error: string } | null>(null);
   const [addMode, setAddMode] = useState(false);
   const [zoomCmd, setZoomCmd] = useState<{ n: number; kind: 'in' | 'out' | 'fit' }>({ n: 0, kind: 'fit' });
-  const [dialog, setDialog] = useState<null | { kind: 'map' } | { kind: 'note'; rx: number; ry: number; pinId?: string }>(null);
+  const [dialog, setDialog] = useState<null | { kind: 'map' } | { kind: 'note'; rx: number; ry: number; pinId?: string; shape?: { kind: ShapeKind; id: string } }>(null);
   const [cardId, setCardId] = useState<string | null>(null);
   const [styling, setStyling] = useState(false);
   const [hover, setHover] = useState<{ pin: PinDisplay; x: number; y: number } | null>(null);
@@ -97,6 +100,11 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
   const [showResults, setShowResults] = useState(false);
   const [focus, setFocus] = useState<{ n: number; x: number; y: number } | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  // Zones et chemins : tracé en cours, sélection, édition, annulation.
+  const [draft, setDraft] = useState<{ kind: ShapeKind; points: Pt[] } | null>(null);
+  const [selShape, setSelShape] = useState<{ kind: ShapeKind; id: string } | null>(null);
+  const [editVerts, setEditVerts] = useState(false);
+  const [undo, setUndo] = useState<{ mapId: string; kind: ShapeKind; id: string; before: MapZone | MapPath | null }[]>([]);
   // Rôle « 🗺️ Cartographique » : couleur du supertag, filtre, « À placer ».
   const { file: stFile } = useSupertags();
   const index = useVaultLinkIndex();
@@ -182,6 +190,35 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
     if (!q && !hidden.size) return pins;
     return pins.map((p) => ((p.tagId && hidden.has(p.tagId)) || (q && !q.has(p.id)) ? { ...p, dim: true } : p));
   }, [pins, hidden, matches, query]);
+  const resolveNote = useCallback((rel: string | undefined) => {
+    if (!rel) return null;
+    return noteByPath.get(rel) ?? noteByName.get(baseName(rel).toLowerCase()) ?? null;
+  }, [noteByPath, noteByName]);
+  const shapes: ShapeDisplay[] = useMemo(() => {
+    if (!active) return [];
+    const q = foldText(query);
+    const out: ShapeDisplay[] = [];
+    for (const kind of ['zones', 'paths'] as const)
+      for (const sh of shapesOf(active, kind)) {
+        const n = resolveNote(sh.note);
+        const rel = n?.relPath ?? sh.note;
+        const spec = rel ? cartoTagOf(index.entries.get(rel)?.tags, specs) : null;
+        const name = sh.name ?? (n ? baseName(n.name) : '');
+        const hay = foldText(name + ' ' + (rel ?? ''));
+        const dim = Boolean((spec && hidden.has(spec.id)) || (q && !hay.includes(q)));
+        const z = sh as MapZone;
+        const p = sh as MapPath;
+        out.push({ kind, id: sh.id, points: sh.points, name, note: rel, tagId: spec?.id ?? null, color: sh.color ?? spec?.color ?? (kind === 'zones' ? DEFAULT_ZONE_COLOR : DEFAULT_PATH_COLOR), opacity: z.opacity ?? DEFAULT_ZONE_OPACITY, width: p.width ?? DEFAULT_PATH_WIDTH, dash: p.dash ?? 'solid', dim });
+      }
+    return out;
+  }, [active, query, resolveNote, index.entries, specs, hidden]);
+  const shapeMatches = useMemo(() => (query.trim() ? shapes.filter((x) => !x.dim && x.name) : []), [shapes, query]);
+  const selected = useMemo(() => {
+    if (!active || !selShape) return null;
+    const raw = shapesOf(active, selShape.kind).find((x) => x.id === selShape.id);
+    const disp = shapes.find((x) => x.id === selShape.id);
+    return raw && disp ? { raw, disp } : null;
+  }, [active, selShape, shapes]);
   const goTo = useCallback((p: PinDisplay) => {
     setShowResults(false);
     setHighlightId(p.id);
@@ -215,6 +252,74 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
   );
   const onPinMoved = useCallback((p: PinDisplay, rx: number, ry: number) => run((f) => updatePin(f, mapId, p.id, { x: rx, y: ry }, now())), [run, mapId]);
 
+  // Zones et chemins : chaque modification garde l'état d'avant (↶ Annuler).
+  const changeShape = useCallback(
+    (kind: ShapeKind, id: string, change: Parameters<typeof mapsStore.update>[0]) => {
+      const before = active ? (shapesOf(active, kind).find((x) => x.id === id) ?? null) : null;
+      setUndo((u) => [...u.slice(-49), { mapId, kind, id, before }]);
+      run(change);
+    },
+    [active, mapId, run],
+  );
+  const undoLast = useCallback(() => {
+    setUndo((u) => {
+      const last = u[u.length - 1];
+      if (!last) return u;
+      const { before } = last;
+      run((f) => (before ? addShape(f, last.mapId, last.kind, before, now()) : removeShape(f, last.mapId, last.kind, last.id, now())));
+      return u.slice(0, -1);
+    });
+  }, [run]);
+  const startDraw = (kind: ShapeKind) => {
+    setAddMode(false);
+    setPlaceNote(null);
+    setSelShape(null);
+    setCardId(null);
+    setDraft({ kind, points: [] });
+  };
+  const onDrawPoint = useCallback((rx: number, ry: number) => setDraft((d) => (d ? { ...d, points: [...d.points, [rx, ry]] } : d)), []);
+  const finishDraw = () => {
+    if (!draft || draft.points.length < minPoints(draft.kind)) return;
+    const id = newMapId(draft.kind === 'zones' ? 'zone' : 'path');
+    const kind = draft.kind;
+    const pts = draft.points;
+    changeShape(kind, id, (f) => addShape(f, mapId, kind, { id, points: pts }, now()));
+    setDraft(null);
+    setSelShape({ kind, id });
+    setEditVerts(false);
+  };
+  const onShapePress = useCallback((kind: ShapeKind, id: string) => {
+    setCardId(null);
+    setEditVerts(false);
+    setSelShape({ kind, id });
+  }, []);
+  const onVertexMove = useCallback(
+    (i: number, rx: number, ry: number, insert: boolean) => {
+      if (!selected || !selShape) return;
+      const pts = selected.raw.points.slice();
+      if (insert) pts.splice(i, 0, [rx, ry]);
+      else pts[i] = [rx, ry];
+      const { kind, id } = selShape;
+      changeShape(kind, id, (f) => updateShape(f, mapId, kind, id, { points: pts }, now()));
+    },
+    [selected, selShape, changeShape, mapId],
+  );
+  const onVertexRemove = useCallback(
+    (i: number) => {
+      if (!selected || !selShape || selected.raw.points.length <= minPoints(selShape.kind)) return;
+      const pts = selected.raw.points.filter((_, k) => k !== i);
+      const { kind, id } = selShape;
+      changeShape(kind, id, (f) => updateShape(f, mapId, kind, id, { points: pts }, now()));
+    },
+    [selected, selShape, changeShape, mapId],
+  );
+  const goToShape = (x: ShapeDisplay) => {
+    setShowResults(false);
+    const c = centroid(x.points);
+    setFocus((f) => ({ n: (f?.n ?? 0) + 1, x: c[0], y: c[1] }));
+    onShapePress(x.kind, x.id);
+  };
+
   const chooseNote = async (relPath: string | null, createName?: string) => {
     if (!dialog || dialog.kind !== 'note') return;
     let target = relPath;
@@ -230,7 +335,10 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
     }
     if (!target) return;
     const t = target;
-    if (dialog.pinId) {
+    if (dialog.shape) {
+      const { kind, id } = dialog.shape;
+      changeShape(kind, id, (f) => updateShape(f, mapId, kind, id, { note: t }, now()));
+    } else if (dialog.pinId) {
       const id = dialog.pinId;
       run((f) => updatePin(f, mapId, id, { note: t }, now()));
     } else {
@@ -266,9 +374,22 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
       </View>
       {active && (
         <View style={[styles.toolbar, { borderBottomColor: theme.border }]}>
-          <Pressable onPress={() => { setPlaceNote(null); setAddMode((a) => !a); }} style={[styles.btn, { borderColor: addMode ? theme.accent : theme.border, backgroundColor: addMode ? theme.accent + '33' : 'transparent' }]} accessibilityLabel="Ajouter une épingle">
+          {draft ? (
+            <>
+              <Text style={{ color: theme.accent, fontSize: 12, flexShrink: 1 }} numberOfLines={1}>{draft.kind === 'zones' ? '⬠' : '〰'} Touche la carte : sommet {draft.points.length + 1}</Text>
+              <Pressable onPress={() => setDraft((d) => (d ? { ...d, points: d.points.slice(0, -1) } : d))} style={btn} accessibilityLabel="Retirer le dernier point"><Text style={{ color: theme.text, fontSize: 12 }}>↶ Point</Text></Pressable>
+              <Pressable onPress={finishDraw} disabled={draft.points.length < minPoints(draft.kind)} style={[styles.btn, { borderColor: theme.accent, opacity: draft.points.length < minPoints(draft.kind) ? 0.4 : 1 }]} accessibilityLabel="Terminer le tracé"><Text style={{ color: theme.accent, fontSize: 12 }}>✓ Terminer</Text></Pressable>
+              <Pressable onPress={() => setDraft(null)} style={btn} accessibilityLabel="Abandonner le tracé"><Text style={{ color: theme.textMuted, fontSize: 12 }}>✕</Text></Pressable>
+            </>
+          ) : (
+            <>
+              <Pressable onPress={() => { setPlaceNote(null); setAddMode((a) => !a); }} style={[styles.btn, { borderColor: addMode ? theme.accent : theme.border, backgroundColor: addMode ? theme.accent + '33' : 'transparent' }]} accessibilityLabel="Ajouter une épingle">
             <Text style={{ color: addMode ? theme.accent : theme.text, fontSize: 12 }}>{addMode ? (placeNote ? '📍 Où placer « ' + baseName(placeNote) + ' » ?' : '📍 Clique sur la carte…') : '📍 Épingle'}</Text>
           </Pressable>
+              <Pressable onPress={() => startDraw('zones')} style={btn} accessibilityLabel="Dessiner une zone"><Text style={{ color: theme.text, fontSize: 12 }}>⬠ Zone</Text></Pressable>
+              {undo.length > 0 && <Pressable onPress={undoLast} style={btn} accessibilityLabel="Annuler la dernière modification"><Text style={{ color: theme.text, fontSize: 12 }}>↶</Text></Pressable>}
+            </>
+          )}
           <TextInput
             value={query}
             onChangeText={(t) => { setQuery(t); setShowResults(true); if (!t.trim()) setHighlightId(null); }}
@@ -318,14 +439,19 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
           ) : 'error' in shownImg ? (
             <View style={styles.empty}><Text style={{ color: theme.danger }}>{shownImg.error}</Text></View>
           ) : (
-            <MapCanvas theme={theme} uri={shownImg.uri} imgW={shownImg.w} imgH={shownImg.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAt} onPinPress={onPinPress} onPinMoved={onPinMoved} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} />
+            <MapCanvas theme={theme} uri={shownImg.uri} imgW={shownImg.w} imgH={shownImg.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAt} onPinPress={onPinPress} onPinMoved={onPinMoved} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={shapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPoint} editShape={editVerts ? selShape : null} onVertexMove={onVertexMove} onVertexRemove={onVertexRemove} onShapePress={onShapePress} />
           )}
           {active && shownImg && !('error' in shownImg) && (
             <MapLegend key={active.id} theme={theme} tags={tagChips} icons={legendIcons} colors={legendColors} hidden={hidden} onToggleTag={toggleTag} startOpen={wide} />
           )}
           {showResults && query.trim() !== '' && (
             <View style={[styles.results, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-              {matches.length === 0 && <Text style={{ color: theme.textMuted, fontSize: 12 }}>Aucune épingle ne correspond.</Text>}
+              {shapeMatches.slice(0, 4).map((x) => (
+                <Pressable key={x.id} onPress={() => goToShape(x)} accessibilityLabel={'Aller à ' + x.name} style={styles.pinRow}>
+                  <Text numberOfLines={1} style={{ color: theme.text, fontSize: 12 }}><Text style={{ color: x.color }}>{x.kind === 'zones' ? '⬠' : '〰'}</Text> {x.name}</Text>
+                </Pressable>
+              ))}
+              {matches.length === 0 && shapeMatches.length === 0 && <Text style={{ color: theme.textMuted, fontSize: 12 }}>Aucune épingle ne correspond.</Text>}
               {matches.slice(0, 8).map((p) => (
                 <Pressable key={p.id} onPress={() => goTo(p)} accessibilityLabel={'Aller à ' + (p.label || p.title)} style={styles.pinRow}>
                   <Text numberOfLines={1} style={{ color: theme.text, fontSize: 12 }}><Text style={{ color: p.color }}>{p.icon ?? '●'}</Text> {p.label || p.title}</Text>
@@ -398,6 +524,23 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
           )}
           {styling && <PinStyleEditor theme={theme} pin={card} autoColor={card.autoColor ?? PIN_COLOR} onChange={(patch: PinStylePatch) => run((f) => updatePin(f, mapId, card.id, patch, now()))} />}
         </View>
+      )}
+      {selected && selShape && !card && (
+        <ShapeCard
+          key={selShape.id}
+          theme={theme}
+          kind={selShape.kind}
+          shape={selected.raw}
+          color={selected.disp.color}
+          noteTitle={selected.disp.note ? baseName(selected.disp.note).replace(/\.md$/i, '') : null}
+          editing={editVerts}
+          onPatch={(patch) => { const { kind, id } = selShape; changeShape(kind, id, (f) => updateShape(f, mapId, kind, id, patch, now())); }}
+          onLinkNote={() => setDialog({ kind: 'note', rx: 0, ry: 0, shape: selShape })}
+          onOpenNote={() => { if (selected.disp.note) onOpenNote(selected.disp.note); }}
+          onToggleEdit={() => setEditVerts((e) => !e)}
+          onDelete={() => { const { kind, id } = selShape; changeShape(kind, id, (f) => removeShape(f, mapId, kind, id, now())); setSelShape(null); setEditVerts(false); }}
+          onClose={() => { setSelShape(null); setEditVerts(false); }}
+        />
       )}
       {dialog?.kind === 'map' && <ImagePicker theme={theme} tree={tree} taken={new Set(file.maps.map((m) => m.image))} onPick={addMapFrom} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'note' && <NotePicker theme={theme} notes={notes} onPick={(rel, create) => void chooseNote(rel, create)} onClose={() => setDialog(null)} />}
@@ -493,7 +636,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   flex1: { flex: 1 },
   body: { flex: 1 },
-  toolbar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1 },
+  toolbar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1 },
   title: { fontSize: 15, fontWeight: '700' },
   chipsBar: { flexGrow: 1 },
   chips: { gap: 6, alignItems: 'center' },
