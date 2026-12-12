@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react';
 
-import { frontmatterBlockOf, parseFrontmatter, reorderFrontmatterData, replaceFrontmatterData, type FrontmatterData } from './frontmatter';
+import { frontmatterBlockOf, parseFrontmatter, replaceFrontmatterData, type FrontmatterData } from './frontmatter';
+import { reorderFrontmatterContent } from './frontmatterReorder';
 import { defaultValueForType } from './propertyTypes';
 import { FORMULAS_KEY, readFormulas, setFormula as setFormulaData, type FormulaSpec } from './formulas/dynamicProperties';
 import { findDateAlias, isAppDateValue } from './systemDates';
@@ -27,9 +28,9 @@ import { findDateAlias, isAppDateValue } from './systemDates';
 //     sauvegarde, voir NotesScreen.tsx) sont marquées `isSystemDate` :
 //     lecture seule dans les vues, puisque leur valeur est réécrite par
 //     l'app.
-//   • reorder conserve les clés absentes de la liste demandée (jamais de
-//     perte de donnée sur une liste périmée, voir
-//     reorderFrontmatterData).
+//   • reorder déplace les morceaux YAML d'origine (jamais de perte de
+//     donnée ni de reformatage, voir frontmatterReorder.ts) et n'écrit
+//     rien si l'ordre ne change pas.
 //
 // SOMMAIRE :
 //   1. PropertyLine — une ligne du frontmatter vue par l'UI
@@ -141,13 +142,19 @@ export function usePropertyValues(
     [data, commitData],
   );
 
-  // Réordonnancement (glisser-déposer du bloc en mode Intermédiaire) —
-  // réécrit le frontmatter dans le nouvel ordre, donc le mode Source suit.
-  // reorderFrontmatterData conserve les clés absentes de la liste (jamais
-  // de perte de donnée sur une liste périmée).
+  // Réordonnancement (glisser-déposer du bloc Propriétés) — réécrit le
+  // frontmatter dans le nouvel ordre, donc le mode Source suit.
+  // reorderFrontmatterContent DÉPLACE les morceaux de texte d'origine
+  // (commentaires, guillemets, listes en ligne… préservés) et laisse en
+  // place les clés masquées (_formules, doublon `modified`). Contenu
+  // identique si l'ordre ne change pas → aucune écriture.
   const reorder = useCallback(
-    (orderedNames: string[]) => commitData(reorderFrontmatterData(data, orderedNames)),
-    [data, commitData],
+    (orderedNames: string[]) => {
+      const current = getContent ? getContent() : content;
+      const next = reorderFrontmatterContent(current, orderedNames);
+      if (next !== current) onChangeContent(next);
+    },
+    [onChangeContent, content, getContent],
   );
 
   return { data, lines, availableToAdd, setValue, addValue, removeValue, reorder, formulas, setFormula };

@@ -17,6 +17,7 @@ import {
 
 import { EditorView, type ReactCodeMirrorRef } from '@uiw/react-codemirror';
 
+import { rewriteFrontmatterPreserving } from '../../lib/properties/frontmatterReorder';
 import {
   ensureTimestamps,
   joinFrontmatter,
@@ -691,7 +692,10 @@ export function NotesScreen({
         }
         savedFrontmatterRef.current.set(relPath, data);
         // Seul le bloc est réécrit (BOM, CRLF et corps conservés).
-        const serialized = replaceFrontmatterData(text, next);
+        // Valeurs scalaires modifiées (dates système) : remplacées DANS le
+        // texte d'origine — commentaires, guillemets, ordre… conservés
+        // (sinon re-sérialisation classique).
+        const serialized = rewriteFrontmatterPreserving(text, next);
         return serialized === text ? text : serialized;
       } catch (error) {
         console.error('[properties] échec de la matérialisation des dates :', error);
