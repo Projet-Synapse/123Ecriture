@@ -535,6 +535,18 @@ function FieldEditor({ theme, tag, field, first, last, run }: { theme: Theme; ta
               style={[styles.input, { color: theme.text, borderColor: theme.border }]}
             />
           )}
+          {field.type === 'link' && (
+            <>
+              <DraftTextField
+                initialValue={field.inverse ?? ''}
+                placeholder="Relation inverse (ex. Membres), facultative"
+                onCommit={(v) => patch({ inverse: v.trim() || undefined })}
+                theme={theme}
+                style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+              />
+              <Text style={[styles.hint, { color: theme.textMuted }]}>La note visée affiche la liste inverse dans ses Propriétés (calculée, rien n’est écrit).</Text>
+            </>
+          )}
           {field.type === 'formula' ? (
             <>
               <DraftTextField

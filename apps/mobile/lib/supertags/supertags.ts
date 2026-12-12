@@ -87,6 +87,9 @@ export type SupertagField = {
   default?: string | number | boolean | string[];
   // Formule (type 'formula') : même syntaxe que les propriétés dynamiques.
   formula?: string;
+  // Lien (type 'link') : nom de la relation inverse affichée sur la note
+  // cible (ex. « Membres » pour « Faction »), calculée (lib/supertags/relations).
+  inverse?: string;
 };
 
 // RÔLES d'un supertag (cumulables) : ce que l'app fait des notes qui le
@@ -166,6 +169,7 @@ function normalizeField(raw: unknown): SupertagField | null {
   const def = normalizeDefault(raw.default);
   if (def !== undefined) field.default = def;
   if (typeof raw.formula === 'string' && raw.formula.trim()) field.formula = raw.formula;
+  if (type === 'link' && typeof raw.inverse === 'string' && raw.inverse.trim()) field.inverse = raw.inverse.trim();
   return field;
 }
 
@@ -557,6 +561,7 @@ function normalizeFieldPatch(field: SupertagField): SupertagField {
   if (field.type === 'formula') {
     if (field.formula && field.formula.trim()) out.formula = field.formula;
   } else if (field.default !== undefined && field.default !== '') out.default = field.default;
+  if (field.type === 'link' && field.inverse && field.inverse.trim()) out.inverse = field.inverse.trim();
   return out;
 }
 
