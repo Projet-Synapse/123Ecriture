@@ -240,7 +240,7 @@ export function PropertiesPanel({
                     style={[
                       styles.rowRemove,
                       {
-                        color: formulas[line.name]
+                        color: formulas[line.name] || line.definition?.formula?.formule
                           ? theme.accent
                           : theme.textMuted,
                         fontWeight: formulas[line.name] ? "700" : "400",
@@ -264,6 +264,7 @@ export function PropertiesPanel({
                   theme={theme}
                   name={line.name}
                   spec={formulas[line.name] ?? null}
+                  vaultFormula={line.definition?.formula?.formule}
                   relPath={activeNote?.relPath ?? ""}
                   content={getContent ? getContent() : content}
                   onApply={(spec, computed) =>

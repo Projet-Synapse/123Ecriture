@@ -8,6 +8,7 @@ import { placePopover, solidColor, type Rect } from '../../lib/ui/popover';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import type { Theme } from '../../theme';
 import { DraftTextField } from '../editors/DraftTextField';
+import { VaultFormulaSettings } from './VaultFormulaSettings';
 import { settingsStyles as s } from './settingsStyles';
 
 // ✒️ 123ECRITURE — components/settings/PropertiesManagementSection.tsx — le schéma global des propriétés
@@ -178,6 +179,8 @@ export function PropertiesManagementSection() {
   // partagé entre toutes les lignes (comme `error` ci-dessus) plutôt qu'un
   // état par propriété : un seul renommage à la fois a du sens ici.
   const [migrationMessage, setMigrationMessage] = useState<string | null>(null);
+  // Propriété dont la fonction du coffre (ƒ) est dépliée — une à la fois.
+  const [openFormulaId, setOpenFormulaId] = useState<string | null>(null);
 
   // Scan du coffre : toutes les propriétés mentionnées dans les fichiers
   // doivent être enregistrées convenablement, avec un petit chiffre —
@@ -332,10 +335,30 @@ export function PropertiesManagementSection() {
                 open={openTypePickerId === def.id}
                 onToggle={() => setOpenTypePickerId((current) => (current === def.id ? null : def.id))}
               />
+              {/* Fonction pour tout le coffre (demande 2026-12-12) — voir
+                  VaultFormulaSettings.tsx. En couleur quand une fonction existe. */}
+              <Pressable
+                onPress={() => setOpenFormulaId((current) => (current === def.id ? null : def.id))}
+                accessibilityRole="button"
+                accessibilityLabel={'Fonction du coffre pour ' + def.name}
+                style={[styles.typeChip, { borderColor: def.formula?.formule ? theme.accent : theme.border }]}
+              >
+                <Text style={{ color: def.formula?.formule ? theme.accent : theme.textMuted, fontSize: 11, fontWeight: def.formula?.formule ? '700' : '400' }}>
+                  ƒ {def.formula?.formule ? (def.formula.auto ? 'Fonction · auto' : 'Fonction') : 'Fonction'}
+                </Text>
+              </Pressable>
               <Pressable onPress={() => void remove(def.id)} style={styles.rowRemove}>
                 <Text style={{ color: theme.textMuted }}>🗑️</Text>
               </Pressable>
             </View>
+            {openFormulaId === def.id && (
+              <VaultFormulaSettings
+                key={def.id}
+                theme={theme}
+                def={def}
+                onSave={(formula) => update(def.id, { formula })}
+              />
+            )}
             {(def.type === 'options' || def.type === 'multi-options') && (
               <View style={styles.optionsEditRow}>
                 <Text style={[styles.optionsHint, { color: theme.textMuted }]}>

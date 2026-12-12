@@ -33,6 +33,7 @@ import { randomUUID } from './webUuid';
 import { remapLinkedNotes, sanitizeLinkedNotes, withLinkedNotes } from '../tasks/taskNoteLinks';
 import { parseFrontmatter } from '../properties/frontmatter';
 import { createPropertyScanMerger } from '../properties/propertyScanMerge';
+import { normalizePropertyFormula } from '../properties/formulas/vaultFormulas';
 import { type FsaDirectoryHandleLike, listNoteRelPaths, readFileText, writeFileText } from './webFs';
 
 import { getActiveConfigDir, webVaultRegistry } from './webVaultRegistry';
@@ -634,6 +635,13 @@ export const webPropertiesAdapter = {
     }
     if (patch?.options !== undefined) {
       existing.options = normalizeOptions(patch.options);
+    }
+    // Fonction du coffre : null/vide → retirée ; normalisée (formule
+    // rognée, auto booléen, date de modification pour la fusion de synchro).
+    if (patch?.formula !== undefined) {
+      const formula = normalizePropertyFormula(patch.formula, new Date().toISOString());
+      if (formula) existing.formula = formula;
+      else delete existing.formula;
     }
 
     await writeJson(configDir, 'properties.json', properties);

@@ -164,12 +164,23 @@ export interface PropertyDefinition {
   // ["🟠 En cours", "🔴 Bloqué", "🟡 En attente"]), configurée dans
   // Paramètres → Gestion des propriétés. Absent/vide pour les autres types.
   options?: string[];
+  // Fonction de propriété au niveau du coffre (voir
+  // apps/mobile/lib/properties/formulas/vaultFormulas.ts).
+  formula?: PropertyFormula;
+}
+
+export interface PropertyFormula {
+  formule: string;
+  auto?: boolean;
+  updatedAt?: string;
 }
 
 export interface PropertyPatch {
   name?: string;
   type?: PropertyType;
   options?: string[];
+  // null = retirer la fonction du coffre.
+  formula?: PropertyFormula | null;
 }
 
 // Résumé honnête de la migration du frontmatter des notes déclenchée par un

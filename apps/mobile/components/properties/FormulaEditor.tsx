@@ -82,6 +82,10 @@ type Props = {
   ) => void;
   onRemove: () => void;
   onClose: () => void;
+  // Fonction de la propriété définie pour TOUT le coffre (Paramètres →
+  // Gestion des propriétés) : affichée pour savoir laquelle s'applique —
+  // la formule de la note, si elle existe, est prioritaire.
+  vaultFormula?: string;
 };
 
 export function FormulaEditor({
@@ -93,6 +97,7 @@ export function FormulaEditor({
   onApply,
   onRemove,
   onClose,
+  vaultFormula,
 }: Props) {
   const [formula, setFormula] = useState(spec?.formule ?? "");
   const [trigger, setTrigger] = useState<FormulaTrigger>(
@@ -159,6 +164,15 @@ export function FormulaEditor({
       <Text style={[styles.title, { color: theme.text }]}>
         ƒ Formule de « {name} »
       </Text>
+      {vaultFormula ? (
+        <Text style={[styles.preview, { color: theme.textMuted }]} selectable>
+          {spec
+            ? "Fonction du coffre ignorée ici (cette note a sa propre formule, prioritaire) : "
+            : "Fonction du coffre (Paramètres → Gestion des propriétés) : "}
+          <Text style={{ fontFamily: "monospace" }}>{vaultFormula}</Text>
+          {spec ? "" : " — une formule écrite ici la remplacerait pour cette note."}
+        </Text>
+      ) : null}
       <TextInput
         value={formula}
         onChangeText={setFormula}
