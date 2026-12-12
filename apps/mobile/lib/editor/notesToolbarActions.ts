@@ -39,6 +39,16 @@ import {
   type FormattingResult,
   type Selection,
 } from './mdxFormatting';
+import {
+  insertCallout,
+  insertCodeBlock,
+  insertDate,
+  insertOccurrenceSkeleton,
+  insertSeparator,
+  insertTagSkeleton,
+  insertWikilinkSkeleton,
+  applyChecklist,
+} from './slashInsertions';
 
 //////// 1. Le registre des actions (ids, run, raccourcis clavier) /////////////
 
@@ -67,7 +77,20 @@ export type ToolbarActionId =
   | 'align-left'
   | 'align-center'
   | 'align-right'
-  | 'align-justify';
+  | 'align-justify'
+  // Commandes slash (lib/editor/slashCommands.ts) : « / » ouvre le menu à
+  // la position du curseur ; les « insert-* » en sont des raccourcis à
+  // ÉPINGLER dans la barre (hors barre par défaut, voir
+  // PINNABLE_ONLY_TOOLBAR_IDS).
+  | 'slash'
+  | 'insert-checkbox'
+  | 'insert-callout'
+  | 'insert-codeblock'
+  | 'insert-separator'
+  | 'insert-date'
+  | 'insert-wikilink'
+  | 'insert-occurrence'
+  | 'insert-tag';
 
 export type ToolbarAction = {
   id: ToolbarActionId;
@@ -137,7 +160,39 @@ export const NOTES_TOOLBAR_ACTIONS: ToolbarAction[] = [
   { id: 'align-center', label: '↔', run: (text, sel) => applyAlignment(text, sel, 'center') },
   { id: 'align-right', label: '⇥', run: (text, sel) => applyAlignment(text, sel, 'right') },
   { id: 'align-justify', label: '☰', run: (text, sel) => applyAlignment(text, sel, 'justify') },
+  // Menu des commandes slash à la position du curseur (surtout utile sur
+  // mobile, où taper « / » puis naviguer est moins pratique). PAS une
+  // transformation de texte : NotesScreen branche l'id sur l'ouverture du
+  // menu de l'éditeur (CodeMirror desktop ou WebView) — run reste
+  // identitaire pour le type.
+  { id: 'slash', label: '/', run: (text, sel) => ({ text, selection: sel }) },
+  // Raccourcis épinglables : mêmes insertions que le menu slash
+  // (lib/editor/slashInsertions.ts), un bouton chacun, absents de la barre
+  // tant qu'on ne les y a pas placés (Paramètres → Éditeur).
+  { id: 'insert-checkbox', label: '☑', run: (text, sel) => applyChecklist(text, sel) },
+  { id: 'insert-callout', label: '💬', run: (text, sel) => insertCallout(text, sel) },
+  { id: 'insert-codeblock', label: '{ }', run: (text, sel) => insertCodeBlock(text, sel) },
+  { id: 'insert-separator', label: '―', run: (text, sel) => insertSeparator(text, sel) },
+  { id: 'insert-date', label: '📅', run: (text, sel) => insertDate(text, sel) },
+  { id: 'insert-wikilink', label: '[[ ]]', run: (text, sel) => insertWikilinkSkeleton(text, sel) },
+  { id: 'insert-occurrence', label: '{{ }}', run: (text, sel) => insertOccurrenceSkeleton(text, sel) },
+  { id: 'insert-tag', label: '#', run: (text, sel) => insertTagSkeleton(text, sel) },
 ];
+
+// Boutons qui n'apparaissent dans la barre QUE si l'utilisatrice les y a
+// épinglés : ils restent dans la réserve de Paramètres, et ne sont jamais
+// ajoutés d'office aux groupes (nouvelle version, migration) — contrairement
+// aux autres nouveautés, qui doivent apparaître plutôt que manquer.
+export const PINNABLE_ONLY_TOOLBAR_IDS: ReadonlySet<string> = new Set<ToolbarActionId>([
+  'insert-checkbox',
+  'insert-callout',
+  'insert-codeblock',
+  'insert-separator',
+  'insert-date',
+  'insert-wikilink',
+  'insert-occurrence',
+  'insert-tag',
+]);
 
 //////// 2. Libellés et raccourcis lisibles pour Paramètres ////////////////////
 
@@ -169,6 +224,15 @@ export const NOTES_TOOLBAR_DESCRIPTIONS: Record<ToolbarActionId, string> = {
   'align-center': 'Centrer',
   'align-right': 'Aligner à droite',
   'align-justify': 'Justifier',
+  slash: 'Commandes slash',
+  'insert-checkbox': 'Insérer une case à cocher',
+  'insert-callout': 'Insérer un callout',
+  'insert-codeblock': 'Insérer un bloc de code',
+  'insert-separator': 'Insérer un séparateur',
+  'insert-date': 'Insérer la date du jour',
+  'insert-wikilink': 'Insérer un lien interne [[ ]]',
+  'insert-occurrence': 'Insérer une occurrence {{ }}',
+  'insert-tag': 'Insérer un tag',
 };
 
 // Affichage humain du raccourci (⌘/Ctrl selon la plateforme) pour Paramètres
@@ -189,8 +253,9 @@ export const NOTES_TOOLBAR_SHORTCUT_LABELS: Partial<Record<ToolbarActionId, stri
   ]),
 );
 
-export const DEFAULT_NOTES_TOOLBAR_ORDER: { id: ToolbarActionId; visible: boolean }[] =
-  NOTES_TOOLBAR_ACTIONS.map((action) => ({ id: action.id, visible: true }));
+export const DEFAULT_NOTES_TOOLBAR_ORDER: { id: ToolbarActionId; visible: boolean }[] = NOTES_TOOLBAR_ACTIONS.filter(
+  (action) => !PINNABLE_ONLY_TOOLBAR_IDS.has(action.id),
+).map((action) => ({ id: action.id, visible: true }));
 
 //////// 3. Normalisation de l'ordre plat (migration 'heading-group') //////////
 
@@ -229,7 +294,7 @@ export function normalizeNotesToolbarOrder(order: ToolbarItemConfig[]): ToolbarI
     }
   }
   for (const action of NOTES_TOOLBAR_ACTIONS) {
-    if (!seen.has(action.id)) {
+    if (!seen.has(action.id) && !PINNABLE_ONLY_TOOLBAR_IDS.has(action.id)) {
       seen.add(action.id);
       expanded.push({ id: action.id, visible: true });
     }
@@ -263,7 +328,7 @@ export const DEFAULT_NOTES_TOOLBAR_GROUPS: NotesToolbarGroup[] = [
   // Modèle et Linter : présents dans la barre depuis toujours (ajoutés en
   // bout par la normalisation) — désormais écrits ici, pour que les
   // défauts décrivent la barre réellement affichée.
-  { id: 'divers', label: 'Divers', collapsible: false, buttons: ['table', 'attach', 'template', 'lint'] },
+  { id: 'divers', label: 'Divers', collapsible: false, buttons: ['slash', 'table', 'attach', 'template', 'lint'] },
   {
     id: 'alignement',
     label: 'Alignement',
@@ -274,6 +339,12 @@ export const DEFAULT_NOTES_TOOLBAR_GROUPS: NotesToolbarGroup[] = [
 
 // Tous les ids de bouton existants (ordre du registre).
 export const NOTES_TOOLBAR_ACTION_IDS: ToolbarActionId[] = NOTES_TOOLBAR_ACTIONS.map((action) => action.id);
+
+// Les boutons qui ont une place par défaut dans la barre (tous sauf les
+// épinglables, voir PINNABLE_ONLY_TOOLBAR_IDS).
+export const DEFAULT_PLACED_TOOLBAR_IDS: ToolbarActionId[] = NOTES_TOOLBAR_ACTION_IDS.filter(
+  (id) => !PINNABLE_ONLY_TOOLBAR_IDS.has(id),
+);
 
 // Ordre plat PAR DÉFAUT des versions d'avant les groupes (celui que le
 // process principal Electron et les adaptateurs web/Android écrivent encore
@@ -357,7 +428,7 @@ export function migrateNotesToolbarGroups(order: ToolbarItemConfig[] | undefined
   // Boutons inconnus de l'ancien ordre (nouveautés de version) : dernier
   // groupe, visibles — un futur bouton doit apparaître plutôt que manquer.
   for (const action of NOTES_TOOLBAR_ACTIONS) {
-    if (!placed.has(action.id)) {
+    if (!placed.has(action.id) && !PINNABLE_ONLY_TOOLBAR_IDS.has(action.id)) {
       const last = groups[groups.length - 1];
       if (last) last.buttons.push(action.id);
       else groups.push({ id: 'divers', label: 'Divers', collapsible: false, buttons: [action.id] });
@@ -394,7 +465,9 @@ export function normalizeNotesToolbarGroups(
     }),
   }));
   const known = new Set(knownButtons ?? []);
-  const missing = NOTES_TOOLBAR_ACTION_IDS.filter((id) => !placed.has(id) && !known.has(id));
+  const missing = NOTES_TOOLBAR_ACTION_IDS.filter(
+    (id) => !placed.has(id) && !known.has(id) && !PINNABLE_ONLY_TOOLBAR_IDS.has(id),
+  );
   for (const id of missing) {
     // Bouton nouveau : dans SON groupe par défaut (ex. « Alignement ») —
     // le groupe est recréé s'il n'existe pas chez l'utilisatrice ; à

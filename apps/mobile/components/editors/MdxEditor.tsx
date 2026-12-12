@@ -14,6 +14,8 @@ import { enableOsEmojiInsertion } from '../../lib/editor/osEmojiInsertion';
 import { occurrenceCompletionSource } from '../../lib/editor/occurrenceAutocomplete';
 import { occurrencePreviewExtension, type OccurrencePreviewSettings } from '../../lib/editor/occurrencePreview';
 import { wikilinkCompletionSource } from '../../lib/editor/wikilinkAutocomplete';
+import { slashAddToOptions, slashCompletionSource, slashMenuStyles, type SlashMenuEnv } from '../../lib/editor/slashMenu';
+import type { SlashAppId } from '../../lib/editor/slashCommands';
 import { editorHighlightExtensions } from '../../lib/editor/codemirrorHighlight';
 import { createSupertagHighlight } from '../../lib/editor/supertagHighlight';
 import { useSupertags } from '../../lib/supertags';
@@ -130,6 +132,11 @@ type Props = {
   // l'aperçu vivant est alors recréé (pastilles recalculées).
   isWikilinkResolved?: (target: string) => boolean;
   onReady?: (ref: ReactCodeMirrorRef) => void;
+  // Commandes slash (« / » en début de ligne ou après un espace) : actions de
+  // l'appli proposées par le menu (pièce jointe, modèle, formater le
+  // fichier), lancées par NotesScreen APRÈS retrait du `/xxx`. Absent = ces
+  // trois commandes ne sont pas proposées (lib/editor/slashMenu.ts).
+  onSlashAppCommand?: (id: SlashAppId) => void;
   // Paramètres → Éditeur (voir PreferencesContext.tsx). Valeurs par défaut
   // alignées sur DEFAULT_PREFERENCES pour rester utilisable si le composant
   // est monté sans ces props (ex. anciens appelants, tests).
@@ -194,6 +201,7 @@ export function MdxEditor({
   resolveEmbedUrl,
   isWikilinkResolved,
   onReady,
+  onSlashAppCommand,
   fontSize = 15,
   fontFamily = 'system',
   closeBrackets = true,
@@ -286,6 +294,7 @@ export function MdxEditor({
           color: theme.accent,
         },
         '.cm-completionDetail': { color: theme.textMuted, fontStyle: 'normal' },
+        ...slashMenuStyles(theme),
       }),
     [theme, fontSize, fontFamily, autoHeight],
   );
@@ -323,10 +332,21 @@ export function MdxEditor({
   // (lib/occurrenceAutocomplete.ts) et [[wikilinks]] (lib/
   // wikilinkAutocomplete.ts) : déclencheurs disjoints, la 1re source qui
   // retourne non-null gagne.
+  // Environnement du menu slash : recréé seulement si le callback change
+  // (NotesScreen le garde stable avec useCallback).
+  const slashSource = useMemo(
+    () => slashCompletionSource((): SlashMenuEnv => ({ onAppCommand: onSlashAppCommand })),
+    [onSlashAppCommand],
+  );
+
   const completionExtension = useMemo(
     () =>
       autocompletion({
+        addToOptions: slashAddToOptions,
         override: [
+          // Commandes slash : « / » en début de ligne ou après un espace
+          // (lib/editor/slashCommands.ts) — déclencheur disjoint de `[[`/`{{`.
+          slashSource,
           occurrenceCompletionSource({
             getKnownWords: () => occurrenceWords ?? [],
             onCreateWord: async (word) => {
@@ -336,7 +356,7 @@ export function MdxEditor({
           wikilinkCompletionSource(() => noteNames ?? []),
         ],
       }),
-    [occurrenceWords, onCreateOccurrence, noteNames],
+    [slashSource, occurrenceWords, onCreateOccurrence, noteNames],
   );
 
   // `Prec.highest` : garantit que ces raccourcis gagnent sur les bindings

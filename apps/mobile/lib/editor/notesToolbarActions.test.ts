@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_NOTES_TOOLBAR_GROUPS,
   DEFAULT_NOTES_TOOLBAR_ORDER,
+  DEFAULT_PLACED_TOOLBAR_IDS,
   isUntouchedLegacyOrder,
   migrateNotesToolbarGroups,
-  NOTES_TOOLBAR_ACTION_IDS,
   normalizeNotesToolbarOrder,
 } from './notesToolbarActions';
 
@@ -45,7 +45,7 @@ describe('normalizeNotesToolbarOrder', () => {
     // v0.4.43 : l'ordre stocké ancien ne connaît ni attach ni undo/redo —
     // ils rejoignent la fin (l'ordre du registre), 'table' restant dernier
     // du registre avant eux.
-    expect(normalized.map((item) => item.id).slice(-4)).toEqual(['align-left', 'align-center', 'align-right', 'align-justify']);
+    expect(normalized.map((item) => item.id).slice(-5)).toEqual(['align-left', 'align-center', 'align-right', 'align-justify', 'slash']);
     expect(normalized).toHaveLength(DEFAULT_NOTES_TOOLBAR_ORDER.length);
   });
 });
@@ -100,6 +100,7 @@ describe('migrateNotesToolbarGroups', () => {
 
   it('tout bouton existant est soit rangé, soit masqué volontairement : rien de perdu', () => {
     const groups = migrateNotesToolbarGroups([{ id: 'bold', visible: true }]);
-    expect(groups.flatMap((group) => group.buttons).sort()).toEqual([...NOTES_TOOLBAR_ACTION_IDS].sort());
+    // Les boutons « Insérer… » épinglables restent hors barre (réserve), jamais rangés d'office.
+    expect(groups.flatMap((group) => group.buttons).sort()).toEqual([...DEFAULT_PLACED_TOOLBAR_IDS].sort());
   });
 });

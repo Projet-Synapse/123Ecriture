@@ -27,7 +27,9 @@ export type Selection = { start: number; end: number };
 export type FormattingResult = { text: string; selection: Selection };
 
 function getLineRange(text: string, index: number): { lineStart: number; lineEnd: number } {
-  const lineStart = text.lastIndexOf('\n', index - 1) + 1;
+  // index 0 : lastIndexOf('\n', -1) lit quand même text[0] — une première
+  // ligne VIDE suivie de texte faisait viser la 2e ligne.
+  const lineStart = index <= 0 ? 0 : text.lastIndexOf('\n', index - 1) + 1;
   const nextBreak = text.indexOf('\n', index);
   const lineEnd = nextBreak === -1 ? text.length : nextBreak;
   return { lineStart, lineEnd };
