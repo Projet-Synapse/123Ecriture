@@ -9,6 +9,7 @@ import path from 'path';
 import crypto from 'crypto';
 
 import * as vaults from './ponts-desktop/vaults';
+import { remapLinkedNotes, sanitizeLinkedNotes, withLinkedNotes } from '../../mobile/lib/tasks/taskNoteLinks';
 import type { Subtask, Task, TaskAttachment, TaskList, TaskListsData } from './types';
 
 type GetWindow = () => BrowserWindow | null;
@@ -301,6 +302,38 @@ export function registerTasksHandlers(getWindow: GetWindow): void {
     return data.lists;
   });
 
+  // Association liste ↔ notes du coffre (lib/tasks/taskNoteLinks.ts) : le
+  // chemin est stocké DANS tasklists.json (déjà synchronisé), jamais dans la
+  // note. Remplace l'ensemble des notes associées de la liste.
+  ipcMain.handle('tasklists:set-linked-notes', (_event, id: string, relPaths: string[]) => {
+    const vaultPath = getVaultPath();
+    if (!vaultPath) throw new Error('Aucun vault sélectionné');
+
+    const data = migrateTaskLists(vaultPath);
+    const list = findListOrThrow(data.lists, id);
+    if (list.isFolder) throw new Error('Un dossier de listes ne peut pas être associé à une note.');
+    data.lists = data.lists.map((entry) => (entry.id === id ? withLinkedNotes(entry, sanitizeLinkedNotes(relPaths)) : entry));
+    writeTaskLists(vaultPath, data);
+    broadcastTaskListsChanged(getWindow, vaultPath);
+    return data.lists;
+  });
+
+  // Une note (ou un dossier) a été renommée/déplacée : les associations
+  // suivent. Ne crée ni ne réécrit rien s'il n'y a aucune association
+  // concernée (appelé à CHAQUE renommage : jamais de faux « modifié »).
+  ipcMain.handle('tasklists:remap-note-path', (_event, from: string, to: string) => {
+    const vaultPath = getVaultPath();
+    if (!vaultPath) return [];
+    const raw = readTaskListsRaw(vaultPath);
+    if (!raw || !Array.isArray(raw.lists)) return [];
+    const remapped = remapLinkedNotes(raw.lists, from, to);
+    if (!remapped.changed) return raw.lists;
+    const data: TaskListsData = { ...raw, lists: remapped.lists };
+    writeTaskLists(vaultPath, data);
+    broadcastTaskListsChanged(getWindow, vaultPath);
+    return data.lists;
+  });
+
   ipcMain.handle('tasklists:switch', (_event, id: string) => {
     const vaultPath = getVaultPath();
     if (!vaultPath) throw new Error('Aucun vault sélectionné');
@@ -320,13 +353,17 @@ export function registerTasksHandlers(getWindow: GetWindow): void {
     return readTasks(vaultPath).filter((task) => task.listId === activeListId);
   });
 
-  ipcMain.handle('tasks:add', async (_event, text: string) => {
+  // `listId` optionnel (aperçu des tâches de l'éditeur) : ajoute dans CETTE
+  // liste sans changer la liste active.
+  ipcMain.handle('tasks:add', async (_event, text: string, listId?: string) => {
     const vaultPath = getVaultPath();
     if (!vaultPath) throw new Error('Aucun vault sélectionné');
     const trimmed = (text ?? '').trim();
     if (!trimmed) throw new Error('Le texte de la tâche ne peut pas être vide.');
-    const activeListId = getActiveListId(vaultPath);
+    const activeListId = listId ?? getActiveListId(vaultPath);
     if (!activeListId) throw new Error('Aucune liste sélectionnée — crées-en une d’abord.');
+    const target = migrateTaskLists(vaultPath).lists.find((l) => l.id === activeListId);
+    if (!target || target.isFolder) throw new Error('Liste introuvable.');
 
     const tasks = readTasks(vaultPath);
     // En tête plutôt qu'en fin de liste : une tâche ajoutée reste visible

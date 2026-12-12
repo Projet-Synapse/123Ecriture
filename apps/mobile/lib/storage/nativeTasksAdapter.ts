@@ -29,6 +29,7 @@
 
 import { activeVaultAdapter as nativeVaultAdapter } from './vaultBackend';
 import { writeNoteIfChanged } from './writeIfChanged';
+import { remapLinkedNotes, sanitizeLinkedNotes, withLinkedNotes } from '../tasks/taskNoteLinks';
 
 const TASKS_PATH = '.123ecriture/tasks.json';
 const LISTS_PATH = '.123ecriture/tasklists.json';
@@ -159,11 +160,18 @@ export const nativeTasksBridge: TasksBridge = {
     return filterActive(await readTasks(), data.activeListId);
   },
 
-  add: async (text) => {
+  add: async (text, listId) => {
     const trimmed = (text ?? '').trim();
     if (!trimmed) throw new Error('Le texte de la tâche ne peut pas être vide.');
     const data = await readListsData();
-    if (!data.activeListId) throw new Error('Aucune liste sélectionnée — crées-en une d’abord.');
+    // `listId` : ajout dans CETTE liste sans changer la liste active
+    // (aperçu des tâches de l'éditeur) ; renvoie alors les tâches de cette liste.
+    if (listId) {
+      const target = findListOrThrow(data.lists, listId);
+      if (target.isFolder) throw new Error('Liste introuvable.');
+    }
+    const targetListId = listId ?? data.activeListId;
+    if (!targetListId) throw new Error('Aucune liste sélectionnée — crées-en une d’abord.');
     const tasks = await readTasks();
     // En tête (desktop idem) : une tâche ajoutée reste visible sans défile.
     tasks.unshift({
@@ -171,13 +179,13 @@ export const nativeTasksBridge: TasksBridge = {
       text: trimmed,
       done: false,
       createdAt: new Date().toISOString(),
-      listId: data.activeListId,
+      listId: targetListId,
       description: '',
       subtasks: [],
       attachments: [],
     });
     await writeTasks(tasks);
-    return filterActive(tasks, data.activeListId);
+    return filterActive(tasks, targetListId);
   },
 
   toggle: async (id) => {
@@ -381,6 +389,30 @@ export const nativeTaskListsBridge: TaskListsBridge = {
       const item = data.lists.find((l) => l.id === id);
       if (item) item.order = order;
     }
+    await writeListsData(data);
+    return data.lists;
+  },
+
+  // Association liste ↔ notes du coffre (lib/tasks/taskNoteLinks.ts) : le
+  // chemin vit dans tasklists.json (synchronisé), jamais dans la note.
+  setLinkedNotes: async (id, relPaths) => {
+    const data = await readListsData();
+    const list = findListOrThrow(data.lists, id);
+    if (list.isFolder) throw new Error('Un dossier de listes ne peut pas être associé à une note.');
+    data.lists = data.lists.map((entry) => (entry.id === id ? withLinkedNotes(entry, sanitizeLinkedNotes(relPaths)) : entry));
+    await writeListsData(data);
+    return data.lists;
+  },
+
+  // Suit le renommage/déplacement d'une note ou d'un dossier. Lecture BRUTE
+  // (pas readListsData, qui crée la liste par défaut) et aucune écriture s'il
+  // n'y a pas d'association concernée : appelé à chaque renommage.
+  remapNotePath: async (from, to) => {
+    const raw = (await readJson(LISTS_PATH)) as NativeTaskListsData | null;
+    if (!raw || !Array.isArray(raw.lists)) return [];
+    const remapped = remapLinkedNotes(raw.lists, from, to);
+    if (!remapped.changed) return raw.lists;
+    const data: NativeTaskListsData = { ...raw, lists: remapped.lists };
     await writeListsData(data);
     return data.lists;
   },

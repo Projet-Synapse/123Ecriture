@@ -122,6 +122,7 @@ import { NoteIconByKind } from '../vault/FileIcons';
 import { FolderPreview } from '../vault/FolderPreview';
 import { errorMessage } from '../../lib/errorMessage';
 import { backlinkCountFor, vaultLinkIndex } from '../../lib/linkIndex';
+import { NoteTasksButton } from '../vault/NoteTasksButton';
 
 // Trois modes d'affichage d'une note — "Source" (CodeMirror nu, texte brut,
 // façon éditeur de code), "Intermédiaire" (même éditeur CodeMirror + le
@@ -721,6 +722,14 @@ export function NotesScreen({
       // tout ce qu'il contient). Suppression : le verrou reste (corbeille,
       // restauration possible au même chemin).
       if (newRelPath) void remapAiLocksAfterPathChange(oldRelPath, newRelPath);
+      // Listes de tâches associées : l'association suit la note (ou le
+      // dossier) renommé/déplacé. Suppression : l'association reste, orpheline.
+      // Aucune écriture s'il n'y a aucune association concernée.
+      if (newRelPath) {
+        void window.taskLists?.remapNotePath(oldRelPath, newRelPath)?.catch((error: unknown) => {
+          console.error('[tasks] suivi du renommage des notes associées :', error);
+        });
+      }
     },
     [applyOpenTabs, remapAiLocksAfterPathChange],
   );
@@ -3716,7 +3725,7 @@ export function NotesScreen({
                   panneau latéral — regroupés pour que space-between ne
                   disperse pas les éléments (le titre reste seul à gauche). */}
               <View style={styles.editorHeaderRight}>
-                <Text style={[styles.status, { color: theme.textMuted }]}>
+                <Text style={[styles.status, styles.statusShrink, { color: theme.textMuted }]} numberOfLines={1}>
                   {status === 'saving' && 'Enregistrement…'}
                   {status === 'saved' && 'Enregistré'}
                   {status === 'error' && '⚠️ Échec de la sauvegarde'}
@@ -3727,6 +3736,12 @@ export function NotesScreen({
                   analyzing={analyzingNote}
                   disabledReason={ellieAccess.ok === false ? ellieAccess.reason : undefined}
                   onPress={() => void requestEllieAnalysis()}
+                />
+                <NoteTasksButton
+                  theme={theme}
+                  relPath={activeNote.relPath}
+                  noteName={activeNote.name}
+                  onOpenList={(listId) => onRequestOpenTask?.(listId, '')}
                 />
                 <Pressable
                   onPress={showEditorActionsMenu}
@@ -4706,6 +4721,9 @@ const styles = StyleSheet.create({
   status: {
     fontSize: 12,
   },
+  statusShrink: {
+    flexShrink: 1,
+  },
   sidebarToggle: {
     paddingHorizontal: 8,
     paddingVertical: 4,
@@ -4716,6 +4734,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    // Écran étroit (Galaxy A13) : le groupe peut rétrécir (le statut
+    // « Enregistré » tronque) au lieu de pousser ◀ hors de l'écran.
+    flexShrink: 1,
+    minWidth: 0,
   },
   editorMainRow: {
     flex: 1,
