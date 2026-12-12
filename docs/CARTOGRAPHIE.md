@@ -59,6 +59,32 @@ Onglet ＃ Supertags → un supertag → **Rôles** → cocher **🗺️ Cartogr
 - La position reste l'épingle, rangée dans `.123ecriture/maps.json` : **rien n'est écrit dans le frontmatter** des notes (réservé aux informations techniques des fichiers), et le rôle n'ajoute aucun champ au supertag. Sa configuration dans `supertags.json` est simplement `"cartographic": {}`.
 - Les tags viennent de l'index des liens (comme la Frise) : aucune relecture du coffre ; « À placer » est recalculé seulement quand l'index, les supertags ou les épingles changent (plafonné à 200 notes).
 
+## Apparence des épingles et étiquettes
+
+Chaque épingle peut avoir sa propre apparence : bouton **🎨** dans la liste « Épingles » (ou **🎨 Apparence** dans la fiche d'une épingle).
+
+- **Icône** : un emoji (château, village, montagne, forêt, port, étoile…) dessiné dans la tête de l'épingle ; « Aucune » pour revenir au point simple.
+- **Couleur** : une couleur propre (palette) ; **Auto** reprend la couleur du supertag 🗺️ Cartographique de la note, sinon le rouge par défaut. La couleur propre est prioritaire.
+- **Forme** : épingle (la pointe marque le lieu), rond, losange ou carré (centrés sur le lieu).
+- **Taille** : petite, moyenne (par défaut) ou grande.
+- **Étiquette** : toujours, au survol (souris, sur PC) ou jamais.
+
+Les étiquettes gardent la même taille quel que soit le zoom. Quand elles se chevaucheraient, seules les plus importantes restent (épingle survolée ou déplacée, puis les plus grandes) : en vue d'ensemble, une partie des noms disparaît et revient en zoomant. Le calcul (lib/maps/mapLabels.ts, repris d'Atlas) range les étiquettes dans une grille et reste fluide avec des centaines d'épingles (mesuré : 58 à 60 images/s avec 372 épingles sur l'image de 8000 px, sur PC et en 400 px).
+
+Stockage : champs facultatifs de l'épingle dans .123ecriture/maps.json (icon, color, shape, size, labelMode), absents tant qu'on garde la valeur par défaut. Les anciennes versions de l'app les ignorent ; une valeur invalide est retirée à la lecture. Rien n'est écrit dans le frontmatter. Les couleurs sont calculées (mixHex, inkOn pour la couleur de l'icône), sans color-mix.
+
+## Fiche, aperçu au survol et légende
+
+- **Survol (souris, sur PC)** : passer sur une épingle affiche un aperçu, avec son nom, son supertag 🗺️ Cartographique et le début de la note liée (frontmatter, titres et liens retirés). La note n'est lue qu'une fois, puis gardée en mémoire.
+- **Clic ou appui** sur une épingle : la **fiche**. Elle reprend le même aperçu, avec les boutons :
+  - **Ouvrir** ouvre la note ;
+  - **✎ Modifier** affiche Changer de note et l'apparence ;
+  - **Supprimer** retire l'épingle ;
+  - **Fermer**.
+
+  Sur PC, un clic n'ouvre donc plus directement la note.
+- **Légende** (en haut à gauche de la carte, repliable avec ▸/▾) : elle liste les supertags présents avec leur icône, leur couleur et leur nombre, ainsi que les icônes et les couleurs propres utilisées. Un appui sur un supertag le masque ou l'affiche, comme les pastilles. Elle est dépliée par défaut sur grand écran et repliée sur téléphone.
+
 ## Limites
 
 - Une épingle = une note ; pas d'étiquette libre, d'icône ni de couleur par épingle (hors couleur du supertag).
