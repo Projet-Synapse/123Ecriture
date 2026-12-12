@@ -3,6 +3,7 @@ import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, T
 
 import { isEmptySetup, normalizeEllieSetup, type EllieSetup } from '../../lib/ai/ellieSetup';
 import { useEllieSetupFile } from '../../lib/ai/ellieSetupState';
+import { userBubbleColors } from '../../lib/ai/ellieBubbleColors';
 import type { Rect } from '../../lib/ui/popover';
 
 import { normalizeAiGateway } from '../../lib/ai/aiPolicy';
@@ -206,6 +207,8 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
   const isPage = variant === 'page';
   const { width: windowWidth } = useWindowDimensions();
   const wide = isPage && windowWidth >= PAGE_WIDE_BREAKPOINT;
+  // Bulle « Toi » nettement plus foncée que celle de l'assistant (même famille d'accent).
+  const userBubble = useMemo(() => userBubbleColors(theme), [theme]);
   const { preferences, setAiChat } = usePreferences();
   const gateway = useMemo(() => normalizeAiGateway(preferences.aiGateway), [preferences.aiGateway]);
   const chat = useMemo(() => normalizeAiChat(preferences.aiChat), [preferences.aiChat]);
@@ -786,7 +789,9 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 key={msg.id}
                 style={[
                   styles.bubble,
-                  { borderColor: theme.border, backgroundColor: msg.role === 'user' ? `${theme.accent}14` : theme.background },
+                  msg.role === 'user'
+                    ? { borderColor: userBubble.border, backgroundColor: userBubble.background }
+                  : { borderColor: theme.border, backgroundColor: theme.background },
                 ]}
               >
                 {regeneratingThis ? (
@@ -795,7 +800,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                     <Text style={[styles.who, { color: theme.textMuted }]}>{assistantSubject(chat.name)} écrit…</Text>
                   </View>
                 ) : (
-                  <Text style={[styles.who, { color: theme.textMuted }]}>{msg.role === 'user' ? 'Toi' : chat.name}</Text>
+                  <Text style={[styles.who, { color: msg.role === 'user' ? userBubble.muted : theme.textMuted }]}>{msg.role === 'user' ? 'Toi' : chat.name}</Text>
                 )}
                 {regeneratingThis ? (
                   <EllieProcessView
@@ -816,7 +821,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 {msg.role === 'assistant' && (regeneratingThis || !isEllieInterruptedMessage(msg) || (msg.content && msg.content !== ELLIE_INTERRUPTED_TEXT)) ? (
                   <NoteRenderer content={displayed} theme={theme} onOpenWikilink={onOpenWikilink ?? (() => undefined)} />
                 ) : msg.role === 'user' ? (
-                  <Text selectable style={{ color: theme.text, fontSize, lineHeight }}>{msg.content}</Text>
+                  <Text selectable style={{ color: userBubble.text, fontSize, lineHeight }}>{msg.content}</Text>
                 ) : null}
                 {msg.role === 'user' && msg.attachments && msg.attachments.length > 0 ? (
                   <AttachmentChips items={msg.attachments} theme={theme} />
