@@ -22,6 +22,15 @@ Un champ de type **lien** (par exemple « Faction » → `[[Les Ailés]]`) peut 
 - Résolution : nom de note sans dossier, sans casse ni accents (`[[Factions/Les Ailés|alias]]` → « Les Ailés »). La valeur peut être un lien, une liste de liens ou un simple nom.
 - Limite : deux notes homonymes dans des dossiers différents reçoivent la même liste inverse.
 
+## Cohérence du monde
+
+L'appli **signale**, sans rien modifier :
+- un champ **obligatoire** vide (case « Obligatoire » dans le réglage du champ) ;
+- un **lien** vers une note qui ne porte pas le **supertag attendu** (réglage « Supertag attendu » d'un champ lien, ses descendants comptent), ou vers une note absente ;
+- des **dates incohérentes** : fin avant début, pour les supertags au rôle ⏳ Chronologique.
+
+Où : petites lignes « ⚠️ … » en tête des Propriétés de la note, et encart repliable « ⚠️ Cohérence : n point(s) dans m note(s) » dans la section ＃ Supertags (clic = ouvrir la note). Tout est calculé depuis l'index des liens (`lib/supertags/coherence.ts`) : pas de relecture du coffre, pas de calcul à la frappe. Limite : la résolution des liens se fait par nom de note (homonymes confondus).
+
 ## Gabarits multiples
 
 Un supertag peut avoir **plusieurs gabarits**. Un gabarit est un squelette de note en Markdown (titres, sections). On les règle dans la section **＃ Supertags** → un supertag → **📄 Gabarits** : nom, squelette (enregistré à la sortie du champ), suppression avec confirmation. Chaque modification du squelette augmente la **version** du gabarit (v1, v2…). Les gabarits des parents sont proposés aussi (`#mage` propose ceux de `#personnage`).

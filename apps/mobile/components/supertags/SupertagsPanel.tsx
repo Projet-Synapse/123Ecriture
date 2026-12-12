@@ -34,6 +34,7 @@ import {
 } from '../../lib/supertags/supertags';
 import type { Theme } from '../../theme';
 import { DraftTextField } from '../editors/DraftTextField';
+import { CoherenceList } from './CoherenceList';
 import { FicheMigration } from './FicheMigration';
 import { SupertagTable } from './SupertagTable';
 import { TemplatesEditor } from './TemplatesEditor';
@@ -148,6 +149,7 @@ export function SupertagsPanel({ theme, onOpenNote, onOpenTimeline }: Props) {
       </View>
       {error && <Text style={[styles.error, { color: theme.danger }]}>{error}</Text>}
       <FicheMigration theme={theme} supertags={supertags} />
+      <CoherenceList theme={theme} supertags={supertags} onOpenNote={onOpenNote} />
 
       {supertags.length === 0 && <Text style={[styles.muted, { color: theme.textMuted }]}>Aucun supertag pour l’instant.</Text>}
       {supertags.map((t) => {
@@ -545,7 +547,19 @@ function FieldEditor({ theme, tag, field, first, last, run }: { theme: Theme; ta
                 style={[styles.input, { color: theme.text, borderColor: theme.border }]}
               />
               <Text style={[styles.hint, { color: theme.textMuted }]}>La note visée affiche la liste inverse dans ses Propriétés (calculée, rien n’est écrit).</Text>
+              <DraftTextField
+                initialValue={field.expects ?? ''}
+                placeholder="Supertag attendu sur la note visée (ex. faction), facultatif"
+                onCommit={(v) => patch({ expects: v.trim().replace(/^#+/, '') || undefined })}
+                theme={theme}
+                style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+              />
             </>
+          )}
+          {field.type !== 'formula' && (
+            <Pressable onPress={() => patch({ required: !field.required })} accessibilityRole="checkbox" accessibilityState={{ checked: !!field.required }} style={styles.row}>
+              <Text style={{ fontSize: 12, color: theme.text }}>{field.required ? '☑' : '☐'} Obligatoire (signalé s’il est vide)</Text>
+            </Pressable>
           )}
           {field.type === 'formula' ? (
             <>
