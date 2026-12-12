@@ -25,6 +25,7 @@ import { migrateFrontmatterKey } from '../../mobile/lib/properties/frontmatterMi
 // plus la fusion du scan en fonction pure testée (propertyScanMerge).
 import { parseFrontmatter } from '../../mobile/lib/properties/frontmatter';
 import { createPropertyScanMerger } from '../../mobile/lib/properties/propertyScanMerge';
+import { normalizePropertyFormula } from '../../mobile/lib/properties/formulas/vaultFormulas';
 
 // Module "Propriétés" (voir docs/ARCHITECTURE.md §4/§8, panneau
 // PropertiesPanel.tsx dans la barre latérale) : schéma global de
@@ -239,6 +240,13 @@ export function registerPropertiesHandlers(): void {
     }
     if (patch?.options !== undefined) {
       existing.options = normalizeOptions(patch.options);
+    }
+    // Fonction du coffre : null/vide → retirée ; normalisée (formule
+    // rognée, auto booléen, date de modification pour la fusion de synchro).
+    if (patch?.formula !== undefined) {
+      const formula = normalizePropertyFormula(patch.formula, new Date().toISOString());
+      if (formula) existing.formula = formula;
+      else delete existing.formula;
     }
 
     // Écrit le SCHÉMA d'abord. La migration des notes ci-dessous ne

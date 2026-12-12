@@ -28,6 +28,7 @@
 import { parseFrontmatter } from './frontmatter';
 import { migrateFrontmatterKey } from './frontmatterMigration';
 import { createPropertyScanMerger } from './propertyScanMerge';
+import { normalizePropertyFormula } from './formulas/vaultFormulas';
 
 //////// 1. Interface d'E/S et validations ////////////////////////////////////
 
@@ -160,6 +161,11 @@ export function createPropertiesBridge(io: PropertiesIo): PropertiesBridge {
         existing.type = patch.type;
       }
       if (patch?.options !== undefined) existing.options = normalizeOptions(patch.options);
+      if (patch?.formula !== undefined) {
+        const formula = normalizePropertyFormula(patch.formula, now());
+        if (formula) existing.formula = formula;
+        else delete existing.formula;
+      }
       await write(properties);
       if (existing.name !== previousName) {
         return { properties, migration: await migrate(previousName, existing.name) };
