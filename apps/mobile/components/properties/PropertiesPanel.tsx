@@ -22,6 +22,7 @@ import { keysShownBySupertags, supertagGroups } from "../../lib/supertags/noteFi
 import { InverseRelations } from "../supertags/InverseRelations";
 import { CoherenceHints } from "../supertags/CoherenceList";
 import { PlacementHint } from "../supertags/PlacementHint";
+import { FeatureBoundary } from "../FeatureBoundary";
 import {
   applyFieldDataChange,
   applySupertagWithTemplate,
@@ -204,30 +205,32 @@ export function PropertiesPanel({
               onCommitData={commitSupertagData}
             />
           )}
-          {matchedSupertags.length > 0 && (
-            <PlacementHint
+          <FeatureBoundary name="supertags : compléments de la note" resetKey={activeNote?.relPath ?? ""}>
+            {matchedSupertags.length > 0 && (
+              <PlacementHint
+                theme={theme}
+                supertags={allSupertags}
+                tags={noteTagList}
+                relPath={activeNote?.relPath ?? ""}
+                onMove={onMoveToFolder}
+              />
+            )}
+            {matchedSupertags.length > 0 && (
+              <CoherenceHints
+                theme={theme}
+                supertags={allSupertags}
+                tags={noteTagList}
+                data={fieldData}
+                relPath={activeNote?.relPath ?? ""}
+              />
+            )}
+            <InverseRelations
               theme={theme}
               supertags={allSupertags}
-              tags={noteTagList}
               relPath={activeNote?.relPath ?? ""}
-              onMove={onMoveToFolder}
+              onOpenNote={onOpenNote}
             />
-          )}
-          {matchedSupertags.length > 0 && (
-            <CoherenceHints
-              theme={theme}
-              supertags={allSupertags}
-              tags={noteTagList}
-              data={fieldData}
-              relPath={activeNote?.relPath ?? ""}
-            />
-          )}
-          <InverseRelations
-            theme={theme}
-            supertags={allSupertags}
-            relPath={activeNote?.relPath ?? ""}
-            onOpenNote={onOpenNote}
-          />
+          </FeatureBoundary>
           {lines
             .filter((line) => !shownBySupertags.has(line.name))
             .map((line) => (
