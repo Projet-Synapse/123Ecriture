@@ -1,0 +1,184 @@
+// ✒️ 123ECRITURE — lib/supertags/dataBlock.ts — bloc « fiche » des supertags dans le corps de la note (pur)
+//////////////////////////////////////////////////////////////////////////////
+//
+// Les valeurs des champs de supertags vivent dans UN BLOC en tête du corps,
+// juste après le frontmatter (réservé aux informations techniques) :
+//
+//   ```fiche
+//   supertags: [personnage]
+//   Âge: 900
+//   Faction: "[[Les Ailés]]"
+//   ```
+//
+// Choix du format (docs/SUPERTAGS.md) : bloc de code délimité, langage
+// « fiche », contenu YAML à plat (une clé par ligne). Lisible tel quel dans
+// Obsidian ou sur GitHub, une ligne par valeur → les fusions de synchro se
+// font ligne par ligne, et l'analyse réutilise js-yaml (déjà là pour le
+// frontmatter). Le bloc n'est reconnu QU'EN TÊTE du corps (lignes vides
+// tolérées) : pas de recherche dans tout le texte, coût constant.
+//
+// Invariants :
+//   • Lecture tolérante : YAML cassé → bloc ignoré (data vide), jamais
+//     d'exception ; le texte reste intact.
+//   • Écriture : seul le bloc est remplacé ; frontmatter brut et reste du
+//     corps conservés à l'octet près. Bloc vide → bloc supprimé.
+//   • Priorité : bloc > frontmatter (mergeFieldData) ; le frontmatter
+//     reste lu en repli pour les anciennes notes.
+//
+//////////////////////////////////////////////////////////////////////////////
+
+import { dump, load } from 'js-yaml';
+
+import { joinFrontmatter, replaceFrontmatterData, splitFrontmatter, type FrontmatterData } from '../properties/frontmatter';
+
+export const DATA_BLOCK_LANG = 'fiche';
+// Clé du bloc qui porte les supertags ajoutés depuis l'appli.
+export const DATA_BLOCK_TAGS_KEY = 'supertags';
+
+const BLOCK_PATTERN = /^((?:[ \t]*\r?\n)*)```fiche[ \t]*\r?\n([\s\S]*?)(?:\r?\n)?```[ \t]*(?:\r?\n|$)((?:[ \t]*\r?\n)*)/;
+
+export type DataBlock = {
+  // Valeurs des champs (sans la clé supertags).
+  data: FrontmatterData;
+  // Supertags déclarés dans le bloc.
+  tags: string[];
+  // Texte brut du bloc dans le corps ('' si absent) : body === raw + rest.
+  raw: string;
+  rest: string;
+};
+
+function tagList(value: unknown): string[] {
+  const list = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[\s,]+/) : [];
+  return list.map((v) => String(v ?? '').trim().replace(/^#/, '')).filter(Boolean);
+}
+
+// Bloc en tête d'un CORPS (sans frontmatter).
+export function parseDataBlock(body: string): DataBlock {
+  const none: DataBlock = { data: {}, tags: [], raw: '', rest: body };
+  if (body.indexOf('```fiche') === -1) return none;
+  const m = BLOCK_PATTERN.exec(body);
+  if (!m) return none;
+  const raw = m[0];
+  const rest = body.slice(raw.length);
+  let parsed: unknown;
+  try {
+    parsed = m[2].trim() === '' ? {} : load(m[2]);
+  } catch {
+    return { data: {}, tags: [], raw, rest };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed instanceof Date) return { data: {}, tags: [], raw, rest };
+  const data: FrontmatterData = {};
+  let tags: string[] = [];
+  for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+    if (k.toLowerCase() === DATA_BLOCK_TAGS_KEY) tags = tagList(v);
+    else data[k] = v;
+  }
+  return { data, tags, raw, rest };
+}
+
+// Bloc d'une NOTE complète.
+export function dataBlockOf(content: string): DataBlock {
+  return parseDataBlock(splitFrontmatter(content).body);
+}
+
+export function serializeDataBlock(data: FrontmatterData, tags: readonly string[], eol: '\n' | '\r\n' = '\n'): string {
+  const obj: Record<string, unknown> = {};
+  if (tags.length > 0) obj[DATA_BLOCK_TAGS_KEY] = [...tags];
+  for (const [k, v] of Object.entries(data)) if (v !== undefined) obj[k] = v;
+  if (Object.keys(obj).length === 0) return '';
+  const yaml = dump(obj, { lineWidth: -1, flowLevel: 1 }).trimEnd().split('\n').join(eol);
+  return '```fiche' + eol + yaml + eol + '```' + eol;
+}
+
+// Remplace (ou crée, ou supprime si vide) le bloc d'une note.
+export function replaceDataBlock(content: string, data: FrontmatterData, tags: readonly string[]): string {
+  const split = splitFrontmatter(content);
+  const { block, eol, bom } = split;
+  const body = block ? split.body : split.body.slice(bom.length);
+  const current = parseDataBlock(body);
+  const text = serializeDataBlock(data, tags, eol);
+  const rest = current.raw ? current.rest : body.replace(/^(?:[ \t]*\r?\n)+/, '');
+  const newBody = text ? (rest ? text + eol + rest : text) : rest;
+  return block ? joinFrontmatter(block, newBody) : bom + newBody;
+}
+
+// Données vues par les supertags : frontmatter en repli, bloc prioritaire
+// (comparaison des clés sans casse, comme fieldKeyIn).
+export function mergeFieldData(frontmatter: FrontmatterData, block: FrontmatterData): FrontmatterData {
+  const out: FrontmatterData = {};
+  const blockKeys = new Set(Object.keys(block).map((k) => k.toLowerCase()));
+  for (const [k, v] of Object.entries(frontmatter)) if (!blockKeys.has(k.toLowerCase())) out[k] = v;
+  for (const [k, v] of Object.entries(block)) out[k] = v;
+  return out;
+}
+
+// Clés techniques du frontmatter : jamais déplacées dans le bloc.
+const TECHNICAL_KEYS = new Set([
+  'tags', 'tag', 'aliases', 'alias', 'cssclasses', 'cssclass', 'created', 'modified', 'updated', 'date created', 'date modified',
+  'publish', 'permalink', 'id', 'uid', 'banner', 'cover', 'image', '_formules', 'ailock', 'type',
+]);
+export function isTechnicalKey(key: string): boolean {
+  const k = key.toLowerCase();
+  return TECHNICAL_KEYS.has(k) || k.startsWith('_') || k.startsWith('123');
+}
+
+// Écriture depuis le panneau Propriétés : « next » est la vue fusionnée
+// modifiée. Les clés changées vont dans le bloc (et quittent le frontmatter),
+// les supertags ajoutés à « tags » vont dans la clé supertags du bloc,
+// « _formules » et les autres clés techniques restent au frontmatter.
+export function applyFieldDataChange(content: string, before: FrontmatterData, next: FrontmatterData): string {
+  const split = splitFrontmatter(content);
+  const fm: FrontmatterData = { ...split.data };
+  const cur = parseDataBlock(split.block ? split.body : split.body.slice(split.bom.length));
+  const blockData: FrontmatterData = { ...cur.data };
+  const tags = [...cur.tags];
+  let fmChanged = false;
+  const lower = (k: string) => k.toLowerCase();
+  const dropFrom = (obj: FrontmatterData, key: string) => {
+    let hit = false;
+    for (const k of Object.keys(obj)) if (lower(k) === lower(key)) { delete obj[k]; hit = true; }
+    return hit;
+  };
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  for (const [k, v] of Object.entries(next)) {
+    if (same(before[k], v)) continue;
+    if (TAG_KEY.test(k)) {
+      const had = new Set(tagList(before[k]).map(lower));
+      for (const t of tagList(v)) if (!had.has(lower(t)) && !tags.some((x) => lower(x) === lower(t))) tags.push(t);
+      continue;
+    }
+    if (isTechnicalKey(k)) { fm[k] = v; fmChanged = true; continue; }
+    if (dropFrom(fm, k)) fmChanged = true;
+    dropFrom(blockData, k);
+    blockData[k] = v;
+  }
+  for (const k of Object.keys(before)) {
+    if (k in next) continue;
+    if (isTechnicalKey(k)) { if (dropFrom(fm, k)) fmChanged = true; continue; }
+    if (dropFrom(fm, k)) fmChanged = true;
+    dropFrom(blockData, k);
+  }
+  let out = content;
+  if (fmChanged) out = replaceFrontmatterData(out, fm);
+  return replaceDataBlock(out, blockData, tags);
+}
+const TAG_KEY = /^tags?$/i;
+
+
+// Migration EXPLICITE : déplace dans le bloc les clés du frontmatter qui
+// sont des champs de supertags (noms comparés sans casse), sans jamais
+// toucher aux clés techniques. Renvoie null si rien à déplacer.
+export function migrateFieldsToBlock(content: string, fieldNames: ReadonlySet<string>): { content: string; moved: string[] } | null {
+  const split = splitFrontmatter(content);
+  if (!split.block) return null;
+  const moved = Object.keys(split.data).filter((k) => fieldNames.has(k.toLowerCase()) && !isTechnicalKey(k));
+  if (moved.length === 0) return null;
+  const fm: FrontmatterData = {};
+  const add: FrontmatterData = {};
+  for (const [k, v] of Object.entries(split.data)) (moved.includes(k) ? add : fm)[k] = v;
+  const cur = parseDataBlock(split.body);
+  // Une valeur déjà dans le bloc gagne (elle est la plus récente).
+  const blockData = mergeFieldData(add, cur.data);
+  const withFm = replaceFrontmatterData(content, fm);
+  return { content: replaceDataBlock(withFm, blockData, cur.tags), moved };
+}

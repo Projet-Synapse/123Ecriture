@@ -25,6 +25,7 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { parseFrontmatter } from '../properties/frontmatter';
+import { mergeFieldData, parseDataBlock } from '../supertags/dataBlock';
 
 //////// 1. Facettes d'une note ////////////////////////////////////////////
 
@@ -70,6 +71,13 @@ export function extractNoteFacets(content: string, isMarkdown = true): NoteFacet
   } catch {
     // frontmatter illisible : seulement les tags du texte
   }
+  // Bloc « fiche » des supertags (lib/supertags/dataBlock) : ses valeurs
+  // priment sur le frontmatter, ses supertags comptent comme des tags.
+  const fiche = parseDataBlock(body);
+  if (fiche.raw) {
+    data = mergeFieldData(data, fiche.data);
+    body = fiche.rest;
+  }
   const tags = new Set<string>();
   const props: Record<string, string[]> = {};
   for (const [key, value] of Object.entries(data)) {
@@ -81,6 +89,10 @@ export function extractNoteFacets(content: string, isMarkdown = true): NoteFacet
       continue;
     }
     props[key] = valuesOf(value);
+  }
+  for (const tag of fiche.tags) {
+    const clean = cleanTag(tag);
+    if (clean) tags.add(clean);
   }
   for (const match of body.matchAll(BODY_TAG)) {
     const clean = cleanTag(match[2].replace(/\/+$/, ''));

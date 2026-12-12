@@ -34,6 +34,7 @@ import {
 } from '../../lib/supertags/supertags';
 import type { Theme } from '../../theme';
 import { DraftTextField } from '../editors/DraftTextField';
+import { FicheMigration } from './FicheMigration';
 import { SupertagTable } from './SupertagTable';
 
 // ✒️ 123ECRITURE — components/supertags/SupertagsPanel.tsx — onglet « Supertags » de la barre latérale
@@ -145,6 +146,7 @@ export function SupertagsPanel({ theme, onOpenNote, onOpenTimeline }: Props) {
         </Pressable>
       </View>
       {error && <Text style={[styles.error, { color: theme.danger }]}>{error}</Text>}
+      <FicheMigration theme={theme} supertags={supertags} />
 
       {supertags.length === 0 && <Text style={[styles.muted, { color: theme.textMuted }]}>Aucun supertag pour l’instant.</Text>}
       {supertags.map((t) => {
