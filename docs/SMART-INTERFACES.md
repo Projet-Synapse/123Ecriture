@@ -82,12 +82,12 @@ On peut modifier le rendu à la main. Le commentaire de fin garde une **empreint
 
 Un gabarit reste **lié** aux notes créées à partir de lui. Le lien est rangé dans la fiche (`gabarits: [{ id, version }]`, voir [SUPERTAGS.md](SUPERTAGS.md)), jamais dans le frontmatter. **Livré dans la PR des gabarits multiples :** le lien est écrit à chaque application d'un gabarit et la version du gabarit augmente quand son squelette change.
 
-**Propagation en masse (PR suivante)**, sur action explicite dans la section Supertags (« Propager la v3 aux notes ») :
+**Propagation en masse (livrée)** : section Supertags → supertag → 📄 Gabarits → « ⇉ Propager la vN aux notes liées » (code : `lib/supertags/propagation.ts`, `components/supertags/TemplatePropagation.tsx`). L'analyse relit seulement les notes qui portent le supertag (repérées par l'index) et garde celles liées à ce gabarit :
 1. **Aperçu.** Les notes liées dont la version est inférieure à celle du gabarit, avec pour chacune les changements prévus : sections ajoutées, sections déplacées, champs ajoutés à la fiche.
 2. **Changements autorisés : ajouter ou réorganiser, jamais supprimer.** Les sections absentes sont ajoutées, et les sections existantes sont replacées dans l'ordre du gabarit en déplaçant tout leur contenu. Le texte de l'autrice n'est jamais supprimé ni modifié, et les sections qui ne viennent pas du gabarit restent en place.
 3. **Conflits signalés, non résolus automatiquement.** C'est le cas d'une section renommée ou supprimée dans le gabarit alors que la note a l'ancienne, d'un titre en double ou d'une note verrouillée (aiLock). La note est alors listée « à revoir » et n'est pas touchée pour ce point.
 4. **Sauvegarde préalable** de chaque fichier dans `.123ecriture/sauvegardes/gabarits-<date>/`, puis **confirmation explicite**.
-5. **Annulable.** Un journal de la propagation est gardé à côté de la sauvegarde. « Annuler la dernière propagation » restaure les fichiers, sauf ceux modifiés depuis, qui sont signalés.
+5. **Annulable.** Le journal `.123ecriture/sauvegardes/derniere-propagation.json` garde le dossier de sauvegarde et l'empreinte de chaque note écrite. « ↶ Annuler la dernière propagation » restaure les copies, sauf les notes modifiées depuis (empreinte différente), qui sont listées. Une vérification finale refuse toute réorganisation qui perdrait une ligne (conflit « Réorganisation refusée »).
 6. Après succès, la version du lien de chaque note est mise à jour.
 
 ## Limites actuelles
