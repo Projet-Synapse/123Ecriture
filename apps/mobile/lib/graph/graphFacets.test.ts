@@ -37,6 +37,14 @@ describe('extractNoteFacets', () => {
   });
 });
 
+describe('frontmatterKeys (valeurs encore à migrer)', () => {
+  it('ne garde que les clés absentes de la fiche, sans les tags', () => {
+    const fence = '`'.repeat(3);
+    const md = '---\ntags: [personnage]\nÂge: 30\nFaction: x\n---\n' + fence + '123-fiche\nfaction: "[[A]]"\n' + fence + '\nTexte';
+    expect(extractNoteFacets(md).frontmatterKeys).toEqual(['Âge']);
+  });
+});
+
 describe('noteMatchesFilter', () => {
   it('filtre vide ou inactif : tout passe, même une note non lue', () => {
     expect(noteMatchesFilter(undefined, undefined)).toBe(true);

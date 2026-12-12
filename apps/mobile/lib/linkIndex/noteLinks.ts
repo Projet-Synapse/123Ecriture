@@ -36,6 +36,9 @@ export type ParsedNote = {
   // Propriétés : valeurs en texte (filtre) et données brutes (formes, image).
   props: Record<string, string[]>;
   data: Record<string, unknown>;
+  // Clés venues du seul frontmatter (absentes des anciens caches : alors
+  // toutes les clés de data comptent).
+  fmKeys?: string[];
   image: NoteImageRef | null;
   size: number;
   // Ensemble des mots de la note (empreintes, base64) : pré-filtre des
@@ -88,6 +91,7 @@ export function parseNote(content: string, isMarkdown = true): ParsedNote {
     tags: facets.tags,
     props: Object.keys(data).length > 0 ? facets.props : {},
     data,
+    ...(facets.frontmatterKeys && facets.frontmatterKeys.length > 0 && Object.keys(data).length > 0 ? { fmKeys: facets.frontmatterKeys } : {}),
     image: noteImageRef(facets.data, content),
     size: content.length,
     words: encodeWordSet(wordHashes(content)),

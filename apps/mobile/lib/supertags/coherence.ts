@@ -13,22 +13,24 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { parseFlexRange } from '../timeline/flexDate';
-import { linkTargets, noteKey, titleOfPath } from './relations';
+import { createLinkResolver, linkRaws, type LinkResolver } from './relations';
 import { chronoFields, descendantIds, fieldKeyIn, fieldsForNote, findSupertag, foldTag, supertagsForTags, type Supertag } from './supertags';
 
 export type CoherenceEntry = { tags: readonly string[]; data: Record<string, unknown> };
 export type CoherenceIssue = { kind: 'required' | 'link' | 'dates'; field: string; message: string };
 
-// clé de note (titre replié) → tags repliés, pour vérifier les liens.
-export function tagsByNoteKey(entries: Iterable<[string, CoherenceEntry]>): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>();
-  for (const [relPath, e] of entries) out.set(noteKey(titleOfPath(relPath)), new Set(e.tags.map(foldTag)));
-  return out;
+// Cibles des liens : résolution PAR CHEMIN (lib/supertags/relations) et
+// tags repliés de chaque note.
+export type CoherenceTargets = { resolve: LinkResolver; tags: Map<string, Set<string>> };
+export function tagsByNoteKey(entries: Iterable<[string, CoherenceEntry]>): CoherenceTargets {
+  const tags = new Map<string, Set<string>>();
+  for (const [relPath, e] of entries) tags.set(relPath, new Set(e.tags.map(foldTag)));
+  return { resolve: createLinkResolver(tags.keys()), tags };
 }
 
 const empty = (v: unknown) => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
 
-export function noteIssues(supertags: readonly Supertag[], entry: CoherenceEntry, targets: Map<string, Set<string>>): CoherenceIssue[] {
+export function noteIssues(supertags: readonly Supertag[], entry: CoherenceEntry, targets: CoherenceTargets, relPath = ''): CoherenceIssue[] {
   const matched = supertagsForTags(supertags, [...entry.tags]);
   if (matched.length === 0) return [];
   const out: CoherenceIssue[] = [];
@@ -41,9 +43,10 @@ export function noteIssues(supertags: readonly Supertag[], entry: CoherenceEntry
         const exp = supertags.find((t) => foldTag(t.name) === foldTag(f.expects ?? ''));
         const okNames = new Set<string>([foldTag(f.expects)]);
         if (exp) for (const id of descendantIds(supertags, exp.id)) { const d = findSupertag(supertags, id); if (d) okNames.add(foldTag(d.name)); }
-        for (const target of linkTargets(value)) {
-          const tags = targets.get(target);
-          if (!tags) out.push({ kind: 'link', field: f.name, message: '« ' + f.name + ' » pointe vers une note absente (' + target + ')' });
+        for (const raw of linkRaws(value)) {
+          const path = targets.resolve(raw, relPath);
+          const tags = path === null ? undefined : targets.tags.get(path);
+          if (!tags) out.push({ kind: 'link', field: f.name, message: '« ' + f.name + ' » pointe vers une note absente (' + raw + ')' });
           else if (![...tags].some((t) => okNames.has(t))) out.push({ kind: 'link', field: f.name, message: '« ' + f.name + ' » pointe vers une note sans #' + f.expects });
         }
       }
@@ -67,7 +70,7 @@ export function vaultIssues(supertags: readonly Supertag[], entries: ReadonlyMap
   const targets = tagsByNoteKey(entries);
   const out: { relPath: string; issues: CoherenceIssue[] }[] = [];
   for (const [relPath, e] of entries) {
-    const issues = noteIssues(supertags, e, targets);
+    const issues = noteIssues(supertags, e, targets, relPath);
     if (issues.length > 0) out.push({ relPath, issues });
   }
   return out.sort((a, b) => a.relPath.localeCompare(b.relPath, 'fr'));

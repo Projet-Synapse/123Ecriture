@@ -20,7 +20,11 @@ Un champ de type **lien** (par exemple « Faction » → `[[Les Ailés]]`) peut 
 - La liste est **calculée** depuis l'index des liens (tags + données de chaque note, fiche comprise). Rien n'est écrit dans les fichiers, et le coffre n'est pas relu. Elle n'est recalculée que si l'index ou les supertags changent, jamais à la frappe.
 - Héritage compris : un `#mage` qui hérite de `#personnage` compte aussi.
 - Résolution : nom de note sans dossier, sans casse ni accents (`[[Factions/Les Ailés|alias]]` → « Les Ailés »). La valeur peut être un lien, une liste de liens ou un simple nom.
-- Limite : deux notes homonymes dans des dossiers différents reçoivent la même liste inverse.
+- Homonymes : liens résolus par chemin (voir plus bas), chaque note reçoit sa propre liste inverse.
+
+## Résolution des liens (relations, cohérence)
+
+Comme dans Obsidian : `[[Dossier/Nom]]` vise la note dont le chemin finit par ce dossier et ce nom ; `[[Nom]]` vise la note de ce nom, et s'il y a des homonymes, celle du même dossier que la note qui écrit le lien, sinon le chemin le plus court. Deux notes homonymes ne se confondent plus.
 
 ## Cohérence du monde
 
@@ -29,7 +33,7 @@ L'appli **signale**, sans rien modifier :
 - un **lien** vers une note qui ne porte pas le **supertag attendu** (réglage « Supertag attendu » d'un champ lien, ses descendants comptent), ou vers une note absente ;
 - des **dates incohérentes** : fin avant début, pour les supertags au rôle ⏳ Chronologique.
 
-Où : petites lignes « ⚠️ … » en tête des Propriétés de la note, et encart repliable « ⚠️ Cohérence : n point(s) dans m note(s) » dans la section ＃ Supertags (clic = ouvrir la note). Tout est calculé depuis l'index des liens (`lib/supertags/coherence.ts`) : pas de relecture du coffre, pas de calcul à la frappe. Limite : la résolution des liens se fait par nom de note (homonymes confondus).
+Où : petites lignes « ⚠️ … » en tête des Propriétés de la note, et encart repliable « ⚠️ Cohérence : n point(s) dans m note(s) » dans la section ＃ Supertags (clic = ouvrir la note). Tout est calculé depuis l'index des liens (`lib/supertags/coherence.ts`) : pas de relecture du coffre, pas de calcul à la frappe. Les liens sont résolus **par chemin** (voir Relations).
 
 ## Gabarits multiples
 

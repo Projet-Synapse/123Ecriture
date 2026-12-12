@@ -51,7 +51,10 @@ export function FicheMigration({ theme, supertags }: { theme: Theme; supertags: 
       const names = new Set<string>();
       for (const tag of entry.tags) for (const n of fieldsByTag.get(foldTag(tag)) ?? []) names.add(n);
       if (names.size === 0) continue;
-      if (Object.keys(entry.data).some((k) => names.has(k.toLowerCase()))) out.push({ relPath, names });
+      // Seules les valeurs encore dans le frontmatter comptent (les notes déjà
+      // migrées ne sont plus proposées). Anciens caches : toutes les clés.
+      const keys = entry.fmKeys ?? Object.keys(entry.data);
+      if (keys.some((k) => names.has(k.toLowerCase()))) out.push({ relPath, names });
     }
     return out;
   }, [index.entries, fieldsByTag]);
