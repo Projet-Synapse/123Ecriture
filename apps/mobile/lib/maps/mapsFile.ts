@@ -1,3 +1,4 @@
+import { minPoints, normalizePath, normalizeZone, type MapPath, type MapZone, type ShapeKind } from './mapShapes';
 import { sanitizeHexColor, sanitizeIcon, sanitizeLabelMode, sanitizeShape, sanitizeSize, type LabelMode, type PinShape, type PinSize } from './mapStyle';
 
 // ✒️ 123ECRITURE — lib/maps/mapsFile.ts — cartes du coffre et leurs épingles (pur)
@@ -37,7 +38,7 @@ export const MAPS_VERSION = 1;
 // Apparence (facultative, rétrocompatible) : icon (emoji), color (#hex,
 // sinon couleur du supertag), shape, size, labelMode.
 export type MapPin = { id: string; x: number; y: number; note: string; label?: string; icon?: string; color?: string; shape?: PinShape; size?: PinSize; labelMode?: LabelMode; updatedAt?: string };
-export type VaultMap = { id: string; name: string; image: string; width?: number; height?: number; updatedAt?: string; pins: MapPin[] };
+export type VaultMap = { id: string; name: string; image: string; width?: number; height?: number; updatedAt?: string; pins: MapPin[]; zones?: MapZone[]; paths?: MapPath[] };
 export type MapsFile = { version: number; maps: VaultMap[] };
 
 export const EMPTY_MAPS: MapsFile = { version: MAPS_VERSION, maps: [] };
@@ -67,7 +68,13 @@ function normalizeMap(v: unknown): VaultMap | null {
   if (!isObj(v) || typeof v.id !== 'string' || !v.id || typeof v.image !== 'string' || !v.image) return null;
   const pins = Array.isArray(v.pins) ? v.pins.map(normalizePin).filter((p): p is MapPin => p !== null) : [];
   const name = typeof v.name === 'string' && v.name.trim() ? v.name : baseName(v.image);
-  return { ...(v as Record<string, unknown>), id: v.id, name, image: v.image, pins } as VaultMap;
+  const out = { ...(v as Record<string, unknown>), id: v.id, name, image: v.image, pins } as VaultMap;
+  // Zones et chemins : facultatifs (absents tant qu'on n'en dessine pas).
+  if (Array.isArray(v.zones)) out.zones = v.zones.map(normalizeZone).filter((z): z is MapZone => z !== null);
+  else delete out.zones;
+  if (Array.isArray(v.paths)) out.paths = v.paths.map(normalizePath).filter((p): p is MapPath => p !== null);
+  else delete out.paths;
+  return out;
 }
 
 export function normalizeMapsFile(value: unknown): MapsFile {
@@ -182,7 +189,49 @@ export function mergeMapsWithoutBase(localText: string, remoteText: string, newe
   const l = parseMapsText(localText);
   const r = parseMapsText(remoteText);
   if (!l.ok || !r.ok) return null;
-  const maps = unionById(l.file.maps, r.file.maps, newer, (lm, rm, w) => ({ ...w, pins: unionById(lm.pins, rm.pins, newer) }));
+  const maps = unionById(l.file.maps, r.file.maps, newer, (lm, rm, w) => {
+    const m: VaultMap = { ...w, pins: unionById(lm.pins, rm.pins, newer) };
+    if (lm.zones || rm.zones) m.zones = unionById(lm.zones ?? [], rm.zones ?? [], newer);
+    if (lm.paths || rm.paths) m.paths = unionById(lm.paths ?? [], rm.paths ?? [], newer);
+    return m;
+  });
   const winner = newer === 'local' ? l.file : r.file;
   return serializeMapsFile({ ...winner, maps });
+}
+
+//////// Zones et chemins ////////////////////////////////////////////////////
+type Shape<K extends ShapeKind> = K extends 'zones' ? MapZone : MapPath;
+
+export function shapesOf<K extends ShapeKind>(m: VaultMap, kind: K): Shape<K>[] {
+  return ((kind === 'zones' ? m.zones : m.paths) ?? []) as Shape<K>[];
+}
+
+function withShapes<K extends ShapeKind>(file: MapsFile, mapId: string, kind: K, fn: (list: Shape<K>[]) => Shape<K>[], now: string): MapsFile {
+  return { ...file, maps: file.maps.map((m) => (m.id === mapId ? touch({ ...m, [kind]: fn(shapesOf(m, kind)) }, now) : m)) };
+}
+
+export function addShape<K extends ShapeKind>(file: MapsFile, mapId: string, kind: K, shape: Shape<K>, now: string): MapsFile {
+  if (shape.points.length < minPoints(kind)) return file;
+  return withShapes(file, mapId, kind, (l) => [...l.filter((x) => x.id !== shape.id), touch(shape, now)], now);
+}
+
+export function updateShape<K extends ShapeKind>(file: MapsFile, mapId: string, kind: K, id: string, patch: Partial<Omit<Shape<K>, 'id'>>, now: string): MapsFile {
+  return withShapes(
+    file,
+    mapId,
+    kind,
+    (l) =>
+      l.map((x) => {
+        if (x.id !== id) return x;
+        const next = dropUndefined({ ...x, ...patch } as Shape<K>);
+        if (next.points.length < minPoints(kind)) return x;
+        next.points = next.points.map(([px, py]) => [clamp01(px), clamp01(py)]);
+        return touch(next, now);
+      }),
+    now,
+  );
+}
+
+export function removeShape(file: MapsFile, mapId: string, kind: ShapeKind, id: string, now: string): MapsFile {
+  return withShapes(file, mapId, kind, (l) => l.filter((x) => x.id !== id), now);
 }

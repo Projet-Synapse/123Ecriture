@@ -3,6 +3,8 @@ import { Image, PanResponder, Platform, StyleSheet, Text, View, type GestureResp
 
 import { clampView, fitView, panView, scaleBounds, stepView, toRelative, toScreen, zoomViewAt, type MapView as View2D } from '../../lib/maps/mapViewport';
 import { centerOn } from '../../lib/maps/mapSearch';
+import { bboxOf, centroid, distToPolyline, midpointAlong, pointInPoly, type Pt, type ShapeKind } from '../../lib/maps/mapShapes';
+import { ShapesLayer, type ShapeDisplay } from './ShapesLayer';
 import { labelWidth, placeLabels, type LabelBox } from '../../lib/maps/mapLabels';
 import type { MapPin } from '../../lib/maps/mapsFile';
 import { inkOn, pinSizePx } from '../../lib/maps/mapStyle';
@@ -55,7 +57,19 @@ type Props = {
   // Recherche : centrer (animé) sur un point ; épingle mise en évidence.
   focus?: { n: number; x: number; y: number } | null;
   highlightId?: string | null;
+  // Zones et chemins : affichage, tracé en cours, édition des sommets.
+  shapes?: ShapeDisplay[];
+  selectedShape?: string | null;
+  draft?: { kind: ShapeKind; points: Pt[] } | null;
+  onDrawPoint?: (rx: number, ry: number) => void;
+  editShape?: { kind: ShapeKind; id: string } | null;
+  onVertexMove?: (index: number, rx: number, ry: number, insert: boolean) => void;
+  onShapePress?: (kind: ShapeKind, id: string) => void;
+  onVertexRemove?: (index: number) => void;
 };
+
+const NO_SHAPES: ShapeDisplay[] = [];
+const HANDLE_R = 14;
 
 // Géométrie d'une épingle à l'écran : centre de la tête (cx, cy) par
 // rapport au point, rayon de clic, bas du symbole (pour l'étiquette).
@@ -68,7 +82,7 @@ export function pinGeom(p: Pick<MapPin, 'shape' | 'size'>): { d: number; cy: num
 const LONG_PRESS_MS = 550;
 const DECODE_CAP = Platform.OS === 'web' ? 32768 : 2048;
 
-export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPinPress, onPinMoved, zoomCmd, onHoverPin, focus, highlightId }: Props) {
+export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPinPress, onPinMoved, zoomCmd, onHoverPin, focus, highlightId, shapes = NO_SHAPES, selectedShape = null, draft = null, onDrawPoint, editShape = null, onVertexMove, onShapePress, onVertexRemove }: Props) {
   //////// 2. Vue animée ///////////////////////////////////////////////////////
   const size = useRef({ w: 0, h: 0 });
   const view = useRef<View2D>({ tx: 0, ty: 0, s: 1 });
@@ -78,6 +92,7 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
   const [frame, setFrame] = useState<{ v: View2D; w: number; h: number }>({ v: { tx: 0, ty: 0, s: 1 }, w: 0, h: 0 });
   const [drag, setDrag] = useState<{ id: string; rx: number; ry: number } | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
+  const [vDrag, setVDrag] = useState<{ i: number; insert: boolean; rx: number; ry: number } | null>(null);
 
   const bounds = useCallback(() => scaleBounds(imgW, imgH, size.current.w, size.current.h), [imgW, imgH]);
   const publish = useCallback(() => setFrame({ v: view.current, w: size.current.w, h: size.current.h }), []);
@@ -174,8 +189,60 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
     [imgW, imgH],
   );
 
+  // Zones et chemins : sommets du tracé édité, poignées, test de clic.
+  const editPts = useMemo(() => (editShape ? (shapes.find((x) => x.id === editShape.id)?.points ?? null) : null), [shapes, editShape]);
+  const geo = useRef({ shapes, editPts, editKind: editShape?.kind ?? null, draft });
+  useEffect(() => {
+    geo.current = { shapes, editPts, editKind: editShape?.kind ?? null, draft };
+  }, [shapes, editPts, editShape, draft]);
+  const handlesOf = useCallback((pts: Pt[], kind: ShapeKind | null) => {
+    const out: { i: number; insert: boolean; x: number; y: number }[] = [];
+    pts.forEach((p, i) => out.push({ i, insert: false, x: p[0], y: p[1] }));
+    const n = pts.length;
+    for (let i = 0; i < n - (kind === 'zones' ? 0 : 1); i++) {
+      const q = pts[(i + 1) % n];
+      out.push({ i: i + 1, insert: true, x: (pts[i][0] + q[0]) / 2, y: (pts[i][1] + q[1]) / 2 });
+    }
+    return out;
+  }, []);
+  const hitHandle = useCallback(
+    (x: number, y: number) => {
+      const { editPts: pts, editKind } = geo.current;
+      if (!pts) return null;
+      for (const hd of handlesOf(pts, editKind)) {
+        const s = toScreen(view.current, imgW, imgH, hd.x, hd.y);
+        if ((s.x - x) ** 2 + (s.y - y) ** 2 <= HANDLE_R ** 2) return hd;
+      }
+      return null;
+    },
+    [imgW, imgH, handlesOf],
+  );
+  const hitShape = useCallback(
+    (x: number, y: number): ShapeDisplay | null => {
+      const r = toRelative(view.current, imgW, imgH, x, y);
+      const list = geo.current.shapes;
+      const pxPerRel = view.current.s * Math.max(imgW, imgH);
+      // Chemins d'abord (dessus), puis zones ; le dernier dessiné gagne.
+      for (let i = list.length - 1; i >= 0; i--) {
+        const sh = list[i];
+        if (sh.kind !== 'paths' || sh.dim) continue;
+        const tol = (Math.max(8, sh.width / 2 + 5)) / pxPerRel;
+        const b = bboxOf(sh.points);
+        if (r.rx < b.x0 - tol || r.rx > b.x1 + tol || r.ry < b.y0 - tol || r.ry > b.y1 + tol) continue;
+        const pts = sh.points.map(([px, py]) => { const s = toScreen(view.current, imgW, imgH, px, py); return [s.x, s.y] as Pt; });
+        if (distToPolyline(x, y, pts) <= Math.max(8, sh.width / 2 + 5)) return sh;
+      }
+      for (let i = list.length - 1; i >= 0; i--) {
+        const sh = list[i];
+        if (sh.kind === 'zones' && !sh.dim && pointInPoly(r.rx, r.ry, sh.points)) return sh;
+      }
+      return null;
+    },
+    [imgW, imgH],
+  );
+
   //////// 3. Gestes ///////////////////////////////////////////////////////////
-  type G = { x: number; y: number; t: number; moved: number; dist: number; lastDx: number; lastDy: number; pin: PinDisplay | null; timer: ReturnType<typeof setTimeout> | null; long: boolean };
+  type G = { x: number; y: number; t: number; moved: number; dist: number; lastDx: number; lastDy: number; pin: PinDisplay | null; handle: { i: number; insert: boolean; x: number; y: number } | null; timer: ReturnType<typeof setTimeout> | null; long: boolean };
   const handlers = useRef<{ grant: (e: GestureResponderEvent) => void; move: (e: GestureResponderEvent, g: PanResponderGestureState) => void; release: () => void }>({ grant: () => undefined, move: () => undefined, release: () => undefined });
   useEffect(() => {
     let st: G | null = null;
@@ -188,9 +255,10 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
         const x = e.nativeEvent.locationX;
         const y = e.nativeEvent.locationY;
         target.current = null;
-        const cur: G = { x, y, t: Date.now(), moved: 0, dist: touchDist(e), lastDx: 0, lastDy: 0, pin: hitPin(x, y), timer: null, long: false };
+        const handle = hitHandle(x, y);
+        const cur: G = { x, y, t: Date.now(), moved: 0, dist: touchDist(e), lastDx: 0, lastDy: 0, pin: handle || geo.current.draft ? null : hitPin(x, y), handle, timer: null, long: false };
         // Appui long sur le fond : nouvelle épingle à cet endroit.
-        if (!cur.pin)
+        if (!cur.pin && !cur.handle && !geo.current.draft)
           cur.timer = setTimeout(() => {
             if (st === cur && cur.moved < 8 && cur.dist === 0) {
               cur.long = true;
@@ -218,6 +286,13 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
         st.lastDx = g.dx;
         st.lastDy = g.dy;
         st.moved += Math.abs(ddx) + Math.abs(ddy);
+        if (st.handle && st.moved > 4) {
+          const s = toScreen(view.current, imgW, imgH, st.handle.x, st.handle.y);
+          const r = toRelative(view.current, imgW, imgH, s.x + g.dx, s.y + g.dy);
+          setVDrag({ i: st.handle.i, insert: st.handle.insert, rx: Math.min(1, Math.max(0, r.rx)), ry: Math.min(1, Math.max(0, r.ry)) });
+          return;
+        }
+        if (st.handle) return;
         if (st.pin && st.moved > 4) {
           const s = toScreen(view.current, imgW, imgH, st.pin.x, st.pin.y);
           const r = toRelative(view.current, imgW, imgH, s.x + g.dx, s.y + g.dy);
@@ -242,13 +317,32 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
             });
           return;
         }
-        if (tap && addMode) {
-          const r = toRelative(view.current, imgW, imgH, cur.x, cur.y);
-          if (r.inside) onAddAt(r.rx, r.ry);
+        if (cur.handle) {
+          if (tap && !cur.handle.insert) {
+            onVertexRemove?.(cur.handle.i);
+            return;
+          }
+          setVDrag((vd) => {
+            if (vd) onVertexMove?.(vd.i, vd.rx, vd.ry, vd.insert);
+            return null;
+          });
+          return;
         }
+        if (!tap) return;
+        const r = toRelative(view.current, imgW, imgH, cur.x, cur.y);
+        if (geo.current.draft) {
+          if (r.inside) onDrawPoint?.(r.rx, r.ry);
+          return;
+        }
+        if (addMode) {
+          if (r.inside) onAddAt(r.rx, r.ry);
+          return;
+        }
+        const sh = hitShape(cur.x, cur.y);
+        if (sh) onShapePress?.(sh.kind, sh.id);
       },
     };
-  }, [hitPin, setNow, bounds, imgW, imgH, onAddAt, onPinPress, onPinMoved, addMode]);
+  }, [hitPin, hitHandle, hitShape, setNow, bounds, imgW, imgH, onAddAt, onPinPress, onPinMoved, addMode, onDrawPoint, onVertexMove, onShapePress, onVertexRemove]);
   // Créé une fois ; les refs ne sont lues que dans les gestionnaires.
   // eslint-disable-next-line react-hooks/refs
   const [responder] = useState(() =>
@@ -336,10 +430,27 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
     () => ({ position: 'absolute' as const, left: 0, top: 0, width: bw, height: bh, transform: [{ translateX: v.tx + ((k - 1) * bw) / 2 }, { translateY: v.ty + ((k - 1) * bh) / 2 }, { scale: k }] }),
     [bw, bh, v.tx, v.ty, k],
   );
+  // Sommets en cours de déplacement : aperçu immédiat (sans écrire).
+  const livePts = useMemo(() => {
+    if (!editPts) return null;
+    if (!vDrag) return editPts;
+    const pts = editPts.slice();
+    if (vDrag.insert) pts.splice(vDrag.i, 0, [vDrag.rx, vDrag.ry]);
+    else pts[vDrag.i] = [vDrag.rx, vDrag.ry];
+    return pts;
+  }, [editPts, vDrag]);
+  const shownShapes = useMemo(() => (editShape && livePts && vDrag ? shapes.map((x) => (x.id === editShape.id ? { ...x, points: livePts } : x)) : shapes), [shapes, editShape, livePts, vDrag]);
+  const shapeLabels = useMemo(
+    () => shapes.filter((x) => x.name && !x.dim).map((x) => { const c = x.kind === 'zones' ? centroid(x.points) : midpointAlong(x.points); return { id: x.id, rx: c[0], ry: c[1], text: x.name, color: x.color }; }),
+    [shapes],
+  );
   return (
     <View ref={hostRef} style={styles.host} onLayout={onLayout} {...responder.panHandlers} testID="carte-vue">
       <Image source={{ uri }} style={imageStyle} resizeMode="stretch" resizeMethod="resize" />
-      {w > 0 && <PinsLayer theme={theme} pins={pins} v={v} w={w} h={h} imgW={imgW} imgH={imgH} drag={drag} hoverId={hoverId} highlightId={highlightId ?? null} />}
+      {w > 0 && <ShapesLayer shapes={shownShapes} v={v} w={w} h={h} imgW={imgW} imgH={imgH} selected={selectedShape} draft={draft} accent={theme.accent} />}
+      {w > 0 && draft && draft.points.map((p, i) => { const s = toScreen(v, imgW, imgH, p[0], p[1]); return <View key={'d' + i} pointerEvents="none" style={[styles.abs, styles.handle, { left: s.x - 5, top: s.y - 5, width: 10, height: 10, borderColor: theme.accent, backgroundColor: i === 0 ? theme.accent : '#ffffff' }]} />; })}
+      {w > 0 && livePts && handlesOf(livePts, editShape?.kind ?? null).map((hd) => { const s = toScreen(v, imgW, imgH, hd.x, hd.y); const r = hd.insert ? 5 : 8; return <View key={(hd.insert ? 'm' : 'v') + hd.i} pointerEvents="none" style={[styles.abs, styles.handle, { left: s.x - r, top: s.y - r, width: r * 2, height: r * 2, borderColor: theme.accent, backgroundColor: hd.insert ? theme.accent + '88' : '#ffffff' }]} />; })}
+      {w > 0 && <PinsLayer shapeLabels={shapeLabels} theme={theme} pins={pins} v={v} w={w} h={h} imgW={imgW} imgH={imgH} drag={drag} hoverId={hoverId} highlightId={highlightId ?? null} />}
     </View>
   );
 }
@@ -348,8 +459,9 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
 // Seules les épingles visibles à l'écran sont dessinées ; les étiquettes
 // gardent une taille constante (coordonnées écran) et celles qui se
 // chevaucheraient sont masquées (placeLabels, grille O(n)).
-type LayerProps = { theme: Theme; pins: PinDisplay[]; v: View2D; w: number; h: number; imgW: number; imgH: number; drag: { id: string; rx: number; ry: number } | null; hoverId: string | null; highlightId: string | null };
-function PinsLayer({ theme, pins, v, w, h, imgW, imgH, drag, hoverId, highlightId }: LayerProps) {
+type ShapeLabel = { id: string; rx: number; ry: number; text: string; color: string };
+type LayerProps = { shapeLabels: ShapeLabel[]; theme: Theme; pins: PinDisplay[]; v: View2D; w: number; h: number; imgW: number; imgH: number; drag: { id: string; rx: number; ry: number } | null; hoverId: string | null; highlightId: string | null };
+function PinsLayer({ shapeLabels, theme, pins, v, w, h, imgW, imgH, drag, hoverId, highlightId }: LayerProps) {
   const items: { p: PinDisplay; x: number; y: number; g: ReturnType<typeof pinGeom>; text: string }[] = [];
   const boxes: LabelBox[] = [];
   for (const p of pins) {
@@ -366,6 +478,15 @@ function PinsLayer({ theme, pins, v, w, h, imgW, imgH, drag, hoverId, highlightI
     if (mode === 'hover' && !hot) continue;
     const lw = labelWidth(text);
     boxes.push({ id: p.id, x: s.x - lw / 2, y: s.y + g.bottom + 1, w: lw, h: 15, priority: hot ? 100 : g.d });
+  }
+  // Noms des zones et chemins : moins prioritaires que les épingles.
+  const zoneText = new Map<string, ShapeLabel & { x: number; y: number }>();
+  for (const l of shapeLabels) {
+    const s = toScreen(v, imgW, imgH, l.rx, l.ry);
+    if (s.x < -80 || s.y < -20 || s.x > w + 80 || s.y > h + 20) continue;
+    const lw = labelWidth(l.text, 12);
+    zoneText.set(l.id, { ...l, x: s.x - lw / 2, y: s.y - 8 });
+    boxes.push({ id: l.id, x: s.x - lw / 2, y: s.y - 8, w: lw, h: 16, priority: 1 });
   }
   const shown = placeLabels(boxes);
   const boxById = new Map(boxes.map((b) => [b.id, b]));
@@ -394,6 +515,13 @@ function PinsLayer({ theme, pins, v, w, h, imgW, imgH, drag, hoverId, highlightI
           </View>
         );
       })}
+      {[...zoneText.values()].map((l) =>
+        shown.has(l.id) ? (
+          <Text key={'z' + l.id} pointerEvents="none" numberOfLines={1} style={[styles.abs, styles.zoneLabel, { left: l.x, top: l.y, width: labelWidth(l.text, 12), color: theme.text, textShadowColor: theme.background }]}>
+            {l.text}
+          </Text>
+        ) : null,
+      )}
       {items.map(({ p, text }) => {
                 const b = shown.has(p.id) ? boxById.get(p.id) : undefined;
         if (!b) return null;
@@ -412,6 +540,8 @@ const styles = StyleSheet.create({
   abs: { position: 'absolute' },
   center: { alignItems: 'center', justifyContent: 'center' },
   icon: { textAlign: 'center' },
+  handle: { borderRadius: 10, borderWidth: 2 },
+  zoneLabel: { fontSize: 12, lineHeight: 16, fontWeight: '700', fontStyle: 'italic', textAlign: 'center', textShadowRadius: 3, textShadowOffset: { width: 0, height: 0 } },
   pinTail: { width: 0, height: 0, borderLeftWidth: 5, borderRightWidth: 5, borderTopWidth: 7, borderLeftColor: 'transparent', borderRightColor: 'transparent', marginTop: -1 },
   pinLabel: { fontSize: 11, lineHeight: 15, paddingHorizontal: 4, borderRadius: 4, textAlign: 'center', overflow: 'hidden' },
 });
