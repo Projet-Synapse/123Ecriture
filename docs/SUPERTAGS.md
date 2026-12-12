@@ -26,6 +26,14 @@ Un champ de type **lien** (par exemple « Faction » → `[[Les Ailés]]`) peut 
 
 Comme dans Obsidian : `[[Dossier/Nom]]` vise la note dont le chemin finit par ce dossier et ce nom ; `[[Nom]]` vise la note de ce nom, et s'il y a des homonymes, celle du même dossier que la note qui écrit le lien, sinon le chemin le plus court. Deux notes homonymes ne se confondent plus.
 
+## Rangement suggéré
+
+Chaque supertag peut avoir un **dossier conseillé** (réglage « Dossier », ex. `Monde/Personnages`), hérité par ses enfants. Une note qui porte ce supertag hors de ce dossier affiche en tête de ses Propriétés : « 📁 Ranger dans « Monde/Personnages » ? — Déplacer · Plus tard ».
+- Rien ne bouge sans clic. « Plus tard » masque la suggestion pour cette note jusqu'au prochain lancement.
+- « Déplacer » crée les dossiers manquants puis fait le déplacement habituel de l'explorateur : liens mis à jour comme pour un renommage.
+- Une note déjà rangée dans le dossier conseillé d'un de ses supertags (ou un sous-dossier) n'a pas de suggestion.
+- Code : `lib/supertags/placement.ts`, `components/supertags/PlacementHint.tsx`. Limite : si une note du même nom existe déjà dans le dossier, le déplacement échoue (erreur journalisée, rien n'est écrasé).
+
 ## Cohérence du monde
 
 L'appli **signale**, sans rien modifier :

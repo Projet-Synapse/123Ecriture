@@ -21,6 +21,7 @@ import { noteTags, supertagsOfNote } from "../../lib/supertags/supertags";
 import { keysShownBySupertags, supertagGroups } from "../../lib/supertags/noteFields";
 import { InverseRelations } from "../supertags/InverseRelations";
 import { CoherenceHints } from "../supertags/CoherenceList";
+import { PlacementHint } from "../supertags/PlacementHint";
 import {
   applyFieldDataChange,
   applySupertagWithTemplate,
@@ -94,6 +95,9 @@ type Props = {
   tree?: VaultTreeNode[];
   // Ouvre une note (relations inverses des supertags).
   onOpenNote?: (relPath: string) => void;
+  // Rangement suggéré : déplace la note ouverte dans ce dossier (créé au
+  // besoin), liens mis à jour comme pour un renommage.
+  onMoveToFolder?: (folder: string) => Promise<void>;
 };
 
 //////// 2. PropertiesPanel — la liste des valeurs + le bouton d'ajout ////////////////////
@@ -106,6 +110,7 @@ export function PropertiesPanel({
   tree,
   getContent,
   onOpenNote,
+  onMoveToFolder,
 }: Props) {
   const propertiesBridge =
     typeof window !== "undefined" ? window.properties : undefined;
@@ -197,6 +202,15 @@ export function PropertiesPanel({
               body={bodyText}
               tree={tree}
               onCommitData={commitSupertagData}
+            />
+          )}
+          {matchedSupertags.length > 0 && (
+            <PlacementHint
+              theme={theme}
+              supertags={allSupertags}
+              tags={noteTagList}
+              relPath={activeNote?.relPath ?? ""}
+              onMove={onMoveToFolder}
             />
           )}
           {matchedSupertags.length > 0 && (
