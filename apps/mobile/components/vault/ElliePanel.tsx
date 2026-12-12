@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 
+import { isEmptySetup, normalizeEllieSetup, type EllieSetup } from '../../lib/ai/ellieSetup';
+import { useEllieSetupFile } from '../../lib/ai/ellieSetupState';
+import type { Rect } from '../../lib/ui/popover';
+
 import { normalizeAiGateway } from '../../lib/ai/aiPolicy';
 import {
   addEllieAttachment,
@@ -76,6 +80,7 @@ import { usePreferences } from '../../preferences/PreferencesContext';
 import type { Theme } from '../../theme';
 import { EllieModelPicker } from './EllieModelPicker';
 import { EllieNotePicker } from './EllieNotePicker';
+import { EllieSetupMenu, EllieSetupPills } from './EllieSetupMenu';
 import { EllieProcessView } from './EllieProcessView';
 import { NoteRenderer } from './NoteRenderer';
 
@@ -218,6 +223,10 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
   const [cursor, setCursor] = useState(() => sessionComposer().text.length);
   const [attachments, setAttachments] = useState<EllieAttachmentRef[]>(() => sessionComposer().attachments);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // Bulle « + » : outils, harnais, skills (EllieSetupMenu.tsx).
+  const [setupMenu, setSetupMenu] = useState<{ open: boolean; anchor: Rect | null }>({ open: false, anchor: null });
+  const plusRef = useRef<View>(null);
+  const { file: setupFile } = useEllieSetupFile();
   const [vaultNotes, setVaultNotes] = useState<EllieAttachmentRef[]>([]);
   const [notesLoading, setNotesLoading] = useState(false);
   const [includeNoteOverride, setIncludeNoteOverride] = useState<boolean | null>(null);
@@ -491,6 +500,36 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     stopEllieTurn();
   };
 
+  // Réglage de la conversation : le sien, ou le défaut du coffre tant qu'elle
+  // n'a rien modifié. Enregistré dès qu'elle a des messages (sinon avec le
+  // premier message, dans la conversation).
+  const activeSetup: EllieSetup = active.setup ?? setupFile.defaults;
+  const changeSetup = (next: EllieSetup | undefined) => {
+    const current = activeRef.current;
+    const at = new Date().toISOString();
+    const hasMessages = current.messages.length > 0;
+    const { setup: _old, ...rest } = current;
+    void _old;
+    const updated: EllieConversation = { ...rest, ...(next ? { setup: next } : {}), updatedAt: hasMessages ? at : current.updatedAt };
+    setActive(updated);
+    if (hasMessages) persist(upsertConversation(conversationsRef.current, updated));
+  };
+
+  const openSetupMenu = () => {
+    const node = plusRef.current as (View & { measureInWindow?: View['measureInWindow'] }) | null;
+    if (node?.measureInWindow) {
+      node.measureInWindow((x, y, width, height) => setSetupMenu({ open: true, anchor: { x, y, width, height } }));
+    } else {
+      setSetupMenu({ open: true, anchor: null });
+    }
+  };
+
+  const insertIntoInput = (text: string) => {
+    const joined = input.trim() ? `${input.replace(/\s+$/, '')}\n\n${text}` : text;
+    setInput(joined);
+    setCursor(joined.length);
+  };
+
   const attachNote = useCallback(
     (note: EllieAttachmentRef) => {
       const allowed = canAttachNote(gateway, locked, note.relPath);
@@ -538,8 +577,12 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
       at: now,
       attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
     };
+    // Le réglage en vigueur est figé dans la conversation au premier message :
+    // changer le défaut plus tard ne modifie pas une conversation commencée.
+    const setupNow = active.setup ?? (isEmptySetup(setupFile.defaults) ? undefined : normalizeEllieSetup(setupFile.defaults));
     const started: EllieConversation = {
       ...active,
+      ...(setupNow ? { setup: setupNow } : {}),
       title: active.messages.length === 0 ? titleFromUserText(trimmed || pendingAttachments[0]?.name || '') : active.title,
       updatedAt: now,
       messages: [...active.messages, userMsg],
@@ -558,6 +601,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
       http: resolveEllieHttp(),
       vault,
       persist: createVaultElliePersistence(),
+      setup: setupNow,
     });
   };
 
@@ -586,6 +630,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
       vault,
       persist: createVaultElliePersistence(),
       replaceAssistantId: turn.assistant.id,
+      setup: activeRef.current.setup ?? setupFile.defaults,
     });
   };
 
@@ -896,6 +941,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 })}
               </View>
             )}
+            <EllieSetupPills theme={theme} setup={activeSetup} onPress={openSetupMenu} />
             <TextInput
               ref={composerRef}
               value={input}
@@ -915,6 +961,15 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
               style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.background, fontSize }]}
             />
             <View style={styles.composerRow}>
+              <View ref={plusRef} collapsable={false}>
+                <EllieBtn
+                  theme={theme}
+                  label="＋"
+                  a11y="Outils, harnais et skills"
+                  disabled={busyHere}
+                  onPress={openSetupMenu}
+                />
+              </View>
               <EllieBtn
                 theme={theme}
                 label="📎"
@@ -942,6 +997,22 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
           </View>
         </View>
       </View>
+      <EllieSetupMenu
+        visible={setupMenu.open}
+        anchor={setupMenu.anchor}
+        theme={theme}
+        chat={chat}
+        gateway={gateway}
+        locked={locked}
+        setup={activeSetup}
+        own={Boolean(active.setup)}
+        onClose={() => setSetupMenu((m) => ({ ...m, open: false }))}
+        onChange={changeSetup}
+        onResetToDefaults={() => changeSetup(undefined)}
+        onSelectModel={(model) => void setAiChat({ ...chat, model })}
+        onInsertText={insertIntoInput}
+        onOpenSettings={onOpenSettings}
+      />
       <EllieNotePicker
         visible={pickerOpen}
         theme={theme}

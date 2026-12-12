@@ -188,6 +188,7 @@ export const SYNCED_META_FILES = [
   '.123ecriture/occurrences.json',
   '.123ecriture/preferences.json',
   '.123ecriture/ellie-conversations.json',
+  '.123ecriture/ellie-setup.json',
 ];
 
 // Pièces jointes SYNCHRONISÉES : images, documents et audio voyageant avec

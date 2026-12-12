@@ -90,6 +90,10 @@ export function validateConfigText(relPath: string, text: string): ConfigGuardRe
     if (!isPlainObject(value) || !Array.isArray(value.supertags)) return { ok: false, reason: 'supertags.json sans tableau « supertags »' };
     const bad = value.supertags.findIndex((t) => !isPlainObject(t) || typeof t.id !== 'string' || !t.id || typeof t.name !== 'string');
     if (bad >= 0) return { ok: false, reason: `supertag n°${bad + 1} sans id ou nom` };
+  } else if (relPath === '.123ecriture/ellie-setup.json') {
+    if (!isPlainObject(value) || (value.harnesses !== undefined && !Array.isArray(value.harnesses))) return { ok: false, reason: 'ellie-setup.json : « harnesses » doit être un tableau' };
+    const bad = (value.harnesses as unknown[] | undefined)?.findIndex((h) => !isPlainObject(h) || typeof h.id !== 'string' || !h.id || typeof h.name !== 'string') ?? -1;
+    if (bad >= 0) return { ok: false, reason: `harnais n°${bad + 1} sans id ou nom` };
   } else if (relPath === '.123ecriture/properties.json') {
     if (!Array.isArray(value)) return { ok: false, reason: 'properties.json doit être un tableau' };
     const bad = value.findIndex((p) => !isPlainObject(p) || typeof p.id !== 'string' || !p.id || typeof p.name !== 'string');
