@@ -127,6 +127,9 @@ export type Supertag = {
   roles?: SupertagRoles;
   // Gabarits de note (lib/supertags/templates).
   templates?: SupertagTemplate[];
+  // Dossier conseillé (lib/supertags/placement) : l'appli PROPOSE d'y
+  // ranger les notes du supertag, sans jamais déplacer seule.
+  folder?: string;
   updatedAt?: string;
 };
 
@@ -212,6 +215,7 @@ function normalizeSupertag(raw: unknown): Supertag | null {
   if (typeof raw.extends === 'string' && raw.extends && raw.extends !== id) tag.extends = raw.extends;
   if (typeof raw.color === 'string' && raw.color.trim()) tag.color = raw.color.trim();
   if (typeof raw.icon === 'string' && raw.icon.trim()) tag.icon = raw.icon.trim();
+  if (typeof raw.folder === 'string' && normalizeFolder(raw.folder)) tag.folder = normalizeFolder(raw.folder);
   const roles = normalizeRoles(raw.roles);
   if (roles) tag.roles = roles;
   const templates = normalizeTemplates(raw.templates);
@@ -500,7 +504,15 @@ export function applySupertagToData(
 
 //////// 7. Édition du modèle (créer, modifier, supprimer) ////////////////////
 
-export type SupertagPatch = Partial<Pick<Supertag, 'name' | 'extends' | 'color' | 'icon'>>;
+export type SupertagPatch = Partial<Pick<Supertag, 'name' | 'extends' | 'color' | 'icon' | 'folder'>>;
+
+// Dossier relatif propre (« Monde/Personnages ») ; '' si vide ou invalide
+// (« .. », chemin absolu nettoyé).
+export function normalizeFolder(raw: string): string {
+  const parts = raw.replace(/\\/g, '/').split('/').map((s) => s.trim()).filter((s) => s && s !== '.');
+  if (parts.some((s) => s === '..')) return '';
+  return parts.join('/');
+}
 
 function stamp(tag: Supertag, now: string): Supertag {
   return { ...tag, updatedAt: now };
@@ -536,6 +548,11 @@ export function updateSupertag(file: SupertagsFile, id: string, patch: SupertagP
   if ('icon' in patch) {
     if (patch.icon && patch.icon.trim()) next.icon = patch.icon.trim();
     else delete next.icon;
+  }
+  if ('folder' in patch) {
+    const clean = normalizeFolder(patch.folder ?? '');
+    if (clean) next.folder = clean;
+    else delete next.folder;
   }
   return { ...file, supertags: file.supertags.map((t) => (t.id === id ? stamp(next, now) : t)) };
 }

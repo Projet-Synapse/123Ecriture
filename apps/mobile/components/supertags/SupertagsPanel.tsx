@@ -258,6 +258,17 @@ function SupertagEditor({
         />
       </View>
       <View style={styles.row}>
+        <Text style={[styles.label, { color: theme.textMuted }]}>Dossier</Text>
+        <DraftTextField
+          initialValue={tag.folder ?? ''}
+          placeholder="Dossier conseillé (ex. Monde/Personnages), facultatif"
+          onCommit={(v) => void run((f) => updateSupertag(f, tag.id, { folder: v }, now()))}
+          theme={theme}
+          style={[styles.input, styles.grow, { color: theme.text, borderColor: theme.border }]}
+        />
+      </View>
+      <Text style={[styles.hint, { color: theme.textMuted }]}>Les notes hors de ce dossier reçoivent une suggestion de rangement dans leurs Propriétés ; rien n’est déplacé sans clic.</Text>
+      <View style={styles.row}>
         <Text style={[styles.label, { color: theme.textMuted }]}>Couleur</Text>
         <View style={styles.swatches}>
           <Pressable onPress={() => void run((f) => updateSupertag(f, tag.id, { color: undefined }, now()))} style={[styles.swatch, { borderColor: theme.border }]}>
