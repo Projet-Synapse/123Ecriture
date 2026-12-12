@@ -41,10 +41,10 @@ export function CoherenceList({ theme, supertags, onOpenNote }: { theme: Theme; 
   );
 }
 
-export function CoherenceHints({ theme, supertags, tags, data }: { theme: Theme; supertags: readonly Supertag[]; tags: readonly string[]; data: Record<string, unknown> }) {
+export function CoherenceHints({ theme, supertags, tags, data, relPath = '' }: { theme: Theme; supertags: readonly Supertag[]; tags: readonly string[]; data: Record<string, unknown>; relPath?: string }) {
   const index = useVaultLinkIndex();
   const targets = useMemo(() => tagsByNoteKey(index.entries), [index.entries]);
-  const issues = useMemo(() => noteIssues(supertags, { tags, data }, targets), [supertags, tags, data, targets]);
+  const issues = useMemo(() => noteIssues(supertags, { tags, data }, targets, relPath), [supertags, tags, data, targets, relPath]);
   if (issues.length === 0) return null;
   return (
     <View style={styles.hints}>

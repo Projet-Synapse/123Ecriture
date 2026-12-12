@@ -36,6 +36,9 @@ export type NoteFacets = {
   props: Record<string, string[]>;
   // Propriétés brutes (réutilisées par d'autres réglages : forme…).
   data: Record<string, unknown>;
+  // Clés lues SEULEMENT dans le frontmatter (pas dans la fiche) : valeurs
+  // encore à migrer vers la fiche (compte « Analyser N notes »).
+  frontmatterKeys?: string[];
 };
 
 const TAG_KEYS = new Set(['tags', 'tag']);
@@ -74,7 +77,10 @@ export function extractNoteFacets(content: string, isMarkdown = true): NoteFacet
   // Bloc « fiche » des supertags (lib/supertags/dataBlock) : ses valeurs
   // priment sur le frontmatter, ses supertags comptent comme des tags.
   const fiche = parseDataBlock(body);
+  let frontmatterKeys = Object.keys(data).filter((k) => !TAG_KEYS.has(k.toLowerCase()));
   if (fiche.raw) {
+    const inFiche = new Set(Object.keys(fiche.data).map((k) => k.toLowerCase()));
+    frontmatterKeys = frontmatterKeys.filter((k) => !inFiche.has(k.toLowerCase()));
     data = mergeFieldData(data, fiche.data);
     body = fiche.rest;
   }
@@ -98,7 +104,7 @@ export function extractNoteFacets(content: string, isMarkdown = true): NoteFacet
     const clean = cleanTag(match[2].replace(/\/+$/, ''));
     if (clean) tags.add(clean);
   }
-  return { tags: [...tags], props, data };
+  return { tags: [...tags], props, data, frontmatterKeys };
 }
 
 //////// 2. Ce qui existe dans le coffre ///////////////////////////////////

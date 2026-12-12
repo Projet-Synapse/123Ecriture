@@ -31,6 +31,14 @@ describe('cohérence du monde', () => {
     expect(noteIssues(st, entries.get('Persos/Orin.md')!, t).map((x) => x.message)).toEqual(['« Faction » pointe vers une note sans #faction']);
     expect(noteIssues(st, entries.get('Persos/Kael.md')!, t)).toEqual([]);
   });
+  test('homonyme : le lien vise la note du même dossier', () => {
+    const e2 = new Map(entries);
+    e2.set('Lieux/Les Ailés.md', { tags: ['lieu'], data: {} });
+    e2.set('Lieux/Mira.md', { tags: ['personnage'], data: { Nom: 'Mira', Faction: '[[Les Ailés]]' } });
+    const t = tagsByNoteKey(e2);
+    expect(noteIssues(st, e2.get('Lieux/Mira.md')!, t, 'Lieux/Mira.md').map((x) => x.kind)).toEqual(['link']);
+    expect(noteIssues(st, e2.get('Lieux/Mira.md')!, t, 'Factions/Mira.md')).toEqual([]);
+  });
   test('liste du coffre', () => {
     expect(vaultIssues(st, entries).map((x) => x.relPath)).toEqual(['Persos/Lyra.md', 'Persos/Orin.md']);
   });

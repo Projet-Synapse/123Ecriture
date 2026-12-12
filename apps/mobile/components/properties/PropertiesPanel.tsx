@@ -219,6 +219,7 @@ export function PropertiesPanel({
               supertags={allSupertags}
               tags={noteTagList}
               data={fieldData}
+              relPath={activeNote?.relPath ?? ""}
             />
           )}
           <InverseRelations

@@ -7,9 +7,12 @@
 // des liens (lib/linkIndex : tags + données de chaque note), jamais écrite
 // dans les fichiers, et sans relire le coffre.
 //
-// Résolution d'un lien : nom de note sans dossier ni extension, comparé
-// sans casse ni accents ([[Dossier/Les Ailés|alias]] → « les ailes »).
-// Limite : deux notes homonymes dans des dossiers différents se confondent.
+// Résolution d'un lien PAR CHEMIN (comme Obsidian), sans casse ni accents :
+//   • [[Dossier/Les Ailés]] → la note dont le chemin finit par ce dossier/nom ;
+//   • [[Les Ailés]] → la note de ce nom ; s'il y a des homonymes : celle du
+//     même dossier que la note qui écrit le lien, sinon le chemin le plus
+//     court (puis l'ordre alphabétique).
+// Deux notes homonymes dans des dossiers différents ne se confondent plus.
 //
 //////////////////////////////////////////////////////////////////////////////
 
@@ -39,6 +42,48 @@ export function linkTargets(value: unknown): string[] {
   return out;
 }
 
+// Cibles brutes (chemin ou nom, sans extension ni alias).
+export function linkRaws(value: unknown): string[] {
+  const out: string[] = [];
+  for (const v of Array.isArray(value) ? value : [value]) {
+    if (typeof v !== 'string') continue;
+    const found = [...v.matchAll(/\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]/g)].map((m) => m[1]);
+    for (const raw of found.length > 0 ? found : [v]) {
+      const clean = raw.trim().replace(/^\.?\//, '').replace(/\.(md|mdx|markdown)$/i, '');
+      if (clean) out.push(clean);
+    }
+  }
+  return out;
+}
+
+const pathKey = (relPath: string) => noteKey(relPath.replace(/\.(md|mdx|markdown)$/i, ''));
+const folderOf = (relPath: string) => relPath.split('/').slice(0, -1).join('/');
+
+export type LinkResolver = (raw: string, fromPath: string) => string | null;
+
+// Un résolveur pour tout l'index (une passe ; à mémoriser par index).
+export function createLinkResolver(paths: Iterable<string>): LinkResolver {
+  const byName = new Map<string, string[]>();
+  for (const p of paths) {
+    const k = noteKey(titleOfPath(p));
+    const list = byName.get(k);
+    if (list) list.push(p);
+    else byName.set(k, [p]);
+  }
+  for (const list of byName.values()) list.sort((a, b) => a.split('/').length - b.split('/').length || a.length - b.length || a.localeCompare(b, 'fr'));
+  return (raw, fromPath) => {
+    const list = byName.get(noteKey(titleOfPath(raw)));
+    if (!list) return null;
+    if (raw.includes('/')) {
+      const want = noteKey(raw);
+      return list.find((p) => pathKey(p) === want || pathKey(p).endsWith('/' + want)) ?? null;
+    }
+    if (list.length === 1) return list[0];
+    const dir = folderOf(fromPath);
+    return list.find((p) => folderOf(p) === dir) ?? list[0];
+  };
+}
+
 // Champs lien avec relation inverse, par supertag replié (héritage compris).
 export function inverseFieldsByTag(supertags: readonly Supertag[]): Map<string, { field: ResolvedField; tagName: string }[]> {
   const out = new Map<string, { field: ResolvedField; tagName: string }[]>();
@@ -58,9 +103,12 @@ export function inverseRelations(
   entries: Iterable<[string, RelationEntry]>,
   relPath: string,
   byTag: Map<string, { field: ResolvedField; tagName: string }[]> = inverseFieldsByTag(supertags),
+  resolver?: LinkResolver,
 ): InverseRelation[] {
   if (byTag.size === 0) return [];
-  const me = noteKey(titleOfPath(relPath));
+  const list = [...entries];
+  const resolve = resolver ?? createLinkResolver([relPath, ...list.map(([p]) => p).filter((p) => p !== relPath)]);
+  entries = list;
   const groups = new Map<string, InverseRelation>();
   for (const [path, entry] of entries) {
     if (path === relPath) continue;
@@ -70,7 +118,7 @@ export function inverseRelations(
         if (seen.has(field.id)) continue;
         seen.add(field.id);
         const key = fieldKeyIn(entry.data, field.name);
-        if (key === null || !linkTargets(entry.data[key]).includes(me)) continue;
+        if (key === null || !linkRaws(entry.data[key]).some((raw) => resolve(raw, path) === relPath)) continue;
         const inv = (field.inverse ?? '').trim();
         const gk = inv.toLowerCase();
         const g = groups.get(gk) ?? { name: inv, field, tagName, notes: [] };
