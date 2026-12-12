@@ -13,7 +13,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 
-import type { Section } from '../navigation';
+import { sectionIndexFromKey, sectionShortcutKey, type Section } from '../navigation';
 import { useSyncStatus } from '../lib/sync/SyncStatusContext';
 import { scrollTargetForTab, tabBarOverflowHints } from '../lib/ui/tabBarScroll';
 import { useResizablePanel } from '../lib/ui/useResizablePanel';
@@ -42,7 +42,7 @@ import { VaultSwitcher } from './VaultSwitcher';
 //   • Les raccourcis clavier sont desktop uniquement : `typeof window` ne
 //     suffit pas en natif (window existe sous Hermes, mais
 //     window.addEventListener n'est pas une fonction).
-//   • Alt+1..N saute aux sections : Alt plutôt que Ctrl/Cmd, car
+//   • Alt+1..9 puis Alt+0 (10e section) sautent aux sections : Alt plutôt que Ctrl/Cmd, car
 //     Mod-1..6 est DÉJÀ pris par les titres H1-H6 de l'éditeur — un
 //     Alt+chiffre est libre partout dans l'app.
 //   • Chaque écran gère son propre scroll interne : la coquille ne pose
@@ -196,8 +196,8 @@ export function AppShell({
       // partout dans l'app. Ctrl+K (palette) reste le chemin "aller à…"
       // en deux temps.
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-        const index = Number(event.key) - 1;
-        const section = Number.isInteger(index) && index >= 0 ? sections[index] : undefined;
+        const index = sectionIndexFromKey(event.key);
+        const section = index >= 0 ? sections[index] : undefined;
         if (section) {
           event.preventDefault();
           onSelect(section.id);
@@ -225,7 +225,7 @@ export function AppShell({
           narrow ? styles.navItemNarrow : styles.navItemWide,
           isActive && { backgroundColor: `${theme.accent}22` },
         ]}
-        accessibilityLabel={index < 9 ? `${section.label} (Alt+${index + 1})` : section.label}
+        accessibilityLabel={sectionShortcutKey(index) ? `${section.label} (Alt+${sectionShortcutKey(index)})` : section.label}
         accessibilityRole="button"
         accessibilityState={{ selected: isActive }}
       >
