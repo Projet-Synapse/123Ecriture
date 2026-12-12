@@ -269,12 +269,25 @@ declare global {
     // ["🟠 En cours", "🔴 Bloqué"]), configurée dans Paramètres → Gestion
     // des propriétés.
     options?: string[];
+    // Fonction de propriété AU NIVEAU DU COFFRE (2026-12-12) : formule par
+    // défaut de toutes les notes qui portent la propriété — voir
+    // lib/properties/formulas/vaultFormulas.ts. Absente = aucune.
+    formula?: PropertyFormula;
+  }
+
+  interface PropertyFormula {
+    formule: string;
+    // Recalcul automatique à l'ouverture / l'enregistrement d'une note.
+    auto?: boolean;
+    updatedAt?: string;
   }
 
   interface PropertyPatch {
     name?: string;
     type?: PropertyType;
     options?: string[];
+    // null = retirer la fonction du coffre.
+    formula?: PropertyFormula | null;
   }
 
   // Résumé honnête de la migration du frontmatter des notes déclenchée par

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { invalidateVaultFormulaCache } from './formulas/vaultFormulaCache';
 import { errorMessage } from '../errorMessage';
 
 // ✒️ 123ECRITURE — lib/properties/usePropertyDefinitions.ts — accès au schéma global de propriétés
@@ -81,6 +82,8 @@ export function usePropertyDefinitions() {
       setError(null);
       try {
         const result = await bridge.update(id, patch);
+        // Fonctions du coffre (formula) : l'éditeur relira properties.json.
+        invalidateVaultFormulaCache();
         setDefinitions(result.properties);
         return result.migration;
       } catch (err) {
