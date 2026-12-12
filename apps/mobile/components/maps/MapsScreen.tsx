@@ -387,6 +387,7 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
             <Text style={{ color: addMode ? theme.accent : theme.text, fontSize: 12 }}>{addMode ? (placeNote ? '📍 Où placer « ' + baseName(placeNote) + ' » ?' : '📍 Clique sur la carte…') : '📍 Épingle'}</Text>
           </Pressable>
               <Pressable onPress={() => startDraw('zones')} style={btn} accessibilityLabel="Dessiner une zone"><Text style={{ color: theme.text, fontSize: 12 }}>⬠ Zone</Text></Pressable>
+              <Pressable onPress={() => startDraw('paths')} style={btn} accessibilityLabel="Dessiner un chemin"><Text style={{ color: theme.text, fontSize: 12 }}>〰 Chemin</Text></Pressable>
               {undo.length > 0 && <Pressable onPress={undoLast} style={btn} accessibilityLabel="Annuler la dernière modification"><Text style={{ color: theme.text, fontSize: 12 }}>↶</Text></Pressable>}
             </>
           )}
