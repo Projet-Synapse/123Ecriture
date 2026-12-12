@@ -95,7 +95,9 @@ export type SupertagField = {
 // conservé tel quel à la lecture.
 //   • chronological : la note apparaît dans la Frise (start obligatoire
 //     pour apparaître, end facultatif → période) ;
-//   • cartographic : réservé à la future carte (structure seulement).
+//   • cartographic : les notes apparaissent sur la Cartographie (couleur du
+//     supertag) ; position = épingle dans .123ecriture/maps.json, jamais
+//     dans le frontmatter (configuration vide aujourd'hui : {}).
 export type ChronoRoleConfig = { start?: string; end?: string };
 export type CartoRoleConfig = { place?: string };
 export type RoleConfig = { [key: string]: string | undefined };
@@ -103,7 +105,7 @@ export type SupertagRoles = { chronological?: ChronoRoleConfig; cartographic?: C
 export type SupertagRoleId = 'chronological' | 'cartographic';
 export const ROLE_LABELS: Record<SupertagRoleId, { icon: string; label: string; available: boolean }> = {
   chronological: { icon: '⏳', label: 'Chronologique', available: true },
-  cartographic: { icon: '🗺️', label: 'Cartographique', available: false },
+  cartographic: { icon: '🗺️', label: 'Cartographique', available: true },
 };
 
 export type Supertag = {

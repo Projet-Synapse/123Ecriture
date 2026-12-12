@@ -49,13 +49,24 @@ Une épingle dont la note a disparu est grise avec ⚠ ; si la note a seulement 
 
 Alt+1 à Alt+9 = les neuf premières sections, **Alt+0 = Paramètres** (toujours la dernière). Avec 11 sections, l'**Assistant** (10e) n'a plus de chiffre : clic ou palette Ctrl/Cmd+K → « Aller à Assistant ».
 
+## Rôle « 🗺️ Cartographique » des supertags
+
+Onglet ＃ Supertags → un supertag → **Rôles** → cocher **🗺️ Cartographique** (les enfants en héritent : #ville hérite de #lieu).
+
+- Les épingles des notes portant ce supertag prennent **sa couleur** ; sans supertag cartographique, une épingle reste rouge.
+- **Pastilles de filtre** au-dessus de la carte (#lieu · 3, #ville · 1…) : un clic masque/affiche ce supertag, « Tout afficher » réinitialise.
+- **À placer** (liste à droite sur PC, sous la carte sur téléphone) : les notes taguées qui n'ont pas encore d'épingle sur la carte affichée. Clic sur l'une d'elles, puis clic sur la carte : l'épingle est posée, liée à cette note, sans passer par la fenêtre de choix.
+- La position reste l'épingle, rangée dans `.123ecriture/maps.json` : **rien n'est écrit dans le frontmatter** des notes (réservé aux informations techniques des fichiers), et le rôle n'ajoute aucun champ au supertag. Sa configuration dans `supertags.json` est simplement `"cartographic": {}`.
+- Les tags viennent de l'index des liens (comme la Frise) : aucune relecture du coffre ; « À placer » est recalculé seulement quand l'index, les supertags ou les épingles changent (plafonné à 200 notes).
+
 ## Limites
 
-- Pas encore de lien avec les supertags (rôle 🗺️ Cartographique toujours « bientôt ») : voir « Suite ».
-- Une épingle = une note ; pas d'étiquette libre, d'icône ni de couleur par épingle pour l'instant.
+- Une épingle = une note ; pas d'étiquette libre, d'icône ni de couleur par épingle (hors couleur du supertag).
 - Android : la liste « ＋ Carte » ne montre que les images visibles dans l'arborescence ; utiliser « Importer une image… » sinon.
-- Pas de calques ni de carte dans la carte (région → ville).
+- Pas de calques ni de carte dans la carte (région → ville), pas de rattachement d'une note à une note Lieu.
+- Une note aux propriétés très volumineuses (> 4000 caractères en JSON) n'a pas ses tags dans l'index : elle reste rouge et n'apparaît pas dans « À placer ».
 
-## Suite prévue
+## Suite possible
 
-Activer le rôle **🗺️ Cartographique** des supertags : les notes portant ce supertag apparaissent sur la carte avec la couleur du supertag, filtre par supertag (pastilles, comme la Frise). Les positions restent dans `maps.json` (jamais dans le frontmatter) : une note taguée est placée par son épingle, ou par l'épingle de la note Lieu à laquelle elle est rattachée.
+- Rattacher une note (personnage, événement) à une note Lieu pour l'afficher à l'emplacement du lieu, avec un stockage hors frontmatter à décider avec Marianne.
+- Cartes imbriquées (clic sur une région → sa carte détaillée), étiquettes/icônes d'épingles, croisement avec la Frise (filtrer la carte par période).

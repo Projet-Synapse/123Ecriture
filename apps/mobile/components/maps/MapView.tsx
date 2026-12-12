@@ -32,7 +32,7 @@ import type { Theme } from '../../theme';
 
 //////// 1. Props et constantes ////////////////////////////////////////////////
 
-export type PinDisplay = MapPin & { title: string; color: string; missing: boolean };
+export type PinDisplay = MapPin & { title: string; color: string; missing: boolean; tagId?: string | null };
 
 type Props = {
   theme: Theme;

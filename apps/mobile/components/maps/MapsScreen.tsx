@@ -4,6 +4,9 @@ import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, us
 import { isImageFile } from '../../lib/files/imageFormats';
 import { mapsStore, newMapId, useMaps } from '../../lib/maps';
 import { addMap, addPin, baseName, removeMap, removePin, updatePin, type VaultMap } from '../../lib/maps/mapsFile';
+import { useVaultLinkIndex } from '../../lib/linkIndex';
+import { cartoSpecs, cartoTagOf, unplacedNotes } from '../../lib/maps/mapTags';
+import { useSupertags } from '../../lib/supertags';
 import { loadVaultTree, useVaultTreeEntry } from '../../lib/notes/useVaultTree';
 import { notify } from '../../lib/notify/notify';
 import { useVaults } from '../../lib/sync/VaultsContext';
@@ -58,6 +61,12 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
   const [zoomCmd, setZoomCmd] = useState<{ n: number; kind: 'in' | 'out' | 'fit' }>({ n: 0, kind: 'fit' });
   const [dialog, setDialog] = useState<null | { kind: 'map' } | { kind: 'note'; rx: number; ry: number; pinId?: string }>(null);
   const [card, setCard] = useState<PinDisplay | null>(null);
+  // Rôle « 🗺️ Cartographique » : couleur du supertag, filtre, « À placer ».
+  const { file: stFile } = useSupertags();
+  const index = useVaultLinkIndex();
+  const specs = useMemo(() => cartoSpecs(stFile.supertags), [stFile.supertags]);
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
+  const [placeNote, setPlaceNote] = useState<string | null>(null);
 
   // Image de la carte active : lue UNE fois par carte (data URL), taille
   // naturelle mesurée sans décoder dans React.
@@ -93,19 +102,44 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
     if (!active) return [];
     return active.pins.map((p) => {
       const n = noteByPath.get(p.note) ?? noteByName.get(baseName(p.note).toLowerCase());
-      return { ...p, note: n?.relPath ?? p.note, title: n?.name ?? baseName(p.note), color: PIN_COLOR, missing: !n && tree.length > 0 };
+      const rel = n?.relPath ?? p.note;
+      const spec = cartoTagOf(index.entries.get(rel)?.tags, specs);
+      return { ...p, note: rel, title: n?.name ?? baseName(p.note), color: spec?.color ?? PIN_COLOR, tagId: spec?.id ?? null, missing: !n && tree.length > 0 };
     });
-  }, [active, noteByPath, noteByName, tree.length]);
+  }, [active, noteByPath, noteByName, tree.length, index.entries, specs]);
+  // Notes taguées sans épingle sur cette carte : calcul seulement quand
+  // l'index, les supertags ou les épingles changent (jamais par image).
+  const unplaced = useMemo(() => (active ? unplacedNotes(index.entries, specs, new Set(pins.map((p) => p.note))) : []), [active, index.entries, specs, pins]);
+  const tagChips = useMemo(() => {
+    const m = new Map<string, { id: string; name: string; color: string; icon: string | null; count: number }>();
+    for (const p of pins) {
+      if (!p.tagId) continue;
+      const spec = [...specs.values()].find((s) => s.id === p.tagId);
+      if (!spec) continue;
+      const c = m.get(spec.id);
+      if (c) c.count += 1;
+      else m.set(spec.id, { ...spec, count: 1 });
+    }
+    return [...m.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  }, [pins, specs]);
+  const visiblePins = useMemo(() => (hidden.size ? pins.filter((p) => !p.tagId || !hidden.has(p.tagId)) : pins), [pins, hidden]);
 
   //////// 2. Actions ////////////////////////////////////////////////////////
   const run = useCallback((change: Parameters<typeof mapsStore.update>[0]) => {
     mapsStore.update(change).catch((e: unknown) => notify({ type: 'error', message: e instanceof Error ? e.message : String(e) }));
   }, []);
   const mapId = active?.id ?? '';
-  const onAddAt = useCallback((rx: number, ry: number) => {
-    setAddMode(false);
-    setDialog({ kind: 'note', rx, ry });
-  }, []);
+  const onAddAt = useCallback(
+    (rx: number, ry: number) => {
+      setAddMode(false);
+      if (placeNote) {
+        const note = placeNote;
+        setPlaceNote(null);
+        run((f) => addPin(f, mapId, { id: newMapId('pin'), x: rx, y: ry, note }, now()));
+      } else setDialog({ kind: 'note', rx, ry });
+    },
+    [placeNote, run, mapId],
+  );
   const onPinPress = useCallback(
     (p: PinDisplay) => {
       // Souris : clic = ouvrir la note. Tactile : petite fiche (ouvrir, supprimer).
@@ -169,8 +203,8 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
       </View>
       {active && (
         <View style={[styles.toolbar, { borderBottomColor: theme.border }]}>
-          <Pressable onPress={() => setAddMode((a) => !a)} style={[styles.btn, { borderColor: addMode ? theme.accent : theme.border, backgroundColor: addMode ? theme.accent + '33' : 'transparent' }]} accessibilityLabel="Ajouter une épingle">
-            <Text style={{ color: addMode ? theme.accent : theme.text, fontSize: 12 }}>{addMode ? '📍 Clique sur la carte…' : '📍 Épingle'}</Text>
+          <Pressable onPress={() => { setPlaceNote(null); setAddMode((a) => !a); }} style={[styles.btn, { borderColor: addMode ? theme.accent : theme.border, backgroundColor: addMode ? theme.accent + '33' : 'transparent' }]} accessibilityLabel="Ajouter une épingle">
+            <Text style={{ color: addMode ? theme.accent : theme.text, fontSize: 12 }}>{addMode ? (placeNote ? '📍 Où placer « ' + baseName(placeNote) + ' » ?' : '📍 Clique sur la carte…') : '📍 Épingle'}</Text>
           </Pressable>
           <View style={styles.flex1} />
           <Pressable onPress={() => setZoomCmd((z) => ({ n: z.n + 1, kind: 'out' }))} style={btn} accessibilityLabel="Dézoomer"><Text style={{ color: theme.text }}>−</Text></Pressable>
@@ -180,6 +214,21 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
             <Text style={{ color: theme.textMuted, fontSize: 12 }}>Retirer</Text>
           </Pressable>
         </View>
+      )}
+      {active && tagChips.length > 0 && (
+        <ScrollView horizontal style={styles.chipsBar2} contentContainerStyle={styles.chips2} showsHorizontalScrollIndicator={false}>
+          {tagChips.map((c) => {
+            const off = hidden.has(c.id);
+            return (
+              <Pressable key={c.id} onPress={() => setHidden((cur) => { const n = new Set(cur); if (n.has(c.id)) n.delete(c.id); else n.add(c.id); return n; })} accessibilityRole="button" accessibilityState={{ selected: !off }} style={[styles.chip, { borderColor: c.color, backgroundColor: off ? 'transparent' : c.color + '22', opacity: off ? 0.5 : 1 }]}>
+                <Text style={{ fontSize: 12, color: off ? theme.textMuted : theme.text }}>{c.icon ? c.icon + ' ' : ''}#{c.name} · {c.count}</Text>
+              </Pressable>
+            );
+          })}
+          {hidden.size > 0 && (
+            <Pressable onPress={() => setHidden(new Set())} style={[styles.chip, { borderColor: theme.border }]}><Text style={{ fontSize: 12, color: theme.accent }}>Tout afficher</Text></Pressable>
+          )}
+        </ScrollView>
       )}
       <View style={[styles.body, { flexDirection: wide ? 'row' : 'column' }]}>
         <View style={styles.flex1}>
@@ -194,7 +243,7 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
           ) : 'error' in shownImg ? (
             <View style={styles.empty}><Text style={{ color: theme.danger }}>{shownImg.error}</Text></View>
           ) : (
-            <MapCanvas theme={theme} uri={shownImg.uri} imgW={shownImg.w} imgH={shownImg.h} pins={pins} addMode={addMode} onAddAt={onAddAt} onPinPress={onPinPress} onPinMoved={onPinMoved} zoomCmd={zoomCmd} />
+            <MapCanvas theme={theme} uri={shownImg.uri} imgW={shownImg.w} imgH={shownImg.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAt} onPinPress={onPinPress} onPinMoved={onPinMoved} zoomCmd={zoomCmd} />
           )}
           {wide && active && shownImg && !('error' in shownImg) && (
             <Text pointerEvents="none" style={[styles.hint, { color: theme.textMuted, backgroundColor: theme.surface + 'cc' }]}>
@@ -216,6 +265,18 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
                 </Pressable>
               </View>
             ))}
+            {unplaced.length > 0 && (
+              <>
+                <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13, marginTop: 8 }}>À placer ({unplaced.length})</Text>
+                {unplaced.map((u) => (
+                  <Pressable key={u.relPath} onPress={() => { setPlaceNote(u.relPath); setAddMode(true); }} style={styles.pinRow} accessibilityLabel={'Placer ' + baseName(u.relPath)}>
+                    <Text numberOfLines={1} style={{ color: placeNote === u.relPath ? theme.accent : theme.text, fontSize: 12 }}>
+                      <Text style={{ color: u.spec.color }}>●</Text> {baseName(u.relPath)}
+                    </Text>
+                  </Pressable>
+                ))}
+              </>
+            )}
           </ScrollView>
         )}
       </View>
@@ -329,6 +390,8 @@ const styles = StyleSheet.create({
   title: { fontSize: 15, fontWeight: '700' },
   chipsBar: { flexGrow: 1 },
   chips: { gap: 6, alignItems: 'center' },
+  chipsBar2: { flexGrow: 0 },
+  chips2: { gap: 6, paddingHorizontal: 12, paddingVertical: 6 },
   chip: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 8, paddingVertical: 3 },
   btn: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 10, paddingVertical: 4, alignItems: 'center', justifyContent: 'center' },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
