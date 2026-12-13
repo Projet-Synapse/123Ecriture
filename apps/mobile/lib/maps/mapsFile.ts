@@ -1,5 +1,5 @@
 import { minPoints, normalizePath, normalizeRoom, normalizeZone, type MapPath, type MapRoom, type MapZone, type ShapeKind } from './mapShapes';
-import { normalizePlan, planImageOf, type MapPlan } from './mapPlan';
+import { normalizeOpening, normalizePlan, planImageOf, type MapOpening, type MapPlan } from './mapPlan';
 import { sanitizeHexColor, sanitizeIcon, sanitizeLabelMode, sanitizeShape, sanitizeSize, type LabelMode, type PinShape, type PinSize } from './mapStyle';
 
 // ✒️ 123ECRITURE — lib/maps/mapsFile.ts — cartes du coffre et leurs épingles (pur)
@@ -41,7 +41,7 @@ export const MAPS_VERSION = 1;
 export type MapPin = { id: string; x: number; y: number; note: string; label?: string; icon?: string; color?: string; shape?: PinShape; size?: PinSize; labelMode?: LabelMode; updatedAt?: string };
 // plan (facultatif) : carte dessinée sans image (lib/maps/mapPlan.ts) ;
 // son image vaut alors « plan:<id> ».
-export type VaultMap = { id: string; name: string; image: string; width?: number; height?: number; updatedAt?: string; pins: MapPin[]; zones?: MapZone[]; paths?: MapPath[]; rooms?: MapRoom[]; plan?: MapPlan };
+export type VaultMap = { id: string; name: string; image: string; width?: number; height?: number; updatedAt?: string; pins: MapPin[]; zones?: MapZone[]; paths?: MapPath[]; rooms?: MapRoom[]; openings?: MapOpening[]; plan?: MapPlan };
 export type MapsFile = { version: number; maps: VaultMap[] };
 
 export const EMPTY_MAPS: MapsFile = { version: MAPS_VERSION, maps: [] };
@@ -79,6 +79,8 @@ function normalizeMap(v: unknown): VaultMap | null {
   else delete out.paths;
   if (Array.isArray(v.rooms)) out.rooms = v.rooms.map(normalizeRoom).filter((r): r is MapRoom => r !== null);
   else delete out.rooms;
+  if (Array.isArray(v.openings)) out.openings = v.openings.map(normalizeOpening).filter((o): o is MapOpening => o !== null);
+  else delete out.openings;
   const plan = normalizePlan(v.plan);
   if (plan) out.plan = plan;
   else delete out.plan;
@@ -208,6 +210,7 @@ export function mergeMapsWithoutBase(localText: string, remoteText: string, newe
     if (lm.zones || rm.zones) m.zones = unionById(lm.zones ?? [], rm.zones ?? [], newer);
     if (lm.paths || rm.paths) m.paths = unionById(lm.paths ?? [], rm.paths ?? [], newer);
     if (lm.rooms || rm.rooms) m.rooms = unionById(lm.rooms ?? [], rm.rooms ?? [], newer);
+    if (lm.openings || rm.openings) m.openings = unionById(lm.openings ?? [], rm.openings ?? [], newer);
     return m;
   });
   const winner = newer === 'local' ? l.file : r.file;
@@ -249,4 +252,22 @@ export function updateShape<K extends ShapeKind>(file: MapsFile, mapId: string, 
 
 export function removeShape(file: MapsFile, mapId: string, kind: ShapeKind, id: string, now: string): MapsFile {
   return withShapes(file, mapId, kind, (l) => l.filter((x) => x.id !== id), now);
+}
+
+//////// Ouvertures (portes, fenêtres) /////////////////////////////////////////
+export function setOpenings(file: MapsFile, mapId: string, fn: (list: MapOpening[]) => MapOpening[], now: string): MapsFile {
+  return { ...file, maps: file.maps.map((m) => (m.id === mapId ? touch({ ...m, openings: fn(m.openings ?? []) }, now) : m)) };
+}
+export function addOpening(file: MapsFile, mapId: string, op: MapOpening, now: string): MapsFile {
+  return setOpenings(file, mapId, (l) => [...l.filter((o) => o.id !== op.id), touch(op, now)], now);
+}
+export function updateOpening(file: MapsFile, mapId: string, id: string, patch: Partial<Omit<MapOpening, 'id'>>, now: string): MapsFile {
+  return setOpenings(file, mapId, (l) => l.map((o) => (o.id === id ? touch(dropUndefined({ ...o, ...patch, t: Math.min(1, Math.max(0, patch.t ?? o.t)) }), now) : o)), now);
+}
+export function removeOpening(file: MapsFile, mapId: string, id: string, now: string): MapsFile {
+  return setOpenings(file, mapId, (l) => l.filter((o) => o.id !== id), now);
+}
+// Supprimer une pièce retire aussi les portes et fenêtres de ses murs.
+export function removeShapeWithOpenings(file: MapsFile, mapId: string, roomId: string, now: string): MapsFile {
+  return setOpenings(removeShape(file, mapId, 'rooms', roomId, now), mapId, (l) => l.filter((o) => o.room !== roomId), now);
 }

@@ -150,6 +150,16 @@ Sur un plan vierge, deux outils de plus dans la barre :
 - Mesuré (Chrome sans écran) : plan de 150 pièces (dont 30 en L) avec leurs noms : 60 images/s en zoom et en déplacement, p95 16,8 ms, sur PC comme en 400 px.
 - Sur téléphone, les outils tiennent sur une seule ligne qui défile horizontalement.
 
+## Portes, ouvertures et fenêtres (plans vierges)
+
+- Boutons **🚪 Porte**, **▯ Ouverture** et **🪟 Fenêtre** : choisis-en un, puis touche un mur de pièce (à moins d'une case). L'ouverture se pose centrée là où tu as touché, aimantée à la grille le long du mur.
+- Elle est **rattachée au mur** : la pièce, le côté et la position le long du côté sont enregistrés. Elle suit donc le mur quand la pièce est déplacée ou redimensionnée, ou quand ses sommets changent : un sommet ajouté coupe le côté en deux, et l'ouverture reste sur sa moitié. Supprimer la pièce supprime ses ouvertures.
+- Rendu : le mur est interrompu. Une **porte** affiche son vantail et un arc d'un quart de cercle. Une **ouverture** n'a que ses deux jambages. Une **fenêtre** a un double trait de vitrage.
+- Toucher une ouverture ouvre sa **fiche** : type, **largeur** ± une case, **position** ◀ ▶ le long du mur, et pour une porte **⇅ Sens** (côté où elle s'ouvre) et **⇆ Charnière**. **Supprimer** la retire.
+- Stockage : tableau facultatif `openings` de la carte, avec pour chaque ouverture id, room, edge, t (0..1), width (unités), type (door, opening ou window), flip, hinge et updatedAt. Fusion par id.
+- Limite : ↶ n'annule pas encore les ouvertures.
+- Mesuré (Chrome sans écran) : 150 pièces et 150 ouvertures, 60 images/s en zoom et en déplacement, p95 16,8 ms, sur PC comme en 400 px.
+
 ## Limites
 
 - Zones et chemins en très grand nombre : avec 60 zones, 81 chemins et 372 épingles, le déplacement reste fluide (55 à 58 im/s). Le zoom a été mesuré à 54 im/s en 400 px, mais à 25 im/s sur PC dans Chrome headless sans GPU (rendu SVG logiciel) ; à vérifier sur une vraie machine. Si besoin, pistes : masquer les tracés hors écran ou simplifier les traits pendant le geste.

@@ -19,6 +19,8 @@
 
 import type { Pt } from './mapShapes';
 
+const isObjP = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
 export type MapPlan = { width: number; height: number; grid?: number; showGrid?: boolean; snap?: boolean; background?: string };
 
 export const PLAN_IMAGE_PREFIX = 'plan:';
@@ -206,4 +208,116 @@ export function snapMove(pts: readonly Pt[], dx: number, dy: number, others: rea
     bx = s[0] - pts[0][0]; by = s[1] - pts[0][1];
   }
   return pts.map(([x, y]) => [x + bx, y + by] as Pt);
+}
+
+//////// Ouvertures et portes (rattachées à un mur) ////////////////////////////
+//
+// Une ouverture appartient à un MUR : la pièce (room), l'index du côté
+// (edge : du sommet edge au sommet edge+1) et la position de son centre le
+// long du côté (t, 0..1). Sa largeur est en unités. Elle suit donc le mur
+// quand la pièce bouge, est redimensionnée ou que ses sommets changent.
+// (L'Atlas pose des portes libres aimantées au mur : snap.ts, poseOnWall ;
+// ici le rattachement est stocké pour ne jamais décrocher.)
+
+export type OpeningType = 'door' | 'opening' | 'window';
+export type MapOpening = { id: string; room: string; edge: number; t: number; width: number; type: OpeningType; flip?: boolean; hinge?: 'left' | 'right'; updatedAt?: string };
+export const OPENING_TYPES: { id: OpeningType; label: string; icon: string; width: number }[] = [
+  { id: 'door', label: 'Porte', icon: '🚪', width: 80 },
+  { id: 'opening', label: 'Ouverture', icon: '▯', width: 100 },
+  { id: 'window', label: 'Fenêtre', icon: '🪟', width: 90 },
+];
+
+export function normalizeOpening(v: unknown): MapOpening | null {
+  if (!isObjP(v) || typeof v.id !== 'string' || !v.id || typeof v.room !== 'string' || !v.room) return null;
+  const edge = Number(v.edge);
+  const t = Number(v.t);
+  const width = Number(v.width);
+  if (!Number.isInteger(edge) || edge < 0 || !Number.isFinite(t) || !Number.isFinite(width) || width <= 0) return null;
+  const type = OPENING_TYPES.some((o) => o.id === v.type) ? (v.type as OpeningType) : 'door';
+  const out: Record<string, unknown> = { ...v, edge, t: Math.min(1, Math.max(0, t)), width: Math.min(2000, width), type };
+  if (typeof v.flip !== 'boolean') delete out.flip;
+  if (v.hinge !== 'left' && v.hinge !== 'right') delete out.hinge;
+  return out as MapOpening;
+}
+
+// Côté le plus proche d'un point (unités), parmi les pièces données.
+export function nearestEdge(p: Pt, rooms: readonly { id: string; points: readonly Pt[] }[], maxDist: number): { room: string; edge: number; t: number; dist: number; length: number } | null {
+  let best: { room: string; edge: number; t: number; dist: number; length: number } | null = null;
+  for (const r of rooms) {
+    const n = r.points.length;
+    for (let i = 0; i < n; i++) {
+      const a = r.points[i];
+      const b = r.points[(i + 1) % n];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const l2 = dx * dx + dy * dy;
+      if (!l2) continue;
+      const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
+      const d = Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+      if (d <= maxDist && (!best || d < best.dist)) best = { room: r.id, edge: i, t, dist: d, length: Math.sqrt(l2) };
+    }
+  }
+  return best;
+}
+
+// Géométrie d'une ouverture sur son mur (unités) : extrémités a→b, centre,
+// direction du mur (u) et normale (n, côté gauche du sens a→b). La largeur
+// est réduite au côté si besoin, et le centre glissé pour rester sur le côté.
+export function openingGeom(room: readonly Pt[], op: Pick<MapOpening, 'edge' | 't' | 'width'>): { a: Pt; b: Pt; c: Pt; u: Pt; n: Pt; width: number } | null {
+  const n = room.length;
+  if (op.edge >= n || n < 2) return null;
+  const p = room[op.edge];
+  const q = room[(op.edge + 1) % n];
+  const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+  if (len < 1e-6) return null;
+  const u: Pt = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
+  const width = Math.min(op.width, len);
+  const half = width / 2;
+  const s = Math.min(len - half, Math.max(half, op.t * len));
+  const c: Pt = [p[0] + u[0] * s, p[1] + u[1] * s];
+  return { a: [c[0] - u[0] * half, c[1] - u[1] * half], b: [c[0] + u[0] * half, c[1] + u[1] * half], c, u, n: [-u[1], u[0]], width };
+}
+
+// Battant d'une porte : charnière, extrémité du vantail ouvert et arc SVG
+// (quart de cercle) — d'après doorHandles de l'Atlas.
+export function doorSwingPath(g: { a: Pt; b: Pt; n: Pt; width: number }, flip?: boolean, hinge?: 'left' | 'right'): string {
+  const h = hinge === 'right' ? g.b : g.a;
+  const other = hinge === 'right' ? g.a : g.b;
+  const side = flip ? -1 : 1;
+  const leaf: Pt = [h[0] + g.n[0] * g.width * side, h[1] + g.n[1] * g.width * side];
+  const cross = (leaf[0] - h[0]) * (other[1] - h[1]) - (leaf[1] - h[1]) * (other[0] - h[0]);
+  const f = (v: number) => v.toFixed(1);
+  return 'M' + f(h[0]) + ' ' + f(h[1]) + 'L' + f(leaf[0]) + ' ' + f(leaf[1]) + 'A' + f(g.width) + ' ' + f(g.width) + ' 0 0 ' + (cross > 0 ? 1 : 0) + ' ' + f(other[0]) + ' ' + f(other[1]);
+}
+
+// Sommets modifiés : les ouvertures restent sur le bon morceau de mur.
+// Insertion d'un sommet à l'index i (entre i-1 et i) : le côté i-1 est coupé
+// en deux au milieu (t réparti), les côtés suivants sont décalés.
+export function remapOpeningsOnInsert(ops: readonly MapOpening[], room: string, i: number, n: number): MapOpening[] {
+  const cut = (i - 1 + n) % n;
+  return ops.map((o) => {
+    if (o.room !== room) return o;
+    if (o.edge === cut) return o.t < 0.5 ? { ...o, t: o.t * 2 } : { ...o, edge: cut + 1, t: (o.t - 0.5) * 2 };
+    if (o.edge > cut) return { ...o, edge: o.edge + 1 };
+    return o;
+  });
+}
+
+// Retrait du sommet i : les côtés i-1 et i fusionnent (index i-1), les
+// suivants reculent d'un cran. Les ouvertures des deux côtés fusionnés
+// sont gardées, posées sur le nouveau côté (t approché).
+export function remapOpeningsOnRemove(ops: readonly MapOpening[], room: string, i: number, n: number): MapOpening[] {
+  const before = (i - 1 + n) % n;
+  return ops.map((o) => {
+    if (o.room !== room) return o;
+    if (i === 0) {
+      if (o.edge === 0) return { ...o, edge: n - 2, t: 0.5 + o.t / 2 };
+      if (o.edge === n - 1) return { ...o, edge: n - 2, t: o.t / 2 };
+      return { ...o, edge: o.edge - 1 };
+    }
+    if (o.edge === before) return { ...o, t: o.t / 2 };
+    if (o.edge === i) return { ...o, edge: before, t: 0.5 + o.t / 2 };
+    if (o.edge > i) return { ...o, edge: o.edge - 1 };
+    return o;
+  });
 }
