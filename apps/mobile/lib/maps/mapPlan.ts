@@ -321,3 +321,56 @@ export function remapOpeningsOnRemove(ops: readonly MapOpening[], room: string, 
     return o;
   });
 }
+
+//////// Lasso (zones à main levée) ///////////////////////////////////////////
+
+// Ramer-Douglas-Peucker : garde les sommets qui s'écartent de plus de eps
+// de la corde ; un tracé à main levée de centaines de points devient un
+// polygone de quelques sommets. Itératif (pas de récursion profonde).
+export function simplifyRDP(pts: readonly Pt[], eps: number): Pt[] {
+  if (pts.length < 3) return pts.slice();
+  const keep = new Uint8Array(pts.length);
+  keep[0] = 1;
+  keep[pts.length - 1] = 1;
+  const stack: [number, number][] = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [s, e] = stack.pop()!;
+    const a = pts[s];
+    const b = pts[e];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy);
+    let idx = -1;
+    let dmax = eps;
+    for (let i = s + 1; i < e; i++) {
+      const p = pts[i];
+      const d = len ? Math.abs(dy * p[0] - dx * p[1] + b[0] * a[1] - b[1] * a[0]) / len : Math.hypot(p[0] - a[0], p[1] - a[1]);
+      if (d > dmax) {
+        dmax = d;
+        idx = i;
+      }
+    }
+    if (idx >= 0) {
+      keep[idx] = 1;
+      stack.push([s, idx], [idx, e]);
+    }
+  }
+  return pts.filter((_, i) => keep[i]);
+}
+
+export function polyArea(pts: readonly Pt[]): number {
+  let a = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) a += pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1];
+  return Math.abs(a) / 2;
+}
+
+// Tracé du lasso (unités) → polygone fermé simplifié, ou null si le geste
+// est trop petit (moins de 3 sommets ou aire < minArea). Le dernier point
+// est retiré s'il revient sur le premier (boucle fermée à la main).
+export function lassoPolygon(raw: readonly Pt[], eps: number, minArea: number): Pt[] | null {
+  if (raw.length < 3) return null;
+  let s = simplifyRDP(raw, eps);
+  if (s.length > 3 && Math.hypot(s[0][0] - s[s.length - 1][0], s[0][1] - s[s.length - 1][1]) <= eps * 2) s = s.slice(0, -1);
+  if (s.length < 3 || polyArea(s) < minArea) return null;
+  return s;
+}

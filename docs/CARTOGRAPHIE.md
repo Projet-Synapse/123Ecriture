@@ -160,6 +160,12 @@ Sur un plan vierge, deux outils de plus dans la barre :
 - Limite : ↶ n'annule pas encore les ouvertures.
 - Mesuré (Chrome sans écran) : 150 pièces et 150 ouvertures, 60 images/s en zoom et en déplacement, p95 16,8 ms, sur PC comme en 400 px.
 
+## Zones au lasso
+
+- **➰ Lasso** (sur toutes les cartes, image ou plan) : entoure la zone d'un seul geste, au doigt ou à la souris. Au lâcher, le tracé est fermé et simplifié par l'algorithme de Ramer-Douglas-Peucker (tolérance : 0,3 % de la taille de la carte). Par exemple, une boucle de 120 points devient une zone de 27 à 29 sommets.
+- La zone obtenue est une **zone ordinaire** : même fiche (nom, couleur, opacité, note liée, ✎ Sommets, Supprimer), même stockage dans `zones`, et ↶ l'annule.
+- Un geste trop petit ou trop plat ne crée rien (message). Pendant le lasso, on peut toujours pincer pour zoomer.
+
 ## Limites
 
 - Zones et chemins en très grand nombre : avec 60 zones, 81 chemins et 372 épingles, le déplacement reste fluide (55 à 58 im/s). Le zoom a été mesuré à 54 im/s en 400 px, mais à 25 im/s sur PC dans Chrome headless sans GPU (rendu SVG logiciel) ; à vérifier sur une vraie machine. Si besoin, pistes : masquer les tracés hors écran ou simplifier les traits pendant le geste.
