@@ -122,6 +122,17 @@ Stockage : champs facultatifs de l'épingle dans .123ecriture/maps.json (icon, c
 - Le nom s'affiche à mi-longueur du chemin. La recherche et les filtres s'appliquent comme pour les zones. Les chemins sont dessinés au-dessus des zones et reçoivent le clic en priorité.
 - Stockage : tableau facultatif paths de la carte dans .123ecriture/maps.json, avec pour chaque chemin id, points, name, color, width, dash (solid, dash ou dot), note et updatedAt. La fusion se fait par id. Rien n'est écrit dans le frontmatter.
 
+## Plans vierges (sans image)
+
+Une carte peut aussi être **dessinée soi-même**, comme dans l'Atlas : **＋ Nouvelle carte** propose **🖼️ À partir d'une image** (comme avant) ou **📐 Plan vierge**.
+
+- Le plan vierge a un **fond neutre** et une **taille logique** en unités (carré 1000 × 1000 par défaut ; large 1600 × 1000, haut 1000 × 1600 ou grand 2000 × 2000) à la place de l'image. Sa pastille porte 📐.
+- **▦ Grille** affiche ou masque la grille (cases de 25 unités, une ligne majeure toutes les 4). La grille fine s'efface toute seule quand elle devient trop serrée en vue d'ensemble.
+- **🧲 Aimant** (activé par défaut) aimante à la grille tout ce qu'on pose : épingles, sommets de zones et de chemins, sommets déplacés.
+- Tous les outils existants fonctionnent sur un plan : épingles, fiche, légende, recherche, zones, chemins, ↶.
+- Stockage : la carte garde la même forme, avec un champ facultatif `plan` (`width`, `height`, et seulement s'ils diffèrent des valeurs par défaut `grid`, `showGrid`, `snap`, `background`). Son champ `image` vaut `plan:<id>` : une ancienne version de l'app garde la carte (elle affiche « image introuvable ») au lieu de la supprimer. Coordonnées toujours relatives (0..1).
+- Rendu : react-native-svg, fond et grille en deux tracés dans un groupe transformé ; le zoom ne change que la transformation. Mesuré (Chrome sans écran) sur un plan avec 150 zones et 100 épingles : 60 images/s en zoom et en déplacement, p95 16,8 ms, sur PC comme en 400 px.
+
 ## Limites
 
 - Zones et chemins en très grand nombre : avec 60 zones, 81 chemins et 372 épingles, le déplacement reste fluide (55 à 58 im/s). Le zoom a été mesuré à 54 im/s en 400 px, mais à 25 im/s sur PC dans Chrome headless sans GPU (rendu SVG logiciel) ; à vérifier sur une vraie machine. Si besoin, pistes : masquer les tracés hors écran ou simplifier les traits pendant le geste.

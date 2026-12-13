@@ -1,4 +1,5 @@
 import { minPoints, normalizePath, normalizeZone, type MapPath, type MapZone, type ShapeKind } from './mapShapes';
+import { normalizePlan, planImageOf, type MapPlan } from './mapPlan';
 import { sanitizeHexColor, sanitizeIcon, sanitizeLabelMode, sanitizeShape, sanitizeSize, type LabelMode, type PinShape, type PinSize } from './mapStyle';
 
 // ✒️ 123ECRITURE — lib/maps/mapsFile.ts — cartes du coffre et leurs épingles (pur)
@@ -38,7 +39,9 @@ export const MAPS_VERSION = 1;
 // Apparence (facultative, rétrocompatible) : icon (emoji), color (#hex,
 // sinon couleur du supertag), shape, size, labelMode.
 export type MapPin = { id: string; x: number; y: number; note: string; label?: string; icon?: string; color?: string; shape?: PinShape; size?: PinSize; labelMode?: LabelMode; updatedAt?: string };
-export type VaultMap = { id: string; name: string; image: string; width?: number; height?: number; updatedAt?: string; pins: MapPin[]; zones?: MapZone[]; paths?: MapPath[] };
+// plan (facultatif) : carte dessinée sans image (lib/maps/mapPlan.ts) ;
+// son image vaut alors « plan:<id> ».
+export type VaultMap = { id: string; name: string; image: string; width?: number; height?: number; updatedAt?: string; pins: MapPin[]; zones?: MapZone[]; paths?: MapPath[]; plan?: MapPlan };
 export type MapsFile = { version: number; maps: VaultMap[] };
 
 export const EMPTY_MAPS: MapsFile = { version: MAPS_VERSION, maps: [] };
@@ -74,6 +77,9 @@ function normalizeMap(v: unknown): VaultMap | null {
   else delete out.zones;
   if (Array.isArray(v.paths)) out.paths = v.paths.map(normalizePath).filter((p): p is MapPath => p !== null);
   else delete out.paths;
+  const plan = normalizePlan(v.plan);
+  if (plan) out.plan = plan;
+  else delete out.plan;
   return out;
 }
 
@@ -120,7 +126,13 @@ export function addMap(file: MapsFile, map: { id: string; name: string; image: s
   return { ...file, maps: [...file.maps, { ...map, name, pins: [], updatedAt: now }] };
 }
 
-export function updateMap(file: MapsFile, id: string, patch: Partial<Pick<VaultMap, 'name' | 'width' | 'height'>>, now: string): MapsFile {
+// Plan vierge : aucune image, une taille logique (unités).
+export function addPlanMap(file: MapsFile, map: { id: string; name: string; width: number; height: number }, now: string): MapsFile {
+  const plan = normalizePlan({ width: map.width, height: map.height }) as MapPlan;
+  return { ...file, maps: [...file.maps, { id: map.id, name: map.name.trim() || 'Plan', image: planImageOf(map.id), plan, pins: [], updatedAt: now }] };
+}
+
+export function updateMap(file: MapsFile, id: string, patch: Partial<Pick<VaultMap, 'name' | 'width' | 'height' | 'plan'>>, now: string): MapsFile {
   return { ...file, maps: file.maps.map((m) => (m.id === id ? touch({ ...m, ...patch, name: (patch.name ?? m.name).trim() || m.name }, now) : m)) };
 }
 

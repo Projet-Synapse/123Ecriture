@@ -3,7 +3,8 @@ import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDim
 
 import { isImageFile } from '../../lib/files/imageFormats';
 import { mapsStore, newMapId, useMaps } from '../../lib/maps';
-import { addMap, addPin, addShape, baseName, removeMap, removePin, removeShape, shapesOf, updatePin, updateShape, type VaultMap } from '../../lib/maps/mapsFile';
+import { gridShown, PLAN_SIZES, snapOn, snapRelative } from '../../lib/maps/mapPlan';
+import { addMap, addPlanMap, addPin, addShape, baseName, removeMap, removePin, removeShape, shapesOf, updateMap, updatePin, updateShape, type VaultMap } from '../../lib/maps/mapsFile';
 import { useVaultLinkIndex } from '../../lib/linkIndex';
 import { cartoSpecs, cartoTagOf, unplacedNotes } from '../../lib/maps/mapTags';
 import { useSupertags } from '../../lib/supertags';
@@ -91,7 +92,7 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
   const [img, setImg] = useState<{ image: string; uri: string; w: number; h: number } | { image: string; error: string } | null>(null);
   const [addMode, setAddMode] = useState(false);
   const [zoomCmd, setZoomCmd] = useState<{ n: number; kind: 'in' | 'out' | 'fit' }>({ n: 0, kind: 'fit' });
-  const [dialog, setDialog] = useState<null | { kind: 'map' } | { kind: 'note'; rx: number; ry: number; pinId?: string; shape?: { kind: ShapeKind; id: string } }>(null);
+  const [dialog, setDialog] = useState<null | { kind: 'map' } | { kind: 'new' } | { kind: 'plan' } | { kind: 'note'; rx: number; ry: number; pinId?: string; shape?: { kind: ShapeKind; id: string } }>(null);
   const [cardId, setCardId] = useState<string | null>(null);
   const [styling, setStyling] = useState(false);
   const [hover, setHover] = useState<{ pin: PinDisplay; x: number; y: number } | null>(null);
@@ -114,7 +115,8 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
 
   // Image de la carte active : lue UNE fois par carte (data URL), taille
   // naturelle mesurée sans décoder dans React.
-  const activeImage = active?.image ?? null;
+  // Plan vierge : pas d'image à lire.
+  const activeImage = active && !active.plan ? active.image : null;
   useEffect(() => {
     if (!activeImage) return;
     let cancelled = false;
@@ -141,6 +143,8 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
     };
   }, [activeImage]);
   const shownImg = img && img.image === activeImage ? img : null;
+  const plan = active?.plan ?? null;
+  const ready = plan ? { uri: '', w: plan.width, h: plan.height } : shownImg && !('error' in shownImg) ? shownImg : null;
 
   const pins: PinDisplay[] = useMemo(() => {
     if (!active) return [];
@@ -355,6 +359,24 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
     setDialog(null);
   };
 
+  // Plan vierge avec aimant : tout point posé est aimanté à la grille
+  // (épingles, sommets de zones et de chemins).
+  const onAddAtS = useCallback((rx: number, ry: number) => { const [x, y] = snapRelative(plan, rx, ry); onAddAt(x, y); }, [plan, onAddAt]);
+  const onDrawPointS = useCallback((rx: number, ry: number) => { const [x, y] = snapRelative(plan, rx, ry); onDrawPoint(x, y); }, [plan, onDrawPoint]);
+  const onPinMovedS = useCallback((p: PinDisplay, rx: number, ry: number) => { const [x, y] = snapRelative(plan, rx, ry); onPinMoved(p, x, y); }, [plan, onPinMoved]);
+  const onVertexMoveS = useCallback((i: number, rx: number, ry: number, insert: boolean) => { const [x, y] = snapRelative(plan, rx, ry); onVertexMove(i, x, y, insert); }, [plan, onVertexMove]);
+  const addPlan = (name: string, w: number, h: number) => {
+    const id = newMapId('map');
+    run((f) => addPlanMap(f, { id, name, width: w, height: h }, now()));
+    setActiveId(id);
+    setDialog(null);
+  };
+  const setPlanOpt = (patch: { showGrid?: boolean; snap?: boolean }) => {
+    if (!active?.plan) return;
+    const next = { ...active.plan, ...patch };
+    run((f) => updateMap(f, active.id, { plan: next }, now()));
+  };
+
   //////// 3. Rendu ////////////////////////////////////////////////////////////
   const btn = [styles.btn, { borderColor: theme.border }];
   return (
@@ -364,11 +386,11 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
         <ScrollView horizontal style={styles.chipsBar} contentContainerStyle={styles.chips} showsHorizontalScrollIndicator={false}>
           {file.maps.map((m) => (
             <Pressable key={m.id} onPress={() => setActiveId(m.id)} accessibilityRole="button" accessibilityState={{ selected: m.id === active?.id }} style={[styles.chip, { borderColor: theme.accent, backgroundColor: m.id === active?.id ? theme.accent + '33' : 'transparent' }]}>
-              <Text style={{ color: theme.text, fontSize: 12 }}>{m.name} · {m.pins.length}</Text>
+              <Text style={{ color: theme.text, fontSize: 12 }}>{m.plan ? '📐 ' : ''}{m.name} · {m.pins.length}</Text>
             </Pressable>
           ))}
-          <Pressable onPress={() => setDialog({ kind: 'map' })} style={btn} accessibilityLabel="Ajouter une carte">
-            <Text style={{ color: theme.accent, fontSize: 12 }}>＋ Carte</Text>
+          <Pressable onPress={() => setDialog({ kind: 'new' })} style={btn} accessibilityLabel="Nouvelle carte">
+            <Text style={{ color: theme.accent, fontSize: 12 }}>＋ Nouvelle carte</Text>
           </Pressable>
         </ScrollView>
       </View>
@@ -388,6 +410,12 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
           </Pressable>
               <Pressable onPress={() => startDraw('zones')} style={btn} accessibilityLabel="Dessiner une zone"><Text style={{ color: theme.text, fontSize: 12 }}>⬠ Zone</Text></Pressable>
               <Pressable onPress={() => startDraw('paths')} style={btn} accessibilityLabel="Dessiner un chemin"><Text style={{ color: theme.text, fontSize: 12 }}>〰 Chemin</Text></Pressable>
+              {active.plan && (
+                <>
+                  <Pressable onPress={() => setPlanOpt({ showGrid: !gridShown(active.plan!) })} style={[styles.btn, { borderColor: gridShown(active.plan) ? theme.accent : theme.border }]} accessibilityLabel="Afficher la grille" accessibilityState={{ selected: gridShown(active.plan) }}><Text style={{ color: theme.text, fontSize: 12 }}>▦ Grille</Text></Pressable>
+                  <Pressable onPress={() => setPlanOpt({ snap: !snapOn(active.plan!) })} style={[styles.btn, { borderColor: snapOn(active.plan) ? theme.accent : theme.border }]} accessibilityLabel="Aimanter à la grille" accessibilityState={{ selected: snapOn(active.plan) }}><Text style={{ color: theme.text, fontSize: 12 }}>🧲 Aimant</Text></Pressable>
+                </>
+              )}
               {undo.length > 0 && <Pressable onPress={undoLast} style={btn} accessibilityLabel="Annuler la dernière modification"><Text style={{ color: theme.text, fontSize: 12 }}>↶</Text></Pressable>}
             </>
           )}
@@ -432,17 +460,19 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
           {!active ? (
             <View style={styles.empty}>
               <Text style={{ color: theme.textMuted, textAlign: 'center' }}>
-                {loaded ? 'Aucune carte. « ＋ Carte » : choisis une image de ton coffre (ou importe-en une) pour en faire une carte de ton monde.' : 'Chargement…'}
+                {loaded ? 'Aucune carte. « ＋ Nouvelle carte » : choisis une image de ton coffre (ou importe-en une), ou pars d’un plan vierge à dessiner toi-même.' : 'Chargement…'}
               </Text>
             </View>
-          ) : !shownImg ? (
-            <View style={styles.empty}><Text style={{ color: theme.textMuted }}>Chargement de l’image…</Text></View>
-          ) : 'error' in shownImg ? (
-            <View style={styles.empty}><Text style={{ color: theme.danger }}>{shownImg.error}</Text></View>
+          ) : !ready ? (
+            shownImg && 'error' in shownImg ? (
+              <View style={styles.empty}><Text style={{ color: theme.danger }}>{shownImg.error}</Text></View>
+            ) : (
+              <View style={styles.empty}><Text style={{ color: theme.textMuted }}>Chargement de l’image…</Text></View>
+            )
           ) : (
-            <MapCanvas theme={theme} uri={shownImg.uri} imgW={shownImg.w} imgH={shownImg.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAt} onPinPress={onPinPress} onPinMoved={onPinMoved} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={shapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPoint} editShape={editVerts ? selShape : null} onVertexMove={onVertexMove} onVertexRemove={onVertexRemove} onShapePress={onShapePress} />
+            <MapCanvas theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={shapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} />
           )}
-          {active && shownImg && !('error' in shownImg) && (
+          {active && ready && (
             <MapLegend key={active.id} theme={theme} tags={tagChips} icons={legendIcons} colors={legendColors} hidden={hidden} onToggleTag={toggleTag} startOpen={wide} />
           )}
           {showResults && query.trim() !== '' && (
@@ -469,7 +499,7 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
               <Text style={{ color: theme.textMuted, fontSize: 10 }}>Clic : fiche</Text>
             </View>
           )}
-          {wide && active && shownImg && !('error' in shownImg) && (
+          {wide && active && ready && (
             <Text pointerEvents="none" style={[styles.hint, { color: theme.textMuted, backgroundColor: theme.surface + 'cc' }]}>
               Molette / pincer : zoom · glisser : déplacer · appui long ou 📍 : épingle · glisser une épingle : la déplacer
             </Text>
@@ -543,6 +573,8 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
           onClose={() => { setSelShape(null); setEditVerts(false); }}
         />
       )}
+      {dialog?.kind === 'new' && <NewMapChooser theme={theme} onImage={() => setDialog({ kind: 'map' })} onPlan={() => setDialog({ kind: 'plan' })} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'plan' && <PlanCreator theme={theme} onCreate={addPlan} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'map' && <ImagePicker theme={theme} tree={tree} taken={new Set(file.maps.map((m) => m.image))} onPick={addMapFrom} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'note' && <NotePicker theme={theme} notes={notes} onPick={(rel, create) => void chooseNote(rel, create)} onClose={() => setDialog(null)} />}
     </View>
@@ -606,6 +638,55 @@ function ImagePicker({ theme, tree, taken, onPick, onClose }: { theme: Theme; tr
   );
 }
 
+// « ＋ Nouvelle carte » : à partir d'une image du coffre, ou plan vierge.
+function NewMapChooser({ theme, onImage, onPlan, onClose }: { theme: Theme; onImage: () => void; onPlan: () => void; onClose: () => void }) {
+  return (
+    <View style={styles.overlay}>
+      <View style={[styles.dialog, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+        <View style={styles.cardRow}>
+          <Text style={{ color: theme.text, fontWeight: '700', flex: 1 }}>Nouvelle carte</Text>
+          <Pressable onPress={onClose} accessibilityLabel="Fermer"><Text style={{ color: theme.textMuted }}>✕</Text></Pressable>
+        </View>
+        <Pressable onPress={onImage} style={[styles.choice, { borderColor: theme.border }]} accessibilityLabel="À partir d’une image">
+          <Text style={{ color: theme.text, fontWeight: '700' }}>🖼️ À partir d’une image</Text>
+          <Text style={{ color: theme.textMuted, fontSize: 12 }}>Un dessin, un scan ou un export de ton coffre.</Text>
+        </Pressable>
+        <Pressable onPress={onPlan} style={[styles.choice, { borderColor: theme.border }]} accessibilityLabel="Plan vierge">
+          <Text style={{ color: theme.text, fontWeight: '700' }}>📐 Plan vierge</Text>
+          <Text style={{ color: theme.textMuted, fontSize: 12 }}>Un fond neutre avec une grille, à dessiner toi-même.</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function PlanCreator({ theme, onCreate, onClose }: { theme: Theme; onCreate: (name: string, w: number, h: number) => void; onClose: () => void }) {
+  const [name, setName] = useState('');
+  const [size, setSize] = useState(PLAN_SIZES[0]);
+  return (
+    <View style={styles.overlay}>
+      <View style={[styles.dialog, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+        <View style={styles.cardRow}>
+          <Text style={{ color: theme.text, fontWeight: '700', flex: 1 }}>📐 Plan vierge</Text>
+          <Pressable onPress={onClose} accessibilityLabel="Fermer"><Text style={{ color: theme.textMuted }}>✕</Text></Pressable>
+        </View>
+        <TextInput value={name} onChangeText={setName} placeholder="Nom du plan (ex. Manoir)" placeholderTextColor={theme.textMuted} autoFocus accessibilityLabel="Nom du plan" style={[styles.input, { color: theme.text, borderColor: theme.border }]} onSubmitEditing={() => onCreate(name || 'Plan', size.width, size.height)} />
+        <Text style={{ color: theme.textMuted, fontSize: 12 }}>Taille (unités logiques, la grille fait 25 unités) :</Text>
+        <View style={styles.cardRow}>
+          {PLAN_SIZES.map((s) => (
+            <Pressable key={s.id} onPress={() => setSize(s)} style={[styles.btn, { borderColor: s.id === size.id ? theme.accent : theme.border, backgroundColor: s.id === size.id ? theme.accent + '33' : 'transparent' }]} accessibilityState={{ selected: s.id === size.id }}>
+              <Text style={{ color: theme.text, fontSize: 12 }}>{s.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <Pressable onPress={() => onCreate(name || 'Plan', size.width, size.height)} style={[styles.btn, { borderColor: theme.accent }]} accessibilityLabel="Créer le plan">
+          <Text style={{ color: theme.accent }}>Créer le plan</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 function NotePicker({ theme, notes, onPick, onClose }: { theme: Theme; notes: { relPath: string; name: string }[]; onPick: (relPath: string | null, createName?: string) => void; onClose: () => void }) {
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
@@ -659,4 +740,5 @@ const styles = StyleSheet.create({
   dialog: { width: '100%', maxWidth: 480, borderWidth: 1, borderRadius: 10, padding: 12, gap: 8 },
   input: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 6 },
   row: { paddingVertical: 7, paddingHorizontal: 6 },
+  choice: { borderWidth: 1, borderRadius: 8, padding: 10, gap: 2 },
 });
