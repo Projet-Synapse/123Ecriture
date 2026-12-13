@@ -9,6 +9,8 @@ import { labelWidth, placeLabels, type LabelBox } from '../../lib/maps/mapLabels
 import type { MapPin } from '../../lib/maps/mapsFile';
 import { inkOn, pinSizePx } from '../../lib/maps/mapStyle';
 import type { Theme } from '../../theme';
+import type { MapPlan } from '../../lib/maps/mapPlan';
+import { PlanBackground } from './PlanBackground';
 
 // ✒️ 123ECRITURE — components/maps/MapView.tsx — l'image de la carte, zoomable, avec ses épingles
 //////////////////////////////////////////////////////////////////////////////
@@ -66,6 +68,8 @@ type Props = {
   onVertexMove?: (index: number, rx: number, ry: number, insert: boolean) => void;
   onShapePress?: (kind: ShapeKind, id: string) => void;
   onVertexRemove?: (index: number) => void;
+  // Plan vierge : fond neutre et grille à la place de l'image (uri ignorée).
+  plan?: MapPlan | null;
 };
 
 const NO_SHAPES: ShapeDisplay[] = [];
@@ -82,7 +86,7 @@ export function pinGeom(p: Pick<MapPin, 'shape' | 'size'>): { d: number; cy: num
 const LONG_PRESS_MS = 550;
 const DECODE_CAP = Platform.OS === 'web' ? 32768 : 2048;
 
-export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPinPress, onPinMoved, zoomCmd, onHoverPin, focus, highlightId, shapes = NO_SHAPES, selectedShape = null, draft = null, onDrawPoint, editShape = null, onVertexMove, onShapePress, onVertexRemove }: Props) {
+export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPinPress, onPinMoved, zoomCmd, onHoverPin, focus, highlightId, shapes = NO_SHAPES, selectedShape = null, draft = null, onDrawPoint, editShape = null, onVertexMove, onShapePress, onVertexRemove, plan = null }: Props) {
   //////// 2. Vue animée ///////////////////////////////////////////////////////
   const size = useRef({ w: 0, h: 0 });
   const view = useRef<View2D>({ tx: 0, ty: 0, s: 1 });
@@ -446,7 +450,7 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
   );
   return (
     <View ref={hostRef} style={styles.host} onLayout={onLayout} {...responder.panHandlers} testID="carte-vue">
-      <Image source={{ uri }} style={imageStyle} resizeMode="stretch" resizeMethod="resize" />
+      {plan ? w > 0 && <PlanBackground plan={plan} v={v} w={w} h={h} /> : <Image source={{ uri }} style={imageStyle} resizeMode="stretch" resizeMethod="resize" />}
       {w > 0 && <ShapesLayer shapes={shownShapes} v={v} w={w} h={h} imgW={imgW} imgH={imgH} selected={selectedShape} draft={draft} accent={theme.accent} />}
       {w > 0 && draft && draft.points.map((p, i) => { const s = toScreen(v, imgW, imgH, p[0], p[1]); return <View key={'d' + i} pointerEvents="none" style={[styles.abs, styles.handle, { left: s.x - 5, top: s.y - 5, width: 10, height: 10, borderColor: theme.accent, backgroundColor: i === 0 ? theme.accent : '#ffffff' }]} />; })}
       {w > 0 && livePts && handlesOf(livePts, editShape?.kind ?? null).map((hd) => { const s = toScreen(v, imgW, imgH, hd.x, hd.y); const r = hd.insert ? 5 : 8; return <View key={(hd.insert ? 'm' : 'v') + hd.i} pointerEvents="none" style={[styles.abs, styles.handle, { left: s.x - r, top: s.y - r, width: r * 2, height: r * 2, borderColor: theme.accent, backgroundColor: hd.insert ? theme.accent + '88' : '#ffffff' }]} />; })}
