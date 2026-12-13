@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ColorField } from '../properties/ColorField';
@@ -13,6 +13,7 @@ import {
   tagQueryToken,
   type GraphGroup,
 } from '../../lib/graph/graphGroups';
+import { applyPathSuggestion, pathQueryAt, suggestPaths, type FolderSuggestion } from '../../lib/graph/pathSuggestions';
 import { insertSearchOperator, SEARCH_OPERATOR_HINTS } from '../../lib/search/queryParser';
 import type { Theme } from '../../theme';
 import { ShapePicker } from './graph/ShapePicker';
@@ -39,6 +40,11 @@ import { ShapePicker } from './graph/ShapePicker';
 //     et propriétés qui existent dans les notes lues, des pastilles qui
 //     insèrent `tag:…` / `[propriété]` dans la requête — on filtre par
 //     propriétés sans rien connaître de la syntaxe.
+//   • SUGGESTIONS DE CHEMINS (lib/graph/pathSuggestions.ts) : dès que la
+//     requête se termine par `path:`, la liste des dossiers du coffre
+//     (nombre de notes) s'affiche sous le champ, filtrée au fil de la
+//     frappe ; clic ou ↑/↓ + Entrée écrit `path:"…"` et applique le groupe
+//     tout de suite (sans attendre la pause de frappe). Échap la ferme.
 //
 //////////////////////////////////////////////////////////////////////////////
 
@@ -52,6 +58,7 @@ function GroupRow({
   total,
   count,
   facets,
+  folders,
   theme,
   onChange,
   onRemove,
@@ -62,6 +69,7 @@ function GroupRow({
   total: number;
   count: number;
   facets: FacetIndex | undefined;
+  folders: readonly FolderSuggestion[];
   theme: Theme;
   onChange: (patch: Partial<Pick<GraphGroup, 'query' | 'color' | 'shape'>>) => void;
   onRemove: () => void;
@@ -108,6 +116,35 @@ function GroupRow({
     inputRef.current?.focus();
   };
 
+  // Suggestions de chemins : visibles tant que la requête finit par path:.
+  const [pathClosed, setPathClosed] = useState<string | null>(null);
+  const [pathSel, setPathSel] = useState(0);
+  const pathAt = pathQueryAt(draft);
+  const pathPartial = pathAt ? pathAt.partial : null;
+  const pathOptions = useMemo(() => (pathPartial === null ? [] : suggestPaths(folders, pathPartial)), [folders, pathPartial]);
+  const pathOpen = pathAt !== null && pathOptions.length > 0 && pathClosed !== draft;
+  const selected = Math.min(pathSel, Math.max(0, pathOptions.length - 1));
+  const choosePath = (folder: string) => {
+    const next = applyPathSuggestion(draft, folder);
+    setDraft(next);
+    setPathSel(0);
+    // Chemin sans guillemets : `path:Perso` ressemble encore à une saisie.
+    setPathClosed(next);
+    commit(next);
+    inputRef.current?.focus();
+  };
+  const onKeyPress = (ev: { nativeEvent: { key: string }; preventDefault?: () => void }) => {
+    if (!pathOpen) return;
+    const key = ev.nativeEvent.key;
+    if (key === 'ArrowDown' || key === 'ArrowUp') {
+      ev.preventDefault?.();
+      const n = pathOptions.length;
+      setPathSel((selected + (key === 'ArrowDown' ? 1 : n - 1)) % n);
+    } else if (key === 'Escape') {
+      setPathClosed(draft);
+    }
+  };
+
   const commit = (text: string) => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
@@ -124,7 +161,11 @@ function GroupRow({
           value={draft}
           onChangeText={edit}
           onBlur={() => commit(draft)}
-          onSubmitEditing={() => commit(draft)}
+          onKeyPress={onKeyPress}
+          onSubmitEditing={() => {
+            if (pathOpen && pathOptions[selected]) choosePath(pathOptions[selected].path);
+            else commit(draft);
+          }}
           placeholder="Entrer une requête…"
           placeholderTextColor={theme.textMuted}
           autoCapitalize="none"
@@ -160,6 +201,33 @@ function GroupRow({
           <Text style={{ color: theme.textMuted, fontSize: 14 }}>✕</Text>
         </Pressable>
       </View>
+      {pathOpen && (
+        <View
+          accessibilityRole="list"
+          accessibilityLabel={`Chemins suggérés pour le groupe ${index + 1}`}
+          style={[styles.help, { borderColor: theme.border }]}
+        >
+          <Text style={{ color: theme.textMuted, fontSize: 11, fontWeight: '600' }}>Dossiers du coffre</Text>
+          {pathOptions.map((f, i) => (
+            <Pressable
+              key={f.path}
+              onPress={() => choosePath(f.path)}
+              onHoverIn={() => setPathSel(i)}
+              accessibilityRole="button"
+              accessibilityLabel={`Choisir le chemin ${f.path}`}
+              accessibilityState={{ selected: i === selected }}
+              style={[styles.pathRow, i === selected && { backgroundColor: `${theme.accent}33` }]}
+            >
+              <Text numberOfLines={1} style={{ color: theme.text, fontSize: 12, flex: 1 }}>
+                📁 {f.path}
+              </Text>
+              <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                {f.count} note{f.count > 1 ? 's' : ''}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
       {helpOpen && <QueryHelp facets={facets} onInsert={insert} theme={theme} />}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 2 }}>
         <Text style={{ color: theme.textMuted, fontSize: 11 }}>Forme</Text>
@@ -258,6 +326,7 @@ export function GraphGroupsEditor({
   groups,
   counts,
   facets,
+  folders = [],
   onChange,
   theme,
 }: {
@@ -266,6 +335,8 @@ export function GraphGroupsEditor({
   counts: number[];
   // Tags et propriétés des notes lues (suggestions de requête), si connus.
   facets?: FacetIndex;
+  // Dossiers du coffre et nombre de notes (suggestions de `path:`).
+  folders?: readonly FolderSuggestion[];
   onChange: (groups: GraphGroup[]) => void;
   theme: Theme;
 }) {
@@ -285,6 +356,7 @@ export function GraphGroupsEditor({
           total={groups.length}
           count={counts[index] ?? 0}
           facets={facets}
+          folders={folders}
           theme={theme}
           onChange={(patch) => onChange(groups.map((g) => (g.id === group.id ? { ...g, ...patch } : g)))}
           onRemove={() => onChange(groups.filter((g) => g.id !== group.id))}
@@ -329,6 +401,14 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 8,
     paddingVertical: 3,
+  },
+  pathRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+    borderRadius: 6,
   },
   iconButton: {
     width: 22,

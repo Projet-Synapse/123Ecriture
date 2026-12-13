@@ -90,6 +90,7 @@ import { baseLook, nodeLook, nodeOpacity, type NodeLook } from '../../lib/graph/
 import { GraphViewsEditor } from './graph/GraphViewsEditor';
 import { ShapePicker } from './graph/ShapePicker';
 import { GraphGroupsEditor } from './GraphGroupsEditor';
+import { collectFolders } from '../../lib/graph/pathSuggestions';
 import {
   compileGroupQuery,
   createGraphDocResolver,
@@ -378,6 +379,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
     docOf: ReturnType<typeof createGraphDocResolver>;
   } | null>(null);
   const entries = useMemo(() => groupSource?.entries ?? [], [groupSource]);
+  // Dossiers du coffre (suggestions des groupes `path:`).
+  const pathFolders = useMemo(() => collectFolders(entries.map((e) => e.relPath)), [entries]);
   const queriesKey = JSON.stringify(groups.map((g) => g.query));
   // Un groupe qui interroge tags/propriétés/texte (`tag:`, `[statut]`…) doit
   // attendre le contenu des notes ; la lecture progressive (lots) l'alimente
@@ -1634,6 +1637,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
             groups={groups}
             counts={groupCounts}
             facets={facetIndex}
+            folders={pathFolders}
             onChange={(next) => void setGraphGroups(next)}
             theme={theme}
           />
