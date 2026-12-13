@@ -171,6 +171,15 @@ function Root() {
     setActiveId('notes');
   }, []);
   const clearPendingOpenNote = useCallback(() => setPendingOpenRelPath(null), []);
+  // [[Lien]] à ouvrir depuis un autre écran (nom de pièce d'un plan de la
+  // Cartographie) : NotesScreen le résout et crée la note si besoin, avec le
+  // même mécanisme qu'un clic de lien dans l'éditeur (handleOpenWikilink).
+  const [pendingOpenWikilink, setPendingOpenWikilink] = useState<string | null>(null);
+  const requestOpenWikilink = useCallback((target: string) => {
+    setPendingOpenWikilink(target);
+    setActiveId('notes');
+  }, []);
+  const clearPendingOpenWikilink = useCallback(() => setPendingOpenWikilink(null), []);
 
   // Dossier à révéler dans l'explorateur (clic sur un chemin de la démarche
   // d'Ellie) : même mécanique que pendingOpenRelPath, pour les dossiers.
@@ -233,6 +242,8 @@ function Root() {
       <NotesScreen
         pendingOpenRelPath={pendingOpenRelPath}
         onOpenedPendingNote={clearPendingOpenNote}
+        pendingOpenWikilink={pendingOpenWikilink}
+        onOpenedPendingWikilink={clearPendingOpenWikilink}
         pendingOpenFolderRelPath={pendingOpenFolderRelPath}
         onOpenedPendingFolder={clearPendingOpenFolder}
         onRequestOpenTask={requestOpenTask}
@@ -269,7 +280,7 @@ function Root() {
   } else if (activeId === 'maps') {
     content = (
       <FeatureBoundary name="Cartographie" fallback={<SectionError theme={theme} name="Cartographie" />}>
-        <MapsScreen theme={theme} onOpenNote={requestOpenNote} />
+        <MapsScreen theme={theme} onOpenNote={requestOpenNote} onOpenWikilink={requestOpenWikilink} />
       </FeatureBoundary>
     );
   } else if (activeId === 'occurrences') {

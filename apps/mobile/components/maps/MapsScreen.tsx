@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 
 import { isImageFile } from '../../lib/files/imageFormats';
 import { mapsStore, newMapId, useMaps } from '../../lib/maps';
-import { gridShown, PLAN_SIZES, snapOn, snapRelative } from '../../lib/maps/mapPlan';
+import { gridOf, gridShown, parseRoomName, PLAN_SIZES, rectFromCorners, roomFontSize, snapMove, snapOn, snapPoint, snapRelative, visualCenter } from '../../lib/maps/mapPlan';
+import { createWikilinkResolver } from '../../lib/notes/wikilinkResolution';
 import { addMap, addPlanMap, addPin, addShape, baseName, removeMap, removePin, removeShape, shapesOf, updateMap, updatePin, updateShape, type VaultMap } from '../../lib/maps/mapsFile';
 import { useVaultLinkIndex } from '../../lib/linkIndex';
 import { cartoSpecs, cartoTagOf, unplacedNotes } from '../../lib/maps/mapTags';
@@ -17,7 +18,7 @@ import { MapLegend } from './MapLegend';
 import { PinStyleEditor, type PinStylePatch } from './PinStyleEditor';
 import { excerptOf } from '../../lib/maps/noteExcerpt';
 import { foldText, searchPins } from '../../lib/maps/mapSearch';
-import { centroid, DEFAULT_PATH_COLOR, DEFAULT_PATH_WIDTH, DEFAULT_ZONE_COLOR, DEFAULT_ZONE_OPACITY, minPoints, type MapPath, type MapZone, type Pt, type ShapeKind } from '../../lib/maps/mapShapes';
+import { DEFAULT_ROOM_FILL, DEFAULT_WALL_COLOR, DEFAULT_WALL_WIDTH, type MapRoom, centroid, DEFAULT_PATH_COLOR, DEFAULT_PATH_WIDTH, DEFAULT_ZONE_COLOR, DEFAULT_ZONE_OPACITY, minPoints, type MapPath, type MapZone, type Pt, type ShapeKind } from '../../lib/maps/mapShapes';
 import { ShapeCard } from './ShapeCard';
 import type { ShapeDisplay } from './ShapesLayer';
 import { DEFAULT_PIN_COLOR } from '../../lib/maps/mapStyle';
@@ -38,7 +39,9 @@ import { DEFAULT_PIN_COLOR } from '../../lib/maps/mapStyle';
 //
 //////////////////////////////////////////////////////////////////////////////
 
-type Props = { theme: Theme; onOpenNote: (relPath: string) => void };
+// onOpenWikilink : ouvre la note d'un [[lien]] (et la crée si elle n'existe
+// pas), avec le mécanisme des liens de l'éditeur (NotesScreen).
+type Props = { theme: Theme; onOpenNote: (relPath: string) => void; onOpenWikilink?: (target: string) => void };
 
 const now = () => new Date().toISOString();
 const PIN_COLOR = DEFAULT_PIN_COLOR;
@@ -76,7 +79,7 @@ function flattenNotes(tree: readonly VaultTreeNode[], out: { relPath: string; na
   return out;
 }
 
-export function MapsScreen({ theme, onOpenNote }: Props) {
+export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   //////// 1. Données ////////////////////////////////////////////////////////
   const { file, loaded } = useMaps();
   const { activeVaultPath } = useVaults();
@@ -102,10 +105,10 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
   const [focus, setFocus] = useState<{ n: number; x: number; y: number } | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   // Zones et chemins : tracé en cours, sélection, édition, annulation.
-  const [draft, setDraft] = useState<{ kind: ShapeKind; points: Pt[] } | null>(null);
+  const [draft, setDraft] = useState<{ kind: ShapeKind; points: Pt[]; rect?: boolean } | null>(null);
   const [selShape, setSelShape] = useState<{ kind: ShapeKind; id: string } | null>(null);
   const [editVerts, setEditVerts] = useState(false);
-  const [undo, setUndo] = useState<{ mapId: string; kind: ShapeKind; id: string; before: MapZone | MapPath | null }[]>([]);
+  const [undo, setUndo] = useState<{ mapId: string; kind: ShapeKind; id: string; before: MapZone | MapPath | MapRoom | null }[]>([]);
   // Rôle « 🗺️ Cartographique » : couleur du supertag, filtre, « À placer ».
   const { file: stFile } = useSupertags();
   const index = useVaultLinkIndex();
@@ -194,6 +197,7 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
     if (!q && !hidden.size) return pins;
     return pins.map((p) => ((p.tagId && hidden.has(p.tagId)) || (q && !q.has(p.id)) ? { ...p, dim: true } : p));
   }, [pins, hidden, matches, query]);
+  const linkResolver = useMemo(() => createWikilinkResolver(notes), [notes]);
   const resolveNote = useCallback((rel: string | undefined) => {
     if (!rel) return null;
     return noteByPath.get(rel) ?? noteByName.get(baseName(rel).toLowerCase()) ?? null;
@@ -202,6 +206,19 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
     if (!active) return [];
     const q = foldText(query);
     const out: ShapeDisplay[] = [];
+    // Pièces (plan) : dessous ; nom au centre visuel, en unités du plan.
+    const pw = active.plan?.width ?? 1;
+    const ph = active.plan?.height ?? 1;
+    for (const room of shapesOf(active, 'rooms')) {
+      const { label, target } = parseRoomName(room.name);
+      const pts = room.points.map(([x, y]) => [x * pw, y * ph] as Pt);
+      const vc = visualCenter(pts);
+      let x0 = Infinity, x1 = -Infinity;
+      for (const p of pts) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); }
+      const hay = foldText(label + ' ' + (target ?? ''));
+      const dim = Boolean(q && !hay.includes(q));
+      out.push({ kind: 'rooms', id: room.id, points: room.points, name: label, color: room.color ?? DEFAULT_ROOM_FILL, opacity: 1, width: 0, dash: 'solid', dim, wallColor: room.wallColor ?? DEFAULT_WALL_COLOR, wallWidth: room.wallWidth ?? DEFAULT_WALL_WIDTH, label: label ? { text: label, x: vc.x, y: vc.y, size: roomFontSize(label, vc.r, x1 - x0), target, resolved: target ? linkResolver.resolve(target) !== null : true } : null });
+    }
     for (const kind of ['zones', 'paths'] as const)
       for (const sh of shapesOf(active, kind)) {
         const n = resolveNote(sh.note);
@@ -215,7 +232,7 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
         out.push({ kind, id: sh.id, points: sh.points, name, note: rel, tagId: spec?.id ?? null, color: sh.color ?? spec?.color ?? (kind === 'zones' ? DEFAULT_ZONE_COLOR : DEFAULT_PATH_COLOR), opacity: z.opacity ?? DEFAULT_ZONE_OPACITY, width: p.width ?? DEFAULT_PATH_WIDTH, dash: p.dash ?? 'solid', dim });
       }
     return out;
-  }, [active, query, resolveNote, index.entries, specs, hidden]);
+  }, [active, query, resolveNote, index.entries, specs, hidden, linkResolver]);
   const shapeMatches = useMemo(() => (query.trim() ? shapes.filter((x) => !x.dim && x.name) : []), [shapes, query]);
   const selected = useMemo(() => {
     if (!active || !selShape) return null;
@@ -274,12 +291,13 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
       return u.slice(0, -1);
     });
   }, [run]);
-  const startDraw = (kind: ShapeKind) => {
+  const startDraw = (kind: ShapeKind, rect = false) => {
     setAddMode(false);
     setPlaceNote(null);
     setSelShape(null);
     setCardId(null);
-    setDraft({ kind, points: [] });
+    rectPts.current = [];
+    setDraft({ kind, points: [], rect: rect || undefined });
   };
   const onDrawPoint = useCallback((rx: number, ry: number) => setDraft((d) => (d ? { ...d, points: [...d.points, [rx, ry]] } : d)), []);
   const finishDraw = () => {
@@ -362,9 +380,65 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
   // Plan vierge avec aimant : tout point posé est aimanté à la grille
   // (épingles, sommets de zones et de chemins).
   const onAddAtS = useCallback((rx: number, ry: number) => { const [x, y] = snapRelative(plan, rx, ry); onAddAt(x, y); }, [plan, onAddAt]);
-  const onDrawPointS = useCallback((rx: number, ry: number) => { const [x, y] = snapRelative(plan, rx, ry); onDrawPoint(x, y); }, [plan, onDrawPoint]);
+  // Pièces : aimantées aux sommets des pièces voisines (murs qui se
+  // touchent), sinon à la grille. Seuil : la moitié d'une case.
+  const roomVerts = useMemo(() => (plan && active ? shapesOf(active, 'rooms').flatMap((r) => r.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt)) : []), [plan, active]);
+  const snapRoomPt = useCallback((rx: number, ry: number): [number, number] => {
+    if (!plan) return [rx, ry];
+    const g = gridOf(plan);
+    const p = snapPoint([rx * plan.width, ry * plan.height], roomVerts, Math.max(8, g * 0.5), snapOn(plan) ? g : 0);
+    return [Math.min(1, Math.max(0, p[0] / plan.width)), Math.min(1, Math.max(0, p[1] / plan.height))];
+  }, [plan, roomVerts]);
+  // Rectangle : terminé dès le second coin (les deux coins peuvent arriver
+  // dans le même geste, d'où la ref plutôt que l'état).
+  const rectPts = useRef<Pt[]>([]);
+  const onDrawPointS = useCallback((rx: number, ry: number) => {
+    const p = draft?.kind === 'rooms' ? snapRoomPt(rx, ry) : snapRelative(plan, rx, ry);
+    if (!draft?.rect) {
+      onDrawPoint(p[0], p[1]);
+      return;
+    }
+    rectPts.current = [...rectPts.current, p];
+    if (rectPts.current.length < 2) {
+      setDraft((d) => (d ? { ...d, points: [p] } : d));
+      return;
+    }
+    const pts = rectFromCorners(rectPts.current[0], rectPts.current[1]);
+    rectPts.current = [];
+    setDraft(null);
+    if (Math.abs(pts[1][0] - pts[0][0]) < 0.005 || Math.abs(pts[2][1] - pts[1][1]) < 0.005) return;
+    const id = 'room-' + newMapId('zone').slice(5);
+    changeShape('rooms', id, (f) => addShape(f, mapId, 'rooms', { id, points: pts }, now()));
+    setSelShape({ kind: 'rooms', id });
+    setEditVerts(false);
+  }, [plan, onDrawPoint, draft?.kind, draft?.rect, snapRoomPt, changeShape, mapId]);
+
+  const onRoomMoved = useCallback((id: string, drx: number, dry: number) => {
+    if (!active || !plan) return;
+    const room = shapesOf(active, 'rooms').find((r) => r.id === id);
+    if (!room) return;
+    const pts = room.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt);
+    const others = shapesOf(active, 'rooms').filter((r) => r.id !== id).flatMap((r) => r.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt));
+    const g = gridOf(plan);
+    const moved = snapMove(pts, drx * plan.width, dry * plan.height, others, Math.max(8, g * 0.5), snapOn(plan) ? g : 0).map(([x, y]) => [x / plan.width, y / plan.height] as Pt);
+    changeShape('rooms', id, (f) => updateShape(f, mapId, 'rooms', id, { points: moved }, now()));
+  }, [active, plan, changeShape, mapId]);
+  // Redimensionner (fiche) : largeur/hauteur ± une case, coin haut-gauche fixe.
+  const resizeRoom = (id: string, dw: number, dh: number) => {
+    if (!active || !plan) return;
+    const room = shapesOf(active, 'rooms').find((r) => r.id === id);
+    if (!room) return;
+    const g = gridOf(plan);
+    const xs = room.points.map((p) => p[0] * plan.width);
+    const ys = room.points.map((p) => p[1] * plan.height);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const nw = Math.max(g, x1 - x0 + dw * g), nh = Math.max(g, y1 - y0 + dh * g);
+    const kx = x1 > x0 ? nw / (x1 - x0) : 1, ky = y1 > y0 ? nh / (y1 - y0) : 1;
+    const pts = room.points.map(([x, y]) => [Math.min(1, (x0 + (x * plan.width - x0) * kx) / plan.width), Math.min(1, (y0 + (y * plan.height - y0) * ky) / plan.height)] as Pt);
+    changeShape('rooms', id, (f) => updateShape(f, mapId, 'rooms', id, { points: pts }, now()));
+  };
   const onPinMovedS = useCallback((p: PinDisplay, rx: number, ry: number) => { const [x, y] = snapRelative(plan, rx, ry); onPinMoved(p, x, y); }, [plan, onPinMoved]);
-  const onVertexMoveS = useCallback((i: number, rx: number, ry: number, insert: boolean) => { const [x, y] = snapRelative(plan, rx, ry); onVertexMove(i, x, y, insert); }, [plan, onVertexMove]);
+  const onVertexMoveS = useCallback((i: number, rx: number, ry: number, insert: boolean) => { const [x, y] = selShape?.kind === 'rooms' ? snapRoomPt(rx, ry) : snapRelative(plan, rx, ry); onVertexMove(i, x, y, insert); }, [plan, onVertexMove, selShape?.kind, snapRoomPt]);
   const addPlan = (name: string, w: number, h: number) => {
     const id = newMapId('map');
     run((f) => addPlanMap(f, { id, name, width: w, height: h }, now()));
@@ -398,13 +472,13 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
         <View style={[styles.toolbar, { borderBottomColor: theme.border }]}>
           {draft ? (
             <>
-              <Text style={{ color: theme.accent, fontSize: 12, flexShrink: 1 }} numberOfLines={1}>{draft.kind === 'zones' ? '⬠' : '〰'} Touche la carte : sommet {draft.points.length + 1}</Text>
+              <Text style={{ color: theme.accent, fontSize: 12, flexShrink: 1 }} numberOfLines={1}>{draft.rect ? '▭ Glisse d’un coin à l’autre (ou touche deux coins)' : (draft.kind === 'zones' ? '⬠' : draft.kind === 'rooms' ? '⬡' : '〰') + ' Touche la carte : sommet ' + (draft.points.length + 1)}</Text>
               <Pressable onPress={() => setDraft((d) => (d ? { ...d, points: d.points.slice(0, -1) } : d))} style={btn} accessibilityLabel="Retirer le dernier point"><Text style={{ color: theme.text, fontSize: 12 }}>↶ Point</Text></Pressable>
               <Pressable onPress={finishDraw} disabled={draft.points.length < minPoints(draft.kind)} style={[styles.btn, { borderColor: theme.accent, opacity: draft.points.length < minPoints(draft.kind) ? 0.4 : 1 }]} accessibilityLabel="Terminer le tracé"><Text style={{ color: theme.accent, fontSize: 12 }}>✓ Terminer</Text></Pressable>
               <Pressable onPress={() => setDraft(null)} style={btn} accessibilityLabel="Abandonner le tracé"><Text style={{ color: theme.textMuted, fontSize: 12 }}>✕</Text></Pressable>
             </>
           ) : (
-            <>
+            <ToolRow wide={wide}>
               <Pressable onPress={() => { setPlaceNote(null); setAddMode((a) => !a); }} style={[styles.btn, { borderColor: addMode ? theme.accent : theme.border, backgroundColor: addMode ? theme.accent + '33' : 'transparent' }]} accessibilityLabel="Ajouter une épingle">
             <Text style={{ color: addMode ? theme.accent : theme.text, fontSize: 12 }}>{addMode ? (placeNote ? '📍 Où placer « ' + baseName(placeNote) + ' » ?' : '📍 Clique sur la carte…') : '📍 Épingle'}</Text>
           </Pressable>
@@ -412,12 +486,14 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
               <Pressable onPress={() => startDraw('paths')} style={btn} accessibilityLabel="Dessiner un chemin"><Text style={{ color: theme.text, fontSize: 12 }}>〰 Chemin</Text></Pressable>
               {active.plan && (
                 <>
+                  <Pressable onPress={() => startDraw('rooms', true)} style={btn} accessibilityLabel="Pièce rectangle"><Text style={{ color: theme.text, fontSize: 12 }}>▭ Pièce</Text></Pressable>
+                  <Pressable onPress={() => startDraw('rooms')} style={btn} accessibilityLabel="Pièce polygone"><Text style={{ color: theme.text, fontSize: 12 }}>⬡ Pièce</Text></Pressable>
                   <Pressable onPress={() => setPlanOpt({ showGrid: !gridShown(active.plan!) })} style={[styles.btn, { borderColor: gridShown(active.plan) ? theme.accent : theme.border }]} accessibilityLabel="Afficher la grille" accessibilityState={{ selected: gridShown(active.plan) }}><Text style={{ color: theme.text, fontSize: 12 }}>▦ Grille</Text></Pressable>
                   <Pressable onPress={() => setPlanOpt({ snap: !snapOn(active.plan!) })} style={[styles.btn, { borderColor: snapOn(active.plan) ? theme.accent : theme.border }]} accessibilityLabel="Aimanter à la grille" accessibilityState={{ selected: snapOn(active.plan) }}><Text style={{ color: theme.text, fontSize: 12 }}>🧲 Aimant</Text></Pressable>
                 </>
               )}
               {undo.length > 0 && <Pressable onPress={undoLast} style={btn} accessibilityLabel="Annuler la dernière modification"><Text style={{ color: theme.text, fontSize: 12 }}>↶</Text></Pressable>}
-            </>
+            </ToolRow>
           )}
           <TextInput
             value={query}
@@ -470,7 +546,7 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
               <View style={styles.empty}><Text style={{ color: theme.textMuted }}>Chargement de l’image…</Text></View>
             )
           ) : (
-            <MapCanvas theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={shapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} />
+            <MapCanvas theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={shapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} onRoomMoved={onRoomMoved} onRoomLink={onOpenWikilink} />
           )}
           {active && ready && (
             <MapLegend key={active.id} theme={theme} tags={tagChips} icons={legendIcons} colors={legendColors} hidden={hidden} onToggleTag={toggleTag} startOpen={wide} />
@@ -569,6 +645,8 @@ export function MapsScreen({ theme, onOpenNote }: Props) {
           onLinkNote={() => setDialog({ kind: 'note', rx: 0, ry: 0, shape: selShape })}
           onOpenNote={() => { if (selected.disp.note) onOpenNote(selected.disp.note); }}
           onToggleEdit={() => setEditVerts((e) => !e)}
+          onOpenLink={onOpenWikilink && selected.disp.label?.target ? () => { const t = selected.disp.label?.target; if (t) onOpenWikilink(t); } : undefined}
+          onResize={selShape.kind === 'rooms' ? (dw, dh) => resizeRoom(selShape.id, dw, dh) : undefined}
           onDelete={() => { const { kind, id } = selShape; changeShape(kind, id, (f) => removeShape(f, mapId, kind, id, now())); setSelShape(null); setEditVerts(false); }}
           onClose={() => { setSelShape(null); setEditVerts(false); }}
         />
@@ -635,6 +713,17 @@ function ImagePicker({ theme, tree, taken, onPick, onClose }: { theme: Theme; tr
         </Pressable>
       ))}
     </Picker>
+  );
+}
+
+// Outils de dessin : en ligne sur grand écran ; sur téléphone, une seule
+// ligne qui défile horizontalement (la barre reste utilisable en 400 px).
+function ToolRow({ wide, children }: { wide: boolean; children: React.ReactNode }) {
+  if (wide) return <>{children}</>;
+  return (
+    <ScrollView horizontal style={styles.toolScroll} contentContainerStyle={styles.chips} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+      {children}
+    </ScrollView>
   );
 }
 
@@ -740,5 +829,6 @@ const styles = StyleSheet.create({
   dialog: { width: '100%', maxWidth: 480, borderWidth: 1, borderRadius: 10, padding: 12, gap: 8 },
   input: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 6 },
   row: { paddingVertical: 7, paddingHorizontal: 6 },
+  toolScroll: { flexGrow: 0, width: '100%' },
   choice: { borderWidth: 1, borderRadius: 8, padding: 10, gap: 2 },
 });

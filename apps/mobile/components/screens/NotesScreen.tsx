@@ -216,6 +216,10 @@ type Props = {
   // passer par un autre écran redéclencherait l'ouverture en boucle).
   pendingOpenRelPath?: string | null;
   onOpenedPendingNote?: () => void;
+  // [[Lien]] demandé par un autre écran (pièce d'un plan de la Cartographie) :
+  // résolu, ou créé, comme un clic de lien dans l'éditeur (handleOpenWikilink).
+  pendingOpenWikilink?: string | null;
+  onOpenedPendingWikilink?: () => void;
   // Dossier à révéler dans l'explorateur, demandé par un AUTRE écran (clic sur
   // un chemin de la démarche d'Ellie, page Ellie) — même mécanique que
   // `pendingOpenRelPath`. `onOpenedPendingFolder` remet le champ à null.
@@ -285,6 +289,8 @@ const LINK_INDEX_EDIT_DELAY_MS = 1500;
 
 export function NotesScreen({
   pendingOpenRelPath,
+  pendingOpenWikilink,
+  onOpenedPendingWikilink,
   pendingOpenFolderRelPath,
   onOpenedPendingFolder,
   onOpenedPendingNote,
@@ -3144,6 +3150,18 @@ export function NotesScreen({
     },
     [vault, tree, openNote, preferences.autoCreateWikilinkTarget, createNoteFromLink],
   );
+
+  // [[Lien]] venu d'un autre écran : attend que l'arborescence soit chargée
+  // (sinon une note existante serait recréée), puis passe par le même
+  // chemin qu'un clic de lien.
+  useEffect(() => {
+    if (!pendingOpenWikilink || !vault || tree.length === 0) return;
+    const target = pendingOpenWikilink;
+    void Promise.resolve().then(() => {
+      onOpenedPendingWikilink?.();
+      return handleOpenWikilink(target);
+    });
+  }, [pendingOpenWikilink, vault, tree.length, handleOpenWikilink, onOpenedPendingWikilink]);
 
   // Ouvre une note par relPath — utilisé par CanvasEditor quand on clique
   // une carte-note (voir CanvasEditor.tsx, prop `onOpenNote`). Relit

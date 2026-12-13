@@ -1,4 +1,4 @@
-import { minPoints, normalizePath, normalizeZone, type MapPath, type MapZone, type ShapeKind } from './mapShapes';
+import { minPoints, normalizePath, normalizeRoom, normalizeZone, type MapPath, type MapRoom, type MapZone, type ShapeKind } from './mapShapes';
 import { normalizePlan, planImageOf, type MapPlan } from './mapPlan';
 import { sanitizeHexColor, sanitizeIcon, sanitizeLabelMode, sanitizeShape, sanitizeSize, type LabelMode, type PinShape, type PinSize } from './mapStyle';
 
@@ -41,7 +41,7 @@ export const MAPS_VERSION = 1;
 export type MapPin = { id: string; x: number; y: number; note: string; label?: string; icon?: string; color?: string; shape?: PinShape; size?: PinSize; labelMode?: LabelMode; updatedAt?: string };
 // plan (facultatif) : carte dessinée sans image (lib/maps/mapPlan.ts) ;
 // son image vaut alors « plan:<id> ».
-export type VaultMap = { id: string; name: string; image: string; width?: number; height?: number; updatedAt?: string; pins: MapPin[]; zones?: MapZone[]; paths?: MapPath[]; plan?: MapPlan };
+export type VaultMap = { id: string; name: string; image: string; width?: number; height?: number; updatedAt?: string; pins: MapPin[]; zones?: MapZone[]; paths?: MapPath[]; rooms?: MapRoom[]; plan?: MapPlan };
 export type MapsFile = { version: number; maps: VaultMap[] };
 
 export const EMPTY_MAPS: MapsFile = { version: MAPS_VERSION, maps: [] };
@@ -77,6 +77,8 @@ function normalizeMap(v: unknown): VaultMap | null {
   else delete out.zones;
   if (Array.isArray(v.paths)) out.paths = v.paths.map(normalizePath).filter((p): p is MapPath => p !== null);
   else delete out.paths;
+  if (Array.isArray(v.rooms)) out.rooms = v.rooms.map(normalizeRoom).filter((r): r is MapRoom => r !== null);
+  else delete out.rooms;
   const plan = normalizePlan(v.plan);
   if (plan) out.plan = plan;
   else delete out.plan;
@@ -205,6 +207,7 @@ export function mergeMapsWithoutBase(localText: string, remoteText: string, newe
     const m: VaultMap = { ...w, pins: unionById(lm.pins, rm.pins, newer) };
     if (lm.zones || rm.zones) m.zones = unionById(lm.zones ?? [], rm.zones ?? [], newer);
     if (lm.paths || rm.paths) m.paths = unionById(lm.paths ?? [], rm.paths ?? [], newer);
+    if (lm.rooms || rm.rooms) m.rooms = unionById(lm.rooms ?? [], rm.rooms ?? [], newer);
     return m;
   });
   const winner = newer === 'local' ? l.file : r.file;
@@ -212,10 +215,10 @@ export function mergeMapsWithoutBase(localText: string, remoteText: string, newe
 }
 
 //////// Zones et chemins ////////////////////////////////////////////////////
-type Shape<K extends ShapeKind> = K extends 'zones' ? MapZone : MapPath;
+type Shape<K extends ShapeKind> = K extends 'zones' ? MapZone : K extends 'rooms' ? MapRoom : MapPath;
 
 export function shapesOf<K extends ShapeKind>(m: VaultMap, kind: K): Shape<K>[] {
-  return ((kind === 'zones' ? m.zones : m.paths) ?? []) as Shape<K>[];
+  return ((kind === 'zones' ? m.zones : kind === 'rooms' ? m.rooms : m.paths) ?? []) as Shape<K>[];
 }
 
 function withShapes<K extends ShapeKind>(file: MapsFile, mapId: string, kind: K, fn: (list: Shape<K>[]) => Shape<K>[], now: string): MapsFile {

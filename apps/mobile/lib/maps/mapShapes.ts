@@ -16,7 +16,16 @@ export type Pt = [number, number];
 export type PathDash = 'solid' | 'dash' | 'dot';
 export type MapZone = { id: string; points: Pt[]; name?: string; color?: string; opacity?: number; note?: string; updatedAt?: string };
 export type MapPath = { id: string; points: Pt[]; name?: string; color?: string; width?: number; dash?: PathDash; note?: string; updatedAt?: string };
-export type ShapeKind = 'zones' | 'paths';
+// Pièce d'un plan (polygone ≥ 3 sommets) : remplissage (color), murs
+// (wallColor, wallWidth en unités du plan), nom affiché au centre ; un nom
+// « [[Note]] » / « [[Note|Alias]] » mène à la note (lib/maps/mapPlan.ts).
+export type MapRoom = { id: string; points: Pt[]; name?: string; color?: string; wallColor?: string; wallWidth?: number; note?: string; updatedAt?: string };
+export type ShapeKind = 'zones' | 'paths' | 'rooms';
+export const DEFAULT_ROOM_FILL = '#fbf7ee';
+export const DEFAULT_WALL_COLOR = '#3b3a36';
+export const DEFAULT_WALL_WIDTH = 6;
+export const WALL_WIDTHS = [3, 6, 10, 16];
+export const ROOM_FILLS = ['#fbf7ee', '#e8f0e3', '#e3ecf5', '#f5e6dc', '#efe3f3', '#ece9e1', '#fff4c9'];
 
 export const DEFAULT_ZONE_COLOR = '#3b82f6';
 export const DEFAULT_PATH_COLOR = '#8a5a2b';
@@ -29,7 +38,7 @@ export const PATH_DASHES: { id: PathDash; label: string }[] = [
   { id: 'dash', label: 'Tirets' },
   { id: 'dot', label: 'Pointillés' },
 ];
-export const minPoints = (kind: ShapeKind) => (kind === 'zones' ? 3 : 2);
+export const minPoints = (kind: ShapeKind) => (kind === 'paths' ? 2 : 3);
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const clamp01 = (n: number) => (n < 0 ? 0 : n > 1 ? 1 : n);
@@ -57,6 +66,20 @@ export function normalizeZone(v: unknown): MapZone | null {
   if (typeof v.opacity === 'number' && v.opacity > 0 && v.opacity <= 1) out.opacity = v.opacity;
   else delete out.opacity;
   return out as MapZone;
+}
+
+export function normalizeRoom(v: unknown): MapRoom | null {
+  if (!isObj(v) || typeof v.id !== 'string' || !v.id) return null;
+  const points = normalizePoints(v.points);
+  if (points.length < 3) return null;
+  const out: Record<string, unknown> = { ...v, points };
+  commonFields(v, out);
+  const wc = sanitizeHexColor(v.wallColor);
+  if (wc) out.wallColor = wc;
+  else delete out.wallColor;
+  if (typeof v.wallWidth === 'number' && v.wallWidth >= 1 && v.wallWidth <= 40) out.wallWidth = v.wallWidth;
+  else delete out.wallWidth;
+  return out as MapRoom;
 }
 
 export function normalizePath(v: unknown): MapPath | null {
