@@ -93,3 +93,117 @@ export function gridLines(plan: MapPlan, scale: number, minPx = 6): { step: numb
   if (step >= Math.max(plan.width, plan.height)) return null;
   return { step, major: step * 4 };
 }
+
+//////// Pièces : aimantation aux sommets voisins, centre visuel, liens ///////
+
+// Aimante un point (unités) au sommet voisin le plus proche (murs qui se
+// touchent, cf. Atlas snapToPoints), sinon à la grille (si step > 0).
+export function snapPoint(p: Pt, vertices: readonly Pt[], thresh: number, step: number): Pt {
+  let best: Pt | null = null;
+  let d0 = thresh;
+  for (const q of vertices) {
+    const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+    if (d <= d0) {
+      d0 = d;
+      best = q;
+    }
+  }
+  if (best) return [best[0], best[1]];
+  return step > 0 ? snapToGrid(p, step) : p;
+}
+
+// Rectangle (4 sommets, sens horaire à l'écran) à partir de deux coins.
+export function rectFromCorners(a: Pt, b: Pt): Pt[] {
+  const x0 = Math.min(a[0], b[0]);
+  const x1 = Math.max(a[0], b[0]);
+  const y0 = Math.min(a[1], b[1]);
+  const y1 = Math.max(a[1], b[1]);
+  return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+}
+
+function inside(x: number, y: number, pts: readonly Pt[]): boolean {
+  let r = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [xi, yi] = pts[i];
+    const [xj, yj] = pts[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi || 1e-12) + xi) r = !r;
+  }
+  return r;
+}
+function edgeDist(x: number, y: number, pts: readonly Pt[]): number {
+  let best = Infinity;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[j];
+    const b = pts[i];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const l2 = dx * dx + dy * dy;
+    const t = l2 ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / l2)) : 0;
+    best = Math.min(best, Math.hypot(x - (a[0] + t * dx), y - (a[1] + t * dy)));
+  }
+  return best;
+}
+
+// Centre VISUEL d'une pièce (pôle d'inaccessibilité approché : le point
+// intérieur le plus éloigné des murs) et rayon du plus grand cercle
+// inscrit. Pour une pièce en L, le centroïde peut tomber hors de la pièce ;
+// ce point-là reste toujours dedans. Recherche en grille raffinée (O(n·k²)).
+export function visualCenter(pts: readonly Pt[]): { x: number; y: number; r: number } {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of pts) {
+    x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+  }
+  let best = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, r: -1 };
+  if (inside(best.x, best.y, pts)) best.r = edgeDist(best.x, best.y, pts);
+  let cx = best.x, cy = best.y, hw = (x1 - x0) / 2, hh = (y1 - y0) / 2;
+  const K = 8;
+  for (let pass = 0; pass < 5; pass++) {
+    for (let i = 0; i <= K; i++)
+      for (let j = 0; j <= K; j++) {
+        const x = cx - hw + (2 * hw * i) / K;
+        const y = cy - hh + (2 * hh * j) / K;
+        if (!inside(x, y, pts)) continue;
+        const d = edgeDist(x, y, pts);
+        if (d > best.r) best = { x, y, r: d };
+      }
+    cx = best.x; cy = best.y; hw /= 3; hh /= 3;
+  }
+  if (best.r < 0) best.r = 0;
+  return best;
+}
+
+// Taille de police (unités) pour que le nom tienne dans la pièce.
+export function roomFontSize(text: string, r: number, width: number): number {
+  const byWidth = (width * 0.85) / Math.max(1, text.length * 0.58);
+  return Math.max(4, Math.min(r * 0.9, byWidth, 48));
+}
+
+// Nom de pièce « [[Note]] » ou « [[Note|Alias]] » : texte affiché sans
+// crochets et cible du lien (null si le nom n'est pas un lien).
+export function parseRoomName(name: string | undefined): { label: string; target: string | null } {
+  const t = (name ?? '').trim();
+  const m = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(t);
+  if (!m) return { label: t, target: null };
+  const target = m[1].trim();
+  const alias = m[2]?.trim();
+  return { label: alias || target.split('/').pop()!.replace(/#.*$/, ''), target };
+}
+
+// Déplace un polygone (unités) en l'aimantant : le décalage est corrigé
+// pour qu'un de ses sommets tombe sur un sommet voisin, sinon sur la grille.
+export function snapMove(pts: readonly Pt[], dx: number, dy: number, others: readonly Pt[], thresh: number, step: number): Pt[] {
+  let bx = dx, by = dy, bestD = thresh;
+  let hit = false;
+  for (const p of pts) {
+    const q: Pt = [p[0] + dx, p[1] + dy];
+    for (const o of others) {
+      const d = Math.hypot(q[0] - o[0], q[1] - o[1]);
+      if (d <= bestD) { bestD = d; bx = dx + o[0] - q[0]; by = dy + o[1] - q[1]; hit = true; }
+    }
+  }
+  if (!hit && step > 0 && pts.length) {
+    const s = snapToGrid([pts[0][0] + dx, pts[0][1] + dy], step);
+    bx = s[0] - pts[0][0]; by = s[1] - pts[0][1];
+  }
+  return pts.map(([x, y]) => [x + bx, y + by] as Pt);
+}

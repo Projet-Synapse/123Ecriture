@@ -133,6 +133,23 @@ Une carte peut aussi être **dessinée soi-même**, comme dans l'Atlas : **＋ N
 - Stockage : la carte garde la même forme, avec un champ facultatif `plan` (`width`, `height`, et seulement s'ils diffèrent des valeurs par défaut `grid`, `showGrid`, `snap`, `background`). Son champ `image` vaut `plan:<id>` : une ancienne version de l'app garde la carte (elle affiche « image introuvable ») au lieu de la supprimer. Coordonnées toujours relatives (0..1).
 - Rendu : react-native-svg, fond et grille en deux tracés dans un groupe transformé ; le zoom ne change que la transformation. Mesuré (Chrome sans écran) sur un plan avec 150 zones et 100 épingles : 60 images/s en zoom et en déplacement, p95 16,8 ms, sur PC comme en 400 px.
 
+## Pièces (plans vierges)
+
+Sur un plan vierge, deux outils de plus dans la barre :
+
+- **▭ Pièce** : glisse d'un coin à l'autre (ou touche deux coins) pour poser une pièce rectangulaire.
+- **⬡ Pièce** : touche les sommets un par un, puis **✓ Terminer** (3 sommets minimum).
+- **Aimantation** : chaque sommet vient se coller au sommet d'une pièce voisine à moins d'une demi-case (les murs se touchent), sinon à la grille si 🧲 Aimant est actif.
+- Toucher une pièce ouvre sa **fiche** : nom, **sol** (7 teintes douces), **murs** (couleur et épaisseur 3, 6, 10 ou 16 unités), **Taille** ↔ −/＋ et ↕ −/＋ (une case à la fois, coin haut-gauche fixe), **✎ Sommets** (mêmes gestes que les zones), **Supprimer**. ↶ annule aussi les pièces.
+- **Déplacer** : pièce sélectionnée, glisse-la. À la fin du geste, elle s'aimante à un sommet voisin, sinon à la grille.
+- **Nom au centre** : affiché au *centre visuel* de la pièce (le point intérieur le plus éloigné des murs, qui reste dans la pièce même en L), avec une taille adaptée à la pièce. Le nom grandit et rétrécit avec le zoom, comme la pièce.
+- **Liens** : un nom écrit `[[Note]]` ou `[[Note|Alias]]` s'affiche sans crochets, souligné, dans la couleur des liens, et plus pâle si la note n'existe pas encore. Un clic ou un appui sur le nom (ou **Ouvrir la note** dans la fiche) l'ouvre dans l'éditeur. Si elle n'existe pas, elle est créée exactement comme depuis un lien de l'éditeur (même résolution, même dossier des nouvelles notes, même gabarit, même réglage « créer automatiquement »).
+- La recherche 🔎 trouve aussi les pièces par leur nom (estompage des autres).
+- Stockage : tableau facultatif `rooms` de la carte dans .123ecriture/maps.json, avec pour chaque pièce id, points (relatifs), name, color (sol), wallColor, wallWidth (unités) et updatedAt. Fusion de synchro par id, comme les zones.
+- **Rétroliens** : les liens des pièces ne comptent pas encore dans l'index des liens ni dans les rétroliens. L'index ne lit que des notes, alors que maps.json est un fichier de configuration caché. L'y ajouter demanderait une « note » fictive qui apparaîtrait dans le graphe, compterait dans les orphelins et serait réécrite par le renommage des liens. Ce n'est ni simple ni sûr, et c'est à décider à part. Conséquence : renommer une note ne met pas à jour un nom de pièce `[[Ancien nom]]`.
+- Mesuré (Chrome sans écran) : plan de 150 pièces (dont 30 en L) avec leurs noms : 60 images/s en zoom et en déplacement, p95 16,8 ms, sur PC comme en 400 px.
+- Sur téléphone, les outils tiennent sur une seule ligne qui défile horizontalement.
+
 ## Limites
 
 - Zones et chemins en très grand nombre : avec 60 zones, 81 chemins et 372 épingles, le déplacement reste fluide (55 à 58 im/s). Le zoom a été mesuré à 54 im/s en 400 px, mais à 25 im/s sur PC dans Chrome headless sans GPU (rendu SVG logiciel) ; à vérifier sur une vraie machine. Si besoin, pistes : masquer les tracés hors écran ou simplifier les traits pendant le geste.

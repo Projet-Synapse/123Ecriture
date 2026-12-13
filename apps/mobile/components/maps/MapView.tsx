@@ -62,7 +62,10 @@ type Props = {
   // Zones et chemins : affichage, tracé en cours, édition des sommets.
   shapes?: ShapeDisplay[];
   selectedShape?: string | null;
-  draft?: { kind: ShapeKind; points: Pt[] } | null;
+  draft?: { kind: ShapeKind; points: Pt[]; rect?: boolean } | null;
+  // Pièces : clic sur un nom « [[Note]] », déplacement de la pièce sélectionnée (delta relatif).
+  onRoomLink?: (target: string) => void;
+  onRoomMoved?: (id: string, drx: number, dry: number) => void;
   onDrawPoint?: (rx: number, ry: number) => void;
   editShape?: { kind: ShapeKind; id: string } | null;
   onVertexMove?: (index: number, rx: number, ry: number, insert: boolean) => void;
@@ -73,6 +76,7 @@ type Props = {
 };
 
 const NO_SHAPES: ShapeDisplay[] = [];
+const rectCorners = (a: Pt, b: Pt): Pt[] => [[Math.min(a[0], b[0]), Math.min(a[1], b[1])], [Math.max(a[0], b[0]), Math.min(a[1], b[1])], [Math.max(a[0], b[0]), Math.max(a[1], b[1])], [Math.min(a[0], b[0]), Math.max(a[1], b[1])]];
 const HANDLE_R = 14;
 
 // Géométrie d'une épingle à l'écran : centre de la tête (cx, cy) par
@@ -86,7 +90,7 @@ export function pinGeom(p: Pick<MapPin, 'shape' | 'size'>): { d: number; cy: num
 const LONG_PRESS_MS = 550;
 const DECODE_CAP = Platform.OS === 'web' ? 32768 : 2048;
 
-export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPinPress, onPinMoved, zoomCmd, onHoverPin, focus, highlightId, shapes = NO_SHAPES, selectedShape = null, draft = null, onDrawPoint, editShape = null, onVertexMove, onShapePress, onVertexRemove, plan = null }: Props) {
+export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPinPress, onPinMoved, zoomCmd, onHoverPin, focus, highlightId, shapes = NO_SHAPES, selectedShape = null, draft = null, onDrawPoint, editShape = null, onVertexMove, onShapePress, onVertexRemove, plan = null, onRoomLink, onRoomMoved }: Props) {
   //////// 2. Vue animée ///////////////////////////////////////////////////////
   const size = useRef({ w: 0, h: 0 });
   const view = useRef<View2D>({ tx: 0, ty: 0, s: 1 });
@@ -97,6 +101,8 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
   const [drag, setDrag] = useState<{ id: string; rx: number; ry: number } | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [vDrag, setVDrag] = useState<{ i: number; insert: boolean; rx: number; ry: number } | null>(null);
+  const [rectLive, setRectLive] = useState<{ a: Pt; b: Pt } | null>(null);
+  const [roomDrag, setRoomDrag] = useState<{ id: string; dx: number; dy: number } | null>(null);
 
   const bounds = useCallback(() => scaleBounds(imgW, imgH, size.current.w, size.current.h), [imgW, imgH]);
   const publish = useCallback(() => setFrame({ v: view.current, w: size.current.w, h: size.current.h }), []);
@@ -195,15 +201,15 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
 
   // Zones et chemins : sommets du tracé édité, poignées, test de clic.
   const editPts = useMemo(() => (editShape ? (shapes.find((x) => x.id === editShape.id)?.points ?? null) : null), [shapes, editShape]);
-  const geo = useRef({ shapes, editPts, editKind: editShape?.kind ?? null, draft });
+  const geo = useRef({ shapes, editPts, editKind: editShape?.kind ?? null, draft, selectedShape });
   useEffect(() => {
-    geo.current = { shapes, editPts, editKind: editShape?.kind ?? null, draft };
-  }, [shapes, editPts, editShape, draft]);
+    geo.current = { shapes, editPts, editKind: editShape?.kind ?? null, draft, selectedShape };
+  }, [shapes, editPts, editShape, draft, selectedShape]);
   const handlesOf = useCallback((pts: Pt[], kind: ShapeKind | null) => {
     const out: { i: number; insert: boolean; x: number; y: number }[] = [];
     pts.forEach((p, i) => out.push({ i, insert: false, x: p[0], y: p[1] }));
     const n = pts.length;
-    for (let i = 0; i < n - (kind === 'zones' ? 0 : 1); i++) {
+    for (let i = 0; i < n - (kind === 'paths' ? 1 : 0); i++) {
       const q = pts[(i + 1) % n];
       out.push({ i: i + 1, insert: true, x: (pts[i][0] + q[0]) / 2, y: (pts[i][1] + q[1]) / 2 });
     }
@@ -240,13 +246,18 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
         const sh = list[i];
         if (sh.kind === 'zones' && !sh.dim && pointInPoly(r.rx, r.ry, sh.points)) return sh;
       }
+      // Pièces en dessous de tout.
+      for (let i = list.length - 1; i >= 0; i--) {
+        const sh = list[i];
+        if (sh.kind === 'rooms' && !sh.dim && pointInPoly(r.rx, r.ry, sh.points)) return sh;
+      }
       return null;
     },
     [imgW, imgH],
   );
 
   //////// 3. Gestes ///////////////////////////////////////////////////////////
-  type G = { x: number; y: number; t: number; moved: number; dist: number; lastDx: number; lastDy: number; pin: PinDisplay | null; handle: { i: number; insert: boolean; x: number; y: number } | null; timer: ReturnType<typeof setTimeout> | null; long: boolean };
+  type G = { x: number; y: number; t: number; moved: number; dist: number; lastDx: number; lastDy: number; pin: PinDisplay | null; handle: { i: number; insert: boolean; x: number; y: number } | null; timer: ReturnType<typeof setTimeout> | null; long: boolean; rect: Pt | null; room: string | null };
   const handlers = useRef<{ grant: (e: GestureResponderEvent) => void; move: (e: GestureResponderEvent, g: PanResponderGestureState) => void; release: () => void }>({ grant: () => undefined, move: () => undefined, release: () => undefined });
   useEffect(() => {
     let st: G | null = null;
@@ -260,9 +271,15 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
         const y = e.nativeEvent.locationY;
         target.current = null;
         const handle = hitHandle(x, y);
-        const cur: G = { x, y, t: Date.now(), moved: 0, dist: touchDist(e), lastDx: 0, lastDy: 0, pin: handle || geo.current.draft ? null : hitPin(x, y), handle, timer: null, long: false };
+        const cur: G = { x, y, t: Date.now(), moved: 0, dist: touchDist(e), lastDx: 0, lastDy: 0, pin: handle || geo.current.draft ? null : hitPin(x, y), handle, timer: null, long: false, rect: null, room: null };
+        const r0 = toRelative(view.current, imgW, imgH, x, y);
+        // Rectangle de pièce : glisser d'un coin à l'autre (ou deux appuis).
+        if (geo.current.draft?.rect && geo.current.draft.points.length === 0) cur.rect = [r0.rx, r0.ry];
+        // Pièce sélectionnée : la glisser la déplace.
+        const selRoom = !handle && !cur.pin && !geo.current.draft && !geo.current.editPts ? geo.current.shapes.find((s) => s.id === geo.current.selectedShape && s.kind === 'rooms') : undefined;
+        if (selRoom && pointInPoly(r0.rx, r0.ry, selRoom.points)) cur.room = selRoom.id;
         // Appui long sur le fond : nouvelle épingle à cet endroit.
-        if (!cur.pin && !cur.handle && !geo.current.draft)
+        if (!cur.pin && !cur.handle && !geo.current.draft && !cur.room)
           cur.timer = setTimeout(() => {
             if (st === cur && cur.moved < 8 && cur.dist === 0) {
               cur.long = true;
@@ -297,13 +314,22 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
           return;
         }
         if (st.handle) return;
+        if (st.rect && st.moved > 4) {
+          const r = toRelative(view.current, imgW, imgH, st.x + g.dx, st.y + g.dy);
+          setRectLive({ a: st.rect, b: [r.rx, r.ry] });
+          return;
+        }
+        if (st.room && st.moved > 4) {
+          setRoomDrag({ id: st.room, dx: g.dx / (imgW * view.current.s), dy: g.dy / (imgH * view.current.s) });
+          return;
+        }
         if (st.pin && st.moved > 4) {
           const s = toScreen(view.current, imgW, imgH, st.pin.x, st.pin.y);
           const r = toRelative(view.current, imgW, imgH, s.x + g.dx, s.y + g.dy);
           setDrag({ id: st.pin.id, rx: Math.min(1, Math.max(0, r.rx)), ry: Math.min(1, Math.max(0, r.ry)) });
           return;
         }
-        if (!st.pin) setNow(panView(view.current, ddx, ddy));
+        if (!st.pin && !st.rect && !st.room) setNow(panView(view.current, ddx, ddy));
       },
       release: () => {
         const cur = st;
@@ -332,6 +358,24 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
           });
           return;
         }
+        if (cur.rect && !tap) {
+          const a = cur.rect;
+          setRectLive((rl) => {
+            if (rl) {
+              onDrawPoint?.(a[0], a[1]);
+              onDrawPoint?.(rl.b[0], rl.b[1]);
+            }
+            return null;
+          });
+          return;
+        }
+        if (cur.room && !tap) {
+          setRoomDrag((rd) => {
+            if (rd) onRoomMoved?.(rd.id, rd.dx, rd.dy);
+            return null;
+          });
+          return;
+        }
         if (!tap) return;
         const r = toRelative(view.current, imgW, imgH, cur.x, cur.y);
         if (geo.current.draft) {
@@ -342,11 +386,24 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
           if (r.inside) onAddAt(r.rx, r.ry);
           return;
         }
+        // Nom de pièce « [[Note]] » : un appui sur le nom ouvre (ou crée) la note.
+        const ux = r.rx * imgW;
+        const uy = r.ry * imgH;
+        for (const s of geo.current.shapes) {
+          const lb = s.kind === 'rooms' && !s.dim ? s.label : null;
+          if (!lb || !lb.target) continue;
+          const halfW = Math.max(lb.size * lb.text.length * 0.3, 12 / view.current.s);
+          const halfH = Math.max(lb.size * 0.7, 12 / view.current.s);
+          if (Math.abs(ux - lb.x) <= halfW && Math.abs(uy - lb.y) <= halfH) {
+            onRoomLink?.(lb.target);
+            return;
+          }
+        }
         const sh = hitShape(cur.x, cur.y);
         if (sh) onShapePress?.(sh.kind, sh.id);
       },
     };
-  }, [hitPin, hitHandle, hitShape, setNow, bounds, imgW, imgH, onAddAt, onPinPress, onPinMoved, addMode, onDrawPoint, onVertexMove, onShapePress, onVertexRemove]);
+  }, [hitPin, hitHandle, hitShape, setNow, bounds, imgW, imgH, onAddAt, onPinPress, onPinMoved, addMode, onDrawPoint, onVertexMove, onShapePress, onVertexRemove, onRoomLink, onRoomMoved]);
   // Créé une fois ; les refs ne sont lues que dans les gestionnaires.
   // eslint-disable-next-line react-hooks/refs
   const [responder] = useState(() =>
@@ -443,15 +500,20 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
     else pts[vDrag.i] = [vDrag.rx, vDrag.ry];
     return pts;
   }, [editPts, vDrag]);
-  const shownShapes = useMemo(() => (editShape && livePts && vDrag ? shapes.map((x) => (x.id === editShape.id ? { ...x, points: livePts } : x)) : shapes), [shapes, editShape, livePts, vDrag]);
+  const shownShapes = useMemo(() => {
+    if (editShape && livePts && vDrag) return shapes.map((x) => (x.id === editShape.id ? { ...x, points: livePts } : x));
+    if (roomDrag) return shapes.map((x) => (x.id === roomDrag.id ? { ...x, points: x.points.map(([px, py]) => [px + roomDrag.dx, py + roomDrag.dy] as Pt), label: x.label ? { ...x.label, x: x.label.x + roomDrag.dx * imgW, y: x.label.y + roomDrag.dy * imgH } : x.label } : x));
+    return shapes;
+  }, [shapes, editShape, livePts, vDrag, roomDrag, imgW, imgH]);
+  const shownDraft = useMemo(() => (rectLive && draft ? { ...draft, points: rectCorners(rectLive.a, rectLive.b) } : draft), [rectLive, draft]);
   const shapeLabels = useMemo(
-    () => shapes.filter((x) => x.name && !x.dim).map((x) => { const c = x.kind === 'zones' ? centroid(x.points) : midpointAlong(x.points); return { id: x.id, rx: c[0], ry: c[1], text: x.name, color: x.color }; }),
+    () => shapes.filter((x) => x.name && !x.dim && x.kind !== 'rooms').map((x) => { const c = x.kind === 'zones' ? centroid(x.points) : midpointAlong(x.points); return { id: x.id, rx: c[0], ry: c[1], text: x.name, color: x.color }; }),
     [shapes],
   );
   return (
     <View ref={hostRef} style={styles.host} onLayout={onLayout} {...responder.panHandlers} testID="carte-vue">
       {plan ? w > 0 && <PlanBackground plan={plan} v={v} w={w} h={h} /> : <Image source={{ uri }} style={imageStyle} resizeMode="stretch" resizeMethod="resize" />}
-      {w > 0 && <ShapesLayer shapes={shownShapes} v={v} w={w} h={h} imgW={imgW} imgH={imgH} selected={selectedShape} draft={draft} accent={theme.accent} />}
+      {w > 0 && <ShapesLayer shapes={shownShapes} v={v} w={w} h={h} imgW={imgW} imgH={imgH} selected={selectedShape} draft={shownDraft} accent={theme.accent} textColor={theme.text} />}
       {w > 0 && draft && draft.points.map((p, i) => { const s = toScreen(v, imgW, imgH, p[0], p[1]); return <View key={'d' + i} pointerEvents="none" style={[styles.abs, styles.handle, { left: s.x - 5, top: s.y - 5, width: 10, height: 10, borderColor: theme.accent, backgroundColor: i === 0 ? theme.accent : '#ffffff' }]} />; })}
       {w > 0 && livePts && handlesOf(livePts, editShape?.kind ?? null).map((hd) => { const s = toScreen(v, imgW, imgH, hd.x, hd.y); const r = hd.insert ? 5 : 8; return <View key={(hd.insert ? 'm' : 'v') + hd.i} pointerEvents="none" style={[styles.abs, styles.handle, { left: s.x - r, top: s.y - r, width: r * 2, height: r * 2, borderColor: theme.accent, backgroundColor: hd.insert ? theme.accent + '88' : '#ffffff' }]} />; })}
       {w > 0 && <PinsLayer shapeLabels={shapeLabels} theme={theme} pins={pins} v={v} w={w} h={h} imgW={imgW} imgH={imgH} drag={drag} hoverId={hoverId} highlightId={highlightId ?? null} />}
