@@ -3,6 +3,9 @@ import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDim
 
 import { isImageFile } from '../../lib/files/imageFormats';
 import { mapsStore, newMapId, useMaps } from '../../lib/maps';
+import { doorSwingPath, nearestEdge, openingGeom, OPENING_TYPES, remapOpeningsOnInsert, remapOpeningsOnRemove, type OpeningType } from '../../lib/maps/mapPlan';
+import { addOpening, removeOpening, removeShapeWithOpenings, setOpenings, updateOpening } from '../../lib/maps/mapsFile';
+import type { OpeningDisplay , ShapeDisplay } from './ShapesLayer';
 import { gridOf, gridShown, parseRoomName, PLAN_SIZES, rectFromCorners, roomFontSize, snapMove, snapOn, snapPoint, snapRelative, visualCenter } from '../../lib/maps/mapPlan';
 import { createWikilinkResolver } from '../../lib/notes/wikilinkResolution';
 import { addMap, addPlanMap, addPin, addShape, baseName, removeMap, removePin, removeShape, shapesOf, updateMap, updatePin, updateShape, type VaultMap } from '../../lib/maps/mapsFile';
@@ -20,7 +23,6 @@ import { excerptOf } from '../../lib/maps/noteExcerpt';
 import { foldText, searchPins } from '../../lib/maps/mapSearch';
 import { DEFAULT_ROOM_FILL, DEFAULT_WALL_COLOR, DEFAULT_WALL_WIDTH, type MapRoom, centroid, DEFAULT_PATH_COLOR, DEFAULT_PATH_WIDTH, DEFAULT_ZONE_COLOR, DEFAULT_ZONE_OPACITY, minPoints, type MapPath, type MapZone, type Pt, type ShapeKind } from '../../lib/maps/mapShapes';
 import { ShapeCard } from './ShapeCard';
-import type { ShapeDisplay } from './ShapesLayer';
 import { DEFAULT_PIN_COLOR } from '../../lib/maps/mapStyle';
 
 // ✒️ 123ECRITURE — components/maps/MapsScreen.tsx — la section 🗺️ Cartographie
@@ -108,6 +110,9 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   const [draft, setDraft] = useState<{ kind: ShapeKind; points: Pt[]; rect?: boolean } | null>(null);
   const [selShape, setSelShape] = useState<{ kind: ShapeKind; id: string } | null>(null);
   const [editVerts, setEditVerts] = useState(false);
+  // Ouvertures : outil actif (type à poser) et ouverture sélectionnée.
+  const [openTool, setOpenTool] = useState<OpeningType | null>(null);
+  const [selOpening, setSelOpening] = useState<string | null>(null);
   const [undo, setUndo] = useState<{ mapId: string; kind: ShapeKind; id: string; before: MapZone | MapPath | MapRoom | null }[]>([]);
   // Rôle « 🗺️ Cartographique » : couleur du supertag, filtre, « À placer ».
   const { file: stFile } = useSupertags();
@@ -319,10 +324,12 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
     (i: number, rx: number, ry: number, insert: boolean) => {
       if (!selected || !selShape) return;
       const pts = selected.raw.points.slice();
+      const n0 = pts.length;
       if (insert) pts.splice(i, 0, [rx, ry]);
       else pts[i] = [rx, ry];
       const { kind, id } = selShape;
-      changeShape(kind, id, (f) => updateShape(f, mapId, kind, id, { points: pts }, now()));
+      // Pièce : portes et fenêtres gardées sur leur morceau de mur.
+      changeShape(kind, id, (f) => { const g = updateShape(f, mapId, kind, id, { points: pts }, now()); return kind === 'rooms' && insert ? setOpenings(g, mapId, (l) => remapOpeningsOnInsert(l, id, i, n0), now()) : g; });
     },
     [selected, selShape, changeShape, mapId],
   );
@@ -330,8 +337,9 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
     (i: number) => {
       if (!selected || !selShape || selected.raw.points.length <= minPoints(selShape.kind)) return;
       const pts = selected.raw.points.filter((_, k) => k !== i);
+      const n0 = selected.raw.points.length;
       const { kind, id } = selShape;
-      changeShape(kind, id, (f) => updateShape(f, mapId, kind, id, { points: pts }, now()));
+      changeShape(kind, id, (f) => { const g = updateShape(f, mapId, kind, id, { points: pts }, now()); return kind === 'rooms' ? setOpenings(g, mapId, (l) => remapOpeningsOnRemove(l, id, i, n0), now()) : g; });
     },
     [selected, selShape, changeShape, mapId],
   );
@@ -439,6 +447,57 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   };
   const onPinMovedS = useCallback((p: PinDisplay, rx: number, ry: number) => { const [x, y] = snapRelative(plan, rx, ry); onPinMoved(p, x, y); }, [plan, onPinMoved]);
   const onVertexMoveS = useCallback((i: number, rx: number, ry: number, insert: boolean) => { const [x, y] = selShape?.kind === 'rooms' ? snapRoomPt(rx, ry) : snapRelative(plan, rx, ry); onVertexMove(i, x, y, insert); }, [plan, onVertexMove, selShape?.kind, snapRoomPt]);
+  // Portes et fenêtres : géométrie calculée une fois (unités), à partir du
+  // mur auquel chacune est rattachée.
+  const openingDisplays: OpeningDisplay[] = useMemo(() => {
+    if (!active || !plan || !active.openings?.length) return [];
+    const byId = new Map(shapesOf(active, 'rooms').map((r) => [r.id, r]));
+    const out: OpeningDisplay[] = [];
+    for (const o of active.openings) {
+      const room = byId.get(o.room);
+      if (!room) continue;
+      const g = openingGeom(room.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt), o);
+      if (!g) continue;
+      out.push({ id: o.id, a: g.a, b: g.b, n: g.n, type: o.type, wallWidth: room.wallWidth ?? DEFAULT_WALL_WIDTH, swing: o.type === 'door' ? doorSwingPath(g, o.flip, o.hinge) : null });
+    }
+    return out;
+  }, [active, plan]);
+  const roomsUnits = useMemo(() => (active && plan ? shapesOf(active, 'rooms').map((r) => ({ id: r.id, points: r.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt) })) : []), [active, plan]);
+  const onPlanTap = useCallback((rx: number, ry: number): boolean => {
+    if (!plan || !active || draft) return false;
+    const p: Pt = [rx * plan.width, ry * plan.height];
+    const g = gridOf(plan);
+    if (openTool) {
+      const e = nearestEdge(p, roomsUnits, Math.max(20, g));
+      if (!e) {
+        notify({ type: 'info', message: 'Touche un mur de pièce pour y poser l’ouverture.' });
+        return true;
+      }
+      const spec = OPENING_TYPES.find((o) => o.id === openTool) ?? OPENING_TYPES[0];
+      // Position aimantée à la grille le long du mur.
+      const t = snapOn(plan) && e.length > 0 ? Math.min(1, Math.max(0, (Math.round((e.t * e.length) / g) * g) / e.length)) : e.t;
+      const id = 'op-' + newMapId('zone').slice(5);
+      run((f) => addOpening(f, mapId, { id, room: e.room, edge: e.edge, t, width: spec.width, type: openTool }, now()));
+      setOpenTool(null);
+      setSelOpening(id);
+      setSelShape(null);
+      return true;
+    }
+    // Choisir une ouverture : appui à moins d'une demi-case du trou.
+    for (const o of openingDisplays) {
+      const c: Pt = [(o.a[0] + o.b[0]) / 2, (o.a[1] + o.b[1]) / 2];
+      const half = Math.hypot(o.b[0] - o.a[0], o.b[1] - o.a[1]) / 2;
+      if (Math.hypot(p[0] - c[0], p[1] - c[1]) <= half + Math.max(8, g * 0.4)) {
+        setSelOpening(o.id);
+        setSelShape(null);
+        setCardId(null);
+        return true;
+      }
+    }
+    if (selOpening) setSelOpening(null);
+    return false;
+  }, [plan, active, draft, openTool, roomsUnits, openingDisplays, run, mapId, selOpening]);
+  const openingSel = active?.openings?.find((o) => o.id === selOpening) ?? null;
   const addPlan = (name: string, w: number, h: number) => {
     const id = newMapId('map');
     run((f) => addPlanMap(f, { id, name, width: w, height: h }, now()));
@@ -488,6 +547,9 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
                 <>
                   <Pressable onPress={() => startDraw('rooms', true)} style={btn} accessibilityLabel="Pièce rectangle"><Text style={{ color: theme.text, fontSize: 12 }}>▭ Pièce</Text></Pressable>
                   <Pressable onPress={() => startDraw('rooms')} style={btn} accessibilityLabel="Pièce polygone"><Text style={{ color: theme.text, fontSize: 12 }}>⬡ Pièce</Text></Pressable>
+                  {OPENING_TYPES.map((o) => (
+                    <Pressable key={o.id} onPress={() => { setAddMode(false); setSelShape(null); setOpenTool((t) => (t === o.id ? null : o.id)); }} style={[styles.btn, { borderColor: openTool === o.id ? theme.accent : theme.border, backgroundColor: openTool === o.id ? theme.accent + '33' : 'transparent' }]} accessibilityLabel={o.label}><Text style={{ color: openTool === o.id ? theme.accent : theme.text, fontSize: 12 }}>{openTool === o.id ? o.icon + ' Touche un mur…' : o.icon + ' ' + o.label}</Text></Pressable>
+                  ))}
                   <Pressable onPress={() => setPlanOpt({ showGrid: !gridShown(active.plan!) })} style={[styles.btn, { borderColor: gridShown(active.plan) ? theme.accent : theme.border }]} accessibilityLabel="Afficher la grille" accessibilityState={{ selected: gridShown(active.plan) }}><Text style={{ color: theme.text, fontSize: 12 }}>▦ Grille</Text></Pressable>
                   <Pressable onPress={() => setPlanOpt({ snap: !snapOn(active.plan!) })} style={[styles.btn, { borderColor: snapOn(active.plan) ? theme.accent : theme.border }]} accessibilityLabel="Aimanter à la grille" accessibilityState={{ selected: snapOn(active.plan) }}><Text style={{ color: theme.text, fontSize: 12 }}>🧲 Aimant</Text></Pressable>
                 </>
@@ -546,7 +608,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
               <View style={styles.empty}><Text style={{ color: theme.textMuted }}>Chargement de l’image…</Text></View>
             )
           ) : (
-            <MapCanvas theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={shapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} onRoomMoved={onRoomMoved} onRoomLink={onOpenWikilink} />
+            <MapCanvas theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={shapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} onRoomMoved={onRoomMoved} onRoomLink={onOpenWikilink} onPlanTap={plan ? onPlanTap : undefined} openings={openingDisplays} selectedOpening={selOpening} />
           )}
           {active && ready && (
             <MapLegend key={active.id} theme={theme} tags={tagChips} icons={legendIcons} colors={legendColors} hidden={hidden} onToggleTag={toggleTag} startOpen={wide} />
@@ -647,9 +709,32 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
           onToggleEdit={() => setEditVerts((e) => !e)}
           onOpenLink={onOpenWikilink && selected.disp.label?.target ? () => { const t = selected.disp.label?.target; if (t) onOpenWikilink(t); } : undefined}
           onResize={selShape.kind === 'rooms' ? (dw, dh) => resizeRoom(selShape.id, dw, dh) : undefined}
-          onDelete={() => { const { kind, id } = selShape; changeShape(kind, id, (f) => removeShape(f, mapId, kind, id, now())); setSelShape(null); setEditVerts(false); }}
+          onDelete={() => { const { kind, id } = selShape; changeShape(kind, id, (f) => (kind === 'rooms' ? removeShapeWithOpenings(f, mapId, id, now()) : removeShape(f, mapId, kind, id, now()))); setSelShape(null); setEditVerts(false); }}
           onClose={() => { setSelShape(null); setEditVerts(false); }}
         />
+      )}
+      {openingSel && plan && !card && (
+        <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <View style={styles.cardRow}>
+            {OPENING_TYPES.map((o) => (
+              <Pressable key={o.id} onPress={() => run((f) => updateOpening(f, mapId, openingSel.id, { type: o.id }, now()))} style={[styles.btn, { borderColor: openingSel.type === o.id ? theme.accent : theme.border, backgroundColor: openingSel.type === o.id ? theme.accent + '33' : 'transparent' }]} accessibilityLabel={'Type ' + o.label}><Text style={{ color: theme.text, fontSize: 12 }}>{o.icon} {o.label}</Text></Pressable>
+            ))}
+          </View>
+          <View style={styles.cardRow}>
+            <Text style={{ color: theme.textMuted, fontSize: 11 }}>Largeur {Math.round(openingSel.width)}</Text>
+            <Pressable onPress={() => run((f) => updateOpening(f, mapId, openingSel.id, { width: Math.max(gridOf(plan), openingSel.width - gridOf(plan)) }, now()))} style={btn} accessibilityLabel="Plus étroite"><Text style={{ color: theme.text, fontSize: 12 }}>−</Text></Pressable>
+            <Pressable onPress={() => run((f) => updateOpening(f, mapId, openingSel.id, { width: openingSel.width + gridOf(plan) }, now()))} style={btn} accessibilityLabel="Plus large"><Text style={{ color: theme.text, fontSize: 12 }}>＋</Text></Pressable>
+            <Text style={{ color: theme.textMuted, fontSize: 11 }}>Position</Text>
+            <Pressable onPress={() => run((f) => updateOpening(f, mapId, openingSel.id, { t: openingSel.t - 0.05 }, now()))} style={btn} accessibilityLabel="Glisser vers le début du mur"><Text style={{ color: theme.text, fontSize: 12 }}>◀</Text></Pressable>
+            <Pressable onPress={() => run((f) => updateOpening(f, mapId, openingSel.id, { t: openingSel.t + 0.05 }, now()))} style={btn} accessibilityLabel="Glisser vers la fin du mur"><Text style={{ color: theme.text, fontSize: 12 }}>▶</Text></Pressable>
+            {openingSel.type === 'door' && <Pressable onPress={() => run((f) => updateOpening(f, mapId, openingSel.id, { flip: openingSel.flip ? undefined : true }, now()))} style={btn} accessibilityLabel="Inverser le sens d’ouverture"><Text style={{ color: theme.text, fontSize: 12 }}>⇅ Sens</Text></Pressable>}
+            {openingSel.type === 'door' && <Pressable onPress={() => run((f) => updateOpening(f, mapId, openingSel.id, { hinge: openingSel.hinge === 'right' ? undefined : 'right' }, now()))} style={btn} accessibilityLabel="Changer de charnière"><Text style={{ color: theme.text, fontSize: 12 }}>⇆ Charnière</Text></Pressable>}
+          </View>
+          <View style={styles.cardRow}>
+            <Pressable onPress={() => { run((f) => removeOpening(f, mapId, openingSel.id, now())); setSelOpening(null); }} style={btn} accessibilityLabel="Supprimer l’ouverture"><Text style={{ color: theme.danger, fontSize: 12 }}>Supprimer</Text></Pressable>
+            <Pressable onPress={() => setSelOpening(null)} style={btn} accessibilityLabel="Fermer la fiche de l’ouverture"><Text style={{ color: theme.textMuted, fontSize: 12 }}>Fermer</Text></Pressable>
+          </View>
+        </View>
       )}
       {dialog?.kind === 'new' && <NewMapChooser theme={theme} onImage={() => setDialog({ kind: 'map' })} onPlan={() => setDialog({ kind: 'plan' })} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'plan' && <PlanCreator theme={theme} onCreate={addPlan} onClose={() => setDialog(null)} />}
