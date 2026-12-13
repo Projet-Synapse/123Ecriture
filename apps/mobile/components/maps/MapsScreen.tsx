@@ -3,10 +3,10 @@ import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDim
 
 import { isImageFile } from '../../lib/files/imageFormats';
 import { mapsStore, newMapId, useMaps } from '../../lib/maps';
+import { lassoPolygon , gridOf, gridShown, parseRoomName, PLAN_SIZES, rectFromCorners, roomFontSize, snapMove, snapOn, snapPoint, snapRelative, visualCenter } from '../../lib/maps/mapPlan';
 import { doorSwingPath, nearestEdge, openingGeom, OPENING_TYPES, remapOpeningsOnInsert, remapOpeningsOnRemove, type OpeningType } from '../../lib/maps/mapPlan';
 import { addOpening, removeOpening, removeShapeWithOpenings, setOpenings, updateOpening } from '../../lib/maps/mapsFile';
 import type { OpeningDisplay , ShapeDisplay } from './ShapesLayer';
-import { gridOf, gridShown, parseRoomName, PLAN_SIZES, rectFromCorners, roomFontSize, snapMove, snapOn, snapPoint, snapRelative, visualCenter } from '../../lib/maps/mapPlan';
 import { createWikilinkResolver } from '../../lib/notes/wikilinkResolution';
 import { addMap, addPlanMap, addPin, addShape, baseName, removeMap, removePin, removeShape, shapesOf, updateMap, updatePin, updateShape, type VaultMap } from '../../lib/maps/mapsFile';
 import { useVaultLinkIndex } from '../../lib/linkIndex';
@@ -112,6 +112,8 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   const [editVerts, setEditVerts] = useState(false);
   // Ouvertures : outil actif (type à poser) et ouverture sélectionnée.
   const [openTool, setOpenTool] = useState<OpeningType | null>(null);
+  // Lasso : zone dessinée à main levée (simplifiée par Ramer-Douglas-Peucker).
+  const [lassoMode, setLassoMode] = useState(false);
   const [selOpening, setSelOpening] = useState<string | null>(null);
   const [undo, setUndo] = useState<{ mapId: string; kind: ShapeKind; id: string; before: MapZone | MapPath | MapRoom | null }[]>([]);
   // Rôle « 🗺️ Cartographique » : couleur du supertag, filtre, « À placer ».
@@ -497,6 +499,25 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
     if (selOpening) setSelOpening(null);
     return false;
   }, [plan, active, draft, openTool, roomsUnits, openingDisplays, run, mapId, selOpening]);
+  const readyW = ready?.w ?? 0;
+  const readyH = ready?.h ?? 0;
+  const onLasso = useCallback((raw: Pt[]) => {
+    setLassoMode(false);
+    const W = readyW;
+    const H = readyH;
+    if (!W || !H) return;
+    const big = Math.max(W, H);
+    const poly = lassoPolygon(raw.map(([x, y]) => [x * W, y * H] as Pt), big * 0.003, (big * 0.01) ** 2);
+    if (!poly) {
+      notify({ type: 'info', message: 'Tracé trop petit : entoure la zone d’un geste plus large.' });
+      return;
+    }
+    const id = newMapId('zone');
+    const pts = poly.map(([x, y]) => [x / W, y / H] as Pt);
+    changeShape('zones', id, (f) => addShape(f, mapId, 'zones', { id, points: pts }, now()));
+    setSelShape({ kind: 'zones', id });
+    setEditVerts(false);
+  }, [readyW, readyH, changeShape, mapId]);
   const openingSel = active?.openings?.find((o) => o.id === selOpening) ?? null;
   const addPlan = (name: string, w: number, h: number) => {
     const id = newMapId('map');
@@ -542,6 +563,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
             <Text style={{ color: addMode ? theme.accent : theme.text, fontSize: 12 }}>{addMode ? (placeNote ? '📍 Où placer « ' + baseName(placeNote) + ' » ?' : '📍 Clique sur la carte…') : '📍 Épingle'}</Text>
           </Pressable>
               <Pressable onPress={() => startDraw('zones')} style={btn} accessibilityLabel="Dessiner une zone"><Text style={{ color: theme.text, fontSize: 12 }}>⬠ Zone</Text></Pressable>
+              <Pressable onPress={() => { setAddMode(false); setOpenTool(null); setSelShape(null); setLassoMode((l) => !l); }} style={[styles.btn, { borderColor: lassoMode ? theme.accent : theme.border, backgroundColor: lassoMode ? theme.accent + '33' : 'transparent' }]} accessibilityLabel="Zone au lasso"><Text style={{ color: lassoMode ? theme.accent : theme.text, fontSize: 12 }}>{lassoMode ? '➰ Entoure la zone…' : '➰ Lasso'}</Text></Pressable>
               <Pressable onPress={() => startDraw('paths')} style={btn} accessibilityLabel="Dessiner un chemin"><Text style={{ color: theme.text, fontSize: 12 }}>〰 Chemin</Text></Pressable>
               {active.plan && (
                 <>
@@ -608,7 +630,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
               <View style={styles.empty}><Text style={{ color: theme.textMuted }}>Chargement de l’image…</Text></View>
             )
           ) : (
-            <MapCanvas theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={shapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} onRoomMoved={onRoomMoved} onRoomLink={onOpenWikilink} onPlanTap={plan ? onPlanTap : undefined} openings={openingDisplays} selectedOpening={selOpening} />
+            <MapCanvas theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={shapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} onRoomMoved={onRoomMoved} onRoomLink={onOpenWikilink} onPlanTap={plan ? onPlanTap : undefined} openings={openingDisplays} selectedOpening={selOpening} lasso={lassoMode} onLasso={onLasso} />
           )}
           {active && ready && (
             <MapLegend key={active.id} theme={theme} tags={tagChips} icons={legendIcons} colors={legendColors} hidden={hidden} onToggleTag={toggleTag} startOpen={wide} />
