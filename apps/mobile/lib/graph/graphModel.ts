@@ -383,7 +383,9 @@ export type ForceSimulation = {
   step: (budgetMs: number) => boolean;
   // De nouveaux liens sont arrivés : redonne de la chaleur (les notes liées
   // se rapprochent) sans repartir de zéro.
-  reheat: () => void;
+  // `heat` ∈ ]0, 1] (0,5 par défaut) : un graphe repris du cache ne reçoit
+  // qu'un léger réchauffement (sinon il se « reforme » sous les yeux).
+  reheat: (heat?: number) => void;
   readonly done: boolean;
   readonly iteration: number;
 };
@@ -424,9 +426,10 @@ export function createForceSimulation(
       } while (now() - start < budgetMs);
       return iter >= iterations;
     },
-    reheat() {
-      // Jamais plus froid que la moitié du refroidissement initial.
-      iter = Math.min(iter, Math.round(iterations * 0.5));
+    reheat(heat = 0.5) {
+      // Jamais plus froid que `heat` (la moitié du refroidissement initial
+      // par défaut).
+      iter = Math.min(iter, Math.round(iterations * (1 - Math.max(0.01, Math.min(1, heat)))));
       calm = 0;
     },
     get done() {

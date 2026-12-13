@@ -17,6 +17,7 @@
 //   2. Arêtes groupées (SVG natif) et dessin par lots sur canvas (web)
 //   3. Budget d'étiquettes
 //   4. Positions en cache (par coffre)
+//   5. Placement initial (voisins, spirale) et pré-placement hors écran
 //
 //////////////////////////////////////////////////////////////////////////////
 
@@ -177,7 +178,11 @@ export function serializePositions(nodes: readonly { id: string; x: number; y: n
 
 // Pose les positions connues sur les nœuds (en place) ; renvoie le nombre
 // de nœuds placés. Cache illisible ou d'une autre version : 0, rien posé.
-export function applyCachedPositions(nodes: { id: string; x: number; y: number }[], json: string): number {
+export function applyCachedPositions(
+  nodes: { id: string; x: number; y: number }[],
+  json: string,
+  placedIds?: Set<string>,
+): number {
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);
@@ -194,7 +199,93 @@ export function applyCachedPositions(nodes: { id: string; x: number; y: number }
     if (!Array.isArray(pos) || !Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) continue;
     n.x = pos[0] as number;
     n.y = pos[1] as number;
+    placedIds?.add(n.id);
     placed += 1;
   }
   return placed;
+}
+
+//////// 5. Placement initial (voisins, spirale) et pré-placement hors écran //
+
+// LA PIÈCE QUI MANQUAIT (13/12/2026) : Obsidian n'anime jamais un graphe
+// « depuis zéro » sous les yeux. Il reprend les positions connues et ne
+// fait qu'un léger ajustement ; sinon il place d'abord, puis affiche.
+
+// Nœuds NOUVEAUX (absents du cache) : posés au barycentre de leurs voisins
+// déjà placés (+ petit décalage), pour qu'ils n'arrivent pas du centre en
+// traversant tout le graphe. Les nœuds sans voisin placé gardent leur
+// position. Renvoie le nombre de nœuds posés. Plusieurs passes : un nouveau
+// nœud relié seulement à d'autres nouveaux est posé dès qu'un voisin l'est.
+export function placeNearNeighbors(
+  nodes: { id: string; x: number; y: number }[],
+  edges: readonly { source: string; target: string }[],
+  placedIds: Set<string>,
+  random: () => number = Math.random,
+): number {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const neighbors = new Map<string, string[]>();
+  for (const e of edges) {
+    if (!placedIds.has(e.source)) (neighbors.get(e.source) ?? neighbors.set(e.source, []).get(e.source))?.push(e.target);
+    if (!placedIds.has(e.target)) (neighbors.get(e.target) ?? neighbors.set(e.target, []).get(e.target))?.push(e.source);
+  }
+  let placed = 0;
+  for (let pass = 0; pass < 3; pass++) {
+    let changed = false;
+    for (const [id, list] of neighbors) {
+      if (placedIds.has(id)) continue;
+      let sx = 0;
+      let sy = 0;
+      let k = 0;
+      for (const other of list) {
+        if (!placedIds.has(other)) continue;
+        const o = byId.get(other);
+        if (!o) continue;
+        sx += o.x;
+        sy += o.y;
+        k += 1;
+      }
+      const node = byId.get(id);
+      if (k === 0 || !node) continue;
+      node.x = sx / k + (random() - 0.5) * 30;
+      node.y = sy / k + (random() - 0.5) * 30;
+      placedIds.add(id);
+      placed += 1;
+      changed = true;
+    }
+    if (!changed) break;
+  }
+  return placed;
+}
+
+// Placement de départ sans cache : SPIRALE (phyllotaxie, comme d3-force)
+// au lieu d'un nuage aléatoire dans 600×400 — densité uniforme, aucune
+// paire confondue, et la simulation converge en bien moins d'itérations.
+export function spiralLayout(nodes: { x: number; y: number }[], spacing = 10): void {
+  const angle = Math.PI * (3 - Math.sqrt(5));
+  nodes.forEach((n, i) => {
+    const r = spacing * Math.sqrt(0.5 + i);
+    n.x = r * Math.cos(i * angle);
+    n.y = r * Math.sin(i * angle);
+  });
+}
+
+// PRÉ-PLACEMENT HORS ÉCRAN : fait tourner la simulation SANS RIEN DESSINER,
+// par tranches de `sliceMs` rendues au fil principal entre deux (saisie,
+// clics et indexation continuent), jusqu'à stabilité ou `maxMs`. Le graphe
+// n'est affiché qu'ensuite, déjà formé. `step` = ForceSimulation.step.
+export async function settleOffscreen(
+  step: (budgetMs: number) => boolean,
+  options: { sliceMs?: number; maxMs?: number; signal?: AbortSignal; yieldFn?: () => Promise<void>; now?: () => number } = {},
+): Promise<{ done: boolean; ms: number }> {
+  const sliceMs = options.sliceMs ?? 12;
+  const maxMs = options.maxMs ?? 8000;
+  const now = options.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
+  const yieldFn = options.yieldFn ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+  const start = now();
+  for (;;) {
+    if (options.signal?.aborted) return { done: false, ms: now() - start };
+    if (step(sliceMs)) return { done: true, ms: now() - start };
+    if (now() - start >= maxMs) return { done: false, ms: now() - start };
+    await yieldFn();
+  }
 }

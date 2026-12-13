@@ -28,6 +28,9 @@ import {
   pointInRect,
   screenRect,
   serializePositions,
+  placeNearNeighbors,
+  settleOffscreen,
+  spiralLayout,
   type EdgeSegment,
 } from '../../lib/graph/graphRender';
 import type { LinkIndexSnapshot } from '../../lib/linkIndex/vaultLinkIndex';
@@ -245,8 +248,22 @@ const EDGES_ON_CANVAS = Platform.OS === 'web' && typeof document !== 'undefined'
 // le graphe réapparaît déjà placé. Si au moins 80 % des nœuds ont une
 // position connue, la simulation repart « froide » (simple ajustement).
 const POSITIONS_SAVE_MS = 1500;
-const CACHED_START_HEAT = 0.25;
+// GRAPHE INSTANTANÉ (13/12/2026, comme Obsidian : le graphe est « déjà là »,
+// il ne se forme pas sous les yeux) :
+//   • positions gardées EN MÉMOIRE pour la session (sessionPositions, aucune
+//     lecture d'IndexedDB à la réouverture) et sur disque, hors coffre ;
+//   • reprise « à chaud » avec une chaleur FAIBLE (WARM_START_HEAT), et les
+//     liens qui arrivent de l'index ne réchauffent plus qu'à WARM_REHEAT —
+//     avant, le premier lot de liens remettait la chaleur à 0,5 et le graphe
+//     mis en cache se « reformait » entièrement (la pièce manquante) ;
+//   • nouveaux nœuds posés près de leurs voisins (placeNearNeighbors) ;
+//   • sans cache : spirale + PRÉ-PLACEMENT HORS ÉCRAN (settleOffscreen, par
+//     tranches, rien n'est dessiné), puis affichage déjà formé.
+const WARM_START_HEAT = 0.08;
+const WARM_REHEAT = 0.12;
+const OFFSCREEN_MAX_MS = 8000;
 const positionStorage = createLinkIndexStorage('graph-positions');
+const sessionPositions = new Map<string, string>();
 const raf: (cb: () => void) => unknown =
   typeof requestAnimationFrame === 'function' ? (cb) => requestAnimationFrame(cb) : (cb) => setTimeout(cb, 16);
 const cancelRaf = (handle: unknown) => {
@@ -513,6 +530,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
   // épaisseur : le rendu au repos est inchangé. État mis à jour seulement
   // aux transitions (pas un rendu de plus par image).
   const [placing, setPlacing] = useState(false);
+  // Pré-placement hors écran en cours (aucun cache de positions).
+  const [settling, setSettling] = useState(false);
   const placingRef = useRef(false);
   const setPlacingOnce = (value: boolean) => {
     if (placingRef.current === value) return;
@@ -536,7 +555,9 @@ export function GraphView({ theme, onOpenNote }: Props) {
       positionsTimer.current = null;
       const key = vaultKeyRef.current;
       if (!key || simNodesRef.current.length === 0) return;
-      positionStorage.save(key, serializePositions(simNodesRef.current)).catch((error: unknown) => {
+      const json = serializePositions(simNodesRef.current);
+      sessionPositions.set(key, json);
+      positionStorage.save(key, json).catch((error: unknown) => {
         console.warn('[graphe] positions non enregistrées :', error);
       });
     }, POSITIONS_SAVE_MS);
@@ -598,6 +619,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
     typeCounts: Map<string, number>;
   } | null>(null);
   const lastIndexApply = useRef(0);
+  // Graphe repris du cache ou pré-placé : réchauffements légers seulement.
+  const warmRef = useRef(false);
   const applyIndex = (snap: LinkIndexSnapshot) => {
     const st = indexStateRef.current;
     if (!st || modelRef.current !== st.model) return;
@@ -623,8 +646,10 @@ export function GraphView({ theme, onOpenNote }: Props) {
         if (sim) sim.links = n.links;
       });
       setEdges([...model.edges]);
-      simRef.current?.reheat();
-      kick();
+      if (simRef.current) {
+        simRef.current.reheat(warmRef.current ? WARM_REHEAT : undefined);
+        kick();
+      }
     }
     setFacets(new Map(st.facets));
     setLinkTypes({ table: new Map(st.typeTable), counts: new Map(st.typeCounts) });
@@ -698,10 +723,14 @@ export function GraphView({ theme, onOpenNote }: Props) {
         //    fichier. La simulation démarre aussitôt.
         const model = createGraphModel(tree);
         // Positions mémorisées pour ce coffre : le graphe apparaît déjà placé.
-        const cachedJson = vaultKeyRef.current ? await positionStorage.load(vaultKeyRef.current).catch(() => null) : null;
+        // Mémoire de la session d'abord (instantané), disque ensuite.
+        const key = vaultKeyRef.current;
+        const cachedJson = key ? (sessionPositions.get(key) ?? (await positionStorage.load(key).catch(() => null))) : null;
         if (signal.aborted) return;
-        const placed = cachedJson ? applyCachedPositions(model.nodes, cachedJson) : 0;
-        const startHeat = model.nodes.length > 0 && placed / model.nodes.length >= 0.8 ? CACHED_START_HEAT : 1;
+        const placedIds = new Set<string>();
+        const placed = cachedJson ? applyCachedPositions(model.nodes, cachedJson, placedIds) : 0;
+        const warm = model.nodes.length > 0 && placed / model.nodes.length >= 0.8;
+        if (!warm) spiralLayout(model.nodes);
         modelRef.current = model;
         const plan: GraphReadPlan = planGraphReads(tree);
         const nodeEntries = model.nodes.map((n) => ({
@@ -714,13 +743,15 @@ export function GraphView({ theme, onOpenNote }: Props) {
         // celles qui lisent le contenu sont recalculées à la fin de la lecture.
         setGroupSource({ docOf: createGraphDocResolver({}), entries: nodeEntries });
         setEdges([]);
-        setPhase('ready');
-        restartSimulation(forcesRef.current, startHeat);
+        simRef.current = null;
+        simNodesRef.current = [];
+        warmRef.current = false;
 
         // 2. LIENS, TAGS, PROPRIÉTÉS, IMAGES DEPUIS L'INDEX DES LIENS de l'app
         //    (lib/linkIndex) : aucune lecture de fichier ici. Ce qui est déjà
-        //    indexé s'affiche tout de suite ; le reste arrive au fil de
-        //    l'indexation en arrière-plan (effet « linkIndex » plus bas).
+        //    indexé est appliqué AVANT le premier affichage (le placement en
+        //    tient compte) ; le reste arrive au fil de l'indexation en
+        //    arrière-plan (effet « linkIndex » plus bas).
         indexStateRef.current = {
           model,
           applied: new Set(),
@@ -731,6 +762,27 @@ export function GraphView({ theme, onOpenNote }: Props) {
           typeCounts: new Map(),
         };
         applyIndex(vaultLinkIndex.getSnapshot());
+        if (warm) {
+          // Nouveaux nœuds près de leurs voisins, reprise à chaud.
+          placeNearNeighbors(model.nodes, model.edges, placedIds);
+        } else if (model.nodes.length > 0) {
+          // Pas de positions connues : placement HORS ÉCRAN avant le premier
+          // affichage (le pied de page indique « Placement du graphe… »).
+          setSettling(true);
+          const offNodes = model.nodes.map((n) => ({ ...n }));
+          applyPins(offNodes, pinsRef.current);
+          const off = createForceSimulation(offNodes, () => model.edges, forcesRef.current);
+          await settleOffscreen(off.step, { signal, maxMs: OFFSCREEN_MAX_MS });
+          setSettling(false);
+          if (signal.aborted) return;
+          offNodes.forEach((n, i) => {
+            model.nodes[i].x = n.x;
+            model.nodes[i].y = n.y;
+          });
+        }
+        warmRef.current = true;
+        setPhase('ready');
+        restartSimulation(forcesRef.current, WARM_START_HEAT);
 
         // 3. Groupes de couleur qui interrogent le TEXTE des notes : lecture
         //    en arrière-plan comme avant (le graphe est déjà affiché).
@@ -766,6 +818,11 @@ export function GraphView({ theme, onOpenNote }: Props) {
       pumpTimer.current = null;
       if (positionsTimer.current) clearTimeout(positionsTimer.current);
       positionsTimer.current = null;
+      // Fermeture du graphe : positions courantes gardées pour la session
+      // (la prochaine ouverture repart exactement d'ici).
+      if (vaultKeyRef.current && simNodesRef.current.length > 0 && warmRef.current) {
+        sessionPositions.set(vaultKeyRef.current, serializePositions(simNodesRef.current));
+      }
       simRef.current = null;
     };
     // restartSimulation/kick ne lisent que des refs et des setters stables.
@@ -865,6 +922,50 @@ export function GraphView({ theme, onOpenNote }: Props) {
   useEffect(() => {
     viewRef.current = view;
   });
+  // ZOOM ET DÉPLACEMENT FLUIDES (web, 13/12/2026) : pendant un geste
+  // (molette, glisser), la vue n'est PAS redessinée à chaque événement —
+  // redessiner ~4 700 nœuds SVG prenait jusqu'à 1,3 s par image en zoom.
+  // Le calque (canvas des liens + SVG des nœuds) reçoit une simple
+  // transformation CSS (composée par le GPU, comme le sprite d'Obsidian),
+  // et la vraie vue est appliquée 140 ms après le dernier événement.
+  // Écran : s = (x − minX)·fit·zoom + 30 + pan ⇒ passer de la vue v0 à v1
+  // revient à s1 = k·s0 + t, avec k = zoom1/zoom0.
+  const layerRef = useRef<View | null>(null);
+  const pendingViewRef = useRef<Viewport | null>(null);
+  const viewCommitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const queueView = useCallback((update: (v: Viewport) => Viewport) => {
+    const el = layerRef.current as unknown as HTMLElement | null;
+    if (Platform.OS !== 'web' || !el || !el.style) {
+      setView(update);
+      return;
+    }
+    const v0 = viewRef.current;
+    const v1 = update(pendingViewRef.current ?? v0);
+    pendingViewRef.current = v1;
+    const k = v1.zoom / v0.zoom;
+    const tx = 30 + v1.pan.x - k * (30 + v0.pan.x);
+    const ty = 40 + v1.pan.y - k * (40 + v0.pan.y);
+    el.style.transformOrigin = '0 0';
+    el.style.transform = `translate(${tx}px, ${ty}px) scale(${k})`;
+    if (viewCommitTimer.current) clearTimeout(viewCommitTimer.current);
+    viewCommitTimer.current = setTimeout(() => {
+      viewCommitTimer.current = null;
+      const next = pendingViewRef.current;
+      pendingViewRef.current = null;
+      if (next) setView(next);
+    }, 140);
+  }, []);
+  // La vraie vue est dessinée : la transformation provisoire disparaît.
+  useLayoutEffect(() => {
+    const el = layerRef.current as unknown as HTMLElement | null;
+    if (Platform.OS === 'web' && el?.style && !pendingViewRef.current) el.style.transform = '';
+  });
+  useEffect(
+    () => () => {
+      if (viewCommitTimer.current) clearTimeout(viewCommitTimer.current);
+    },
+    [],
+  );
   const boxRef = useRef<View | null>(null);
   const [boxNode, setBoxNode] = useState<View | null>(null);
   const setBox = useCallback((node: View | null) => {
@@ -938,7 +1039,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const rect = el.getBoundingClientRect();
-      setView((v) => zoomAtPoint(v, wheelZoomFactor(e), { x: e.clientX - rect.left, y: e.clientY - rect.top }));
+      queueView((v) => zoomAtPoint(v, wheelZoomFactor(e), { x: e.clientX - rect.left, y: e.clientY - rect.top }));
     };
     // Clic droit sur un nœud : menu du nœud (le menu du navigateur est
     // supprimé dans le graphe dans tous les cas).
@@ -960,7 +1061,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('contextmenu', onContextMenu);
     };
-  }, [boxNode, openNodeMenuAt, togglePinAt]);
+  }, [boxNode, openNodeMenuAt, togglePinAt, queueView]);
 
   // Appui long (mobile) : ouvre le menu si le doigt n'a pas bougé.
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1168,7 +1269,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
 
         {phase === 'listing' ? (
           <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-            <Text style={{ color: theme.textMuted }}>Lecture du coffre…</Text>
+            <Text style={{ color: theme.textMuted }}>{settling ? 'Placement du graphe…' : 'Lecture du coffre…'}</Text>
           </View>
         ) : phase === 'error' ? (
           <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 }}>
@@ -1333,11 +1434,12 @@ export function GraphView({ theme, onOpenNote }: Props) {
                 g.moved = true;
                 cancelLongPress();
               }
-              setView((v) => panBy(v, dx, dy));
+              queueView((v) => panBy(v, dx, dy));
             }}
             onResponderRelease={() => endGesture()}
             onResponderTerminate={() => endGesture()}
           >
+            <View ref={layerRef} style={StyleSheet.absoluteFill} pointerEvents="box-none">
             {EDGES_ON_CANVAS && (
               <GraphEdgesCanvas
                 segments={edgeSegments}
@@ -1422,6 +1524,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
                 );
               })}
             </Svg>
+            </View>
             {nodeMenu && visibleById.get(nodeMenu.id) && (
               <GraphNodeMenu
                 theme={theme}
