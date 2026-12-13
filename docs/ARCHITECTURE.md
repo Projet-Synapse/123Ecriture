@@ -677,6 +677,43 @@ bas) sur le projet Supabase partagé "Projet Synapse".
   l'index des liens au lieu de se redessiner à chacune de ses publications.
   Android garde le SVG. Suite envisagée (comme Obsidian) : simulation dans un
   Web Worker et nœuds dessinés eux aussi sur canvas/WebGL.
+- **Graphe instantané à l'ouverture** (13/12/2026) : la pièce qui manquait
+  face à Obsidian n'était pas le moteur de dessin mais la REPRISE. Les
+  positions étaient déjà mises en cache (#325), mais le premier lot de liens
+  de l'index remettait la simulation à mi-chaleur (`reheat()` → 0,5) : le
+  graphe en cache se « reformait » entièrement sous les yeux. Désormais
+  (`GraphView.tsx`, `lib/graph/graphRender.ts` §5) : positions gardées en
+  mémoire pour la session (`sessionPositions`, aussi à la fermeture) et sur
+  disque hors coffre (IndexedDB / dossier privé, inchangé) ; liens de
+  l'index appliqués AVANT le premier affichage ; reprise à chaleur 0,08 et
+  réchauffements à 0,12 (`reheat(heat)`) ; nouveaux nœuds posés au
+  barycentre de leurs voisins (`placeNearNeighbors`). Sans cache : spirale
+  (phyllotaxie, comme d3) puis PRÉ-PLACEMENT HORS ÉCRAN (`settleOffscreen`,
+  tranches de 12 ms rendues au fil principal, plafond 8 s, « Placement du
+  graphe… ») : le graphe n'apparaît qu'une fois formé. Zoom et déplacement
+  (web) : pendant le geste, le calque canvas + SVG reçoit une transformation
+  CSS composée par le GPU (`queueView`), la vraie vue est redessinée 140 ms
+  après le dernier événement.
+  Mesures (Chrome headless sans GPU, coffre synthétique de 4 700 notes /
+  ~24 000 liens, index déjà construit) :
+  | | avant | après |
+  |---|---|---|
+  | 1re ouverture, nœuds visibles → graphe stable | 0,5 s → 9,4 s, déplacement cumulé ~3 500 px (il se forme) | 3,9 s (hors écran) → 5,5 s, ~90 px |
+  | réouverture même session | 0,6 s → 5,2 s, ~970 px | 0,6 s → 2,2 s, ~80 px |
+  | réouverture après redémarrage | 0,6 s → 5,3 s, ~870 px | 0,5 s → 2,0 s, ~70 px |
+  | zoom molette | 3,6 img/s (image p95 1,3 s) | 57 img/s (p95 17 ms) |
+  | déplacement | 2,8 img/s (p95 1,05 s) | 56 img/s (p95 17 ms) |
+  Le redessin final après un geste coûte encore ~1 s sur ce banc sans GPU
+  (une image). ÉCARTS PRAGMATIQUES : (1) pas de Web Worker — Metro (export
+  web d'Expo) ne sait pas empaqueter un worker séparé, et un worker bâti
+  depuis `Function.toString()` serait fragile après minification ; le
+  pré-placement par tranches sur le fil principal sans dessin suffit (la
+  simulation, sans le dessin, ne coûte que quelques ms par itération). (2)
+  pas de WebGL — nœuds, formes, images, étiquettes, visée et export SVG
+  reposent sur react-native-svg partagé avec Android ; un rendu PixiJS
+  doublerait tout ce code. La transformation CSS pendant les gestes donne
+  l'essentiel du gain. Suite possible : nœuds sur canvas pour le redessin
+  final.
 - **Explorateur refondu** (v0.4.36) : lignes d'arborescence RÉELLES
   (rails verticaux continus style IDE — chaque trait fait toute la hauteur
   de ligne, empilés ils forment une ligne continue) ; icônes VECTORIELLES
