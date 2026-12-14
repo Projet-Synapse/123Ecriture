@@ -4,6 +4,7 @@ import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDim
 import { isImageFile } from '../../lib/files/imageFormats';
 import { mapsStore, newMapId, useMaps } from '../../lib/maps';
 import { lassoPolygon , gridOf, gridShown, parseRoomName, PLAN_SIZES, rectFromCorners, roomFontSize, snapMove, snapOn, snapPoint, snapRelative, visualCenter } from '../../lib/maps/mapPlan';
+import { addFloor, countOnFloor, floorBelow, floorOf, moveFloor, onFloor, removeFloor, renameFloor } from '../../lib/maps/mapFloors';
 import { doorSwingPath, nearestEdge, openingGeom, OPENING_TYPES, remapOpeningsOnInsert, remapOpeningsOnRemove, type OpeningType } from '../../lib/maps/mapPlan';
 import { addOpening, removeOpening, removeShapeWithOpenings, setOpenings, updateOpening } from '../../lib/maps/mapsFile';
 import type { OpeningDisplay , ShapeDisplay } from './ShapesLayer';
@@ -114,6 +115,11 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   const [openTool, setOpenTool] = useState<OpeningType | null>(null);
   // Lasso : zone dessinée à main levée (simplifiée par Ramer-Douglas-Peucker).
   const [lassoMode, setLassoMode] = useState(false);
+  // Étages : étage affiché, filigrane de l'étage inférieur, renommage, confirmation.
+  const [floorSel, setFloorSel] = useState<string | null>(null);
+  const [ghost, setGhost] = useState(true);
+  const [floorName, setFloorName] = useState<string | null>(null);
+  const [confirmDel, setConfirmDel] = useState(false);
   const [selOpening, setSelOpening] = useState<string | null>(null);
   const [undo, setUndo] = useState<{ mapId: string; kind: ShapeKind; id: string; before: MapZone | MapPath | MapRoom | null }[]>([]);
   // Rôle « 🗺️ Cartographique » : couleur du supertag, filtre, « À placer ».
@@ -153,6 +159,9 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
     };
   }, [activeImage]);
   const shownImg = img && img.image === activeImage ? img : null;
+  const floors = active?.floors;
+  const curFloor = floors && floors.length ? (floors.find((f) => f.id === floorSel)?.id ?? floors[0].id) : null;
+  const flr = useMemo(() => (curFloor ? { floor: curFloor } : {}), [curFloor]);
   const plan = active?.plan ?? null;
   const ready = plan ? { uri: '', w: plan.width, h: plan.height } : shownImg && !('error' in shownImg) ? shownImg : null;
 
@@ -201,9 +210,11 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   const matches = useMemo(() => searchPins(pins, query), [pins, query]);
   const visiblePins = useMemo(() => {
     const q = query.trim() ? new Set(matches.map((p) => p.id)) : null;
-    if (!q && !hidden.size) return pins;
-    return pins.map((p) => ((p.tagId && hidden.has(p.tagId)) || (q && !q.has(p.id)) ? { ...p, dim: true } : p));
-  }, [pins, hidden, matches, query]);
+    // Étage affiché seulement (la recherche, elle, parcourt tous les étages).
+    const here = curFloor ? pins.filter((p) => floorOf(p, floors) === curFloor) : pins;
+    if (!q && !hidden.size) return here;
+    return here.map((p) => ((p.tagId && hidden.has(p.tagId)) || (q && !q.has(p.id)) ? { ...p, dim: true } : p));
+  }, [pins, hidden, matches, query, curFloor, floors]);
   const linkResolver = useMemo(() => createWikilinkResolver(notes), [notes]);
   const resolveNote = useCallback((rel: string | undefined) => {
     if (!rel) return null;
@@ -224,7 +235,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
       for (const p of pts) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); }
       const hay = foldText(label + ' ' + (target ?? ''));
       const dim = Boolean(q && !hay.includes(q));
-      out.push({ kind: 'rooms', id: room.id, points: room.points, name: label, color: room.color ?? DEFAULT_ROOM_FILL, opacity: 1, width: 0, dash: 'solid', dim, wallColor: room.wallColor ?? DEFAULT_WALL_COLOR, wallWidth: room.wallWidth ?? DEFAULT_WALL_WIDTH, label: label ? { text: label, x: vc.x, y: vc.y, size: roomFontSize(label, vc.r, x1 - x0), target, resolved: target ? linkResolver.resolve(target) !== null : true } : null });
+      out.push({ floor: floorOf(room, active.floors), kind: 'rooms', id: room.id, points: room.points, name: label, color: room.color ?? DEFAULT_ROOM_FILL, opacity: 1, width: 0, dash: 'solid', dim, wallColor: room.wallColor ?? DEFAULT_WALL_COLOR, wallWidth: room.wallWidth ?? DEFAULT_WALL_WIDTH, label: label ? { text: label, x: vc.x, y: vc.y, size: roomFontSize(label, vc.r, x1 - x0), target, resolved: target ? linkResolver.resolve(target) !== null : true } : null });
     }
     for (const kind of ['zones', 'paths'] as const)
       for (const sh of shapesOf(active, kind)) {
@@ -236,10 +247,18 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
         const dim = Boolean((spec && hidden.has(spec.id)) || (q && !hay.includes(q)));
         const z = sh as MapZone;
         const p = sh as MapPath;
-        out.push({ kind, id: sh.id, points: sh.points, name, note: rel, tagId: spec?.id ?? null, color: sh.color ?? spec?.color ?? (kind === 'zones' ? DEFAULT_ZONE_COLOR : DEFAULT_PATH_COLOR), opacity: z.opacity ?? DEFAULT_ZONE_OPACITY, width: p.width ?? DEFAULT_PATH_WIDTH, dash: p.dash ?? 'solid', dim });
+        out.push({ floor: floorOf(sh, active.floors), kind, id: sh.id, points: sh.points, name, note: rel, tagId: spec?.id ?? null, color: sh.color ?? spec?.color ?? (kind === 'zones' ? DEFAULT_ZONE_COLOR : DEFAULT_PATH_COLOR), opacity: z.opacity ?? DEFAULT_ZONE_OPACITY, width: p.width ?? DEFAULT_PATH_WIDTH, dash: p.dash ?? 'solid', dim });
       }
     return out;
   }, [active, query, resolveNote, index.entries, specs, hidden, linkResolver]);
+  // Formes de l'étage affiché, et pièces de l'étage du dessous en filigrane
+  // (estompées, sans nom ni clic).
+  const floorShapes = useMemo(() => {
+    if (!curFloor) return shapes;
+    const below = ghost ? floorBelow(floors, curFloor) : null;
+    const ghosts = below ? shapes.filter((x) => x.kind === 'rooms' && x.floor === below).map((x) => ({ ...x, id: 'ghost-' + x.id, dim: true, label: null })) : [];
+    return [...ghosts, ...shapes.filter((x) => x.floor === curFloor)];
+  }, [shapes, curFloor, floors, ghost]);
   const shapeMatches = useMemo(() => (query.trim() ? shapes.filter((x) => !x.dim && x.name) : []), [shapes, query]);
   const selected = useMemo(() => {
     if (!active || !selShape) return null;
@@ -250,8 +269,9 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   const goTo = useCallback((p: PinDisplay) => {
     setShowResults(false);
     setHighlightId(p.id);
+    setFloorSel(floorOf(p, floors));
     setFocus((f) => ({ n: (f?.n ?? 0) + 1, x: p.x, y: p.y }));
-  }, []);
+  }, [floors]);
 
   //////// 2. Actions ////////////////////////////////////////////////////////
   const run = useCallback((change: Parameters<typeof mapsStore.update>[0]) => {
@@ -264,10 +284,10 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
       if (placeNote) {
         const note = placeNote;
         setPlaceNote(null);
-        run((f) => addPin(f, mapId, { id: newMapId('pin'), x: rx, y: ry, note }, now()));
+        run((f) => addPin(f, mapId, { id: newMapId('pin'), x: rx, y: ry, note, ...flr }, now()));
       } else setDialog({ kind: 'note', rx, ry });
     },
-    [placeNote, run, mapId],
+    [placeNote, run, mapId, flr],
   );
   const onPinPress = useCallback(
     (p: PinDisplay) => {
@@ -312,7 +332,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
     const id = newMapId(draft.kind === 'zones' ? 'zone' : 'path');
     const kind = draft.kind;
     const pts = draft.points;
-    changeShape(kind, id, (f) => addShape(f, mapId, kind, { id, points: pts }, now()));
+    changeShape(kind, id, (f) => addShape(f, mapId, kind, { id, points: pts, ...flr }, now()));
     setDraft(null);
     setSelShape({ kind, id });
     setEditVerts(false);
@@ -348,6 +368,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   const goToShape = (x: ShapeDisplay) => {
     setShowResults(false);
     const c = centroid(x.points);
+    if (x.floor) setFloorSel(x.floor);
     setFocus((f) => ({ n: (f?.n ?? 0) + 1, x: c[0], y: c[1] }));
     onShapePress(x.kind, x.id);
   };
@@ -375,7 +396,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
       run((f) => updatePin(f, mapId, id, { note: t }, now()));
     } else {
       const { rx, ry } = dialog;
-      run((f) => addPin(f, mapId, { id: newMapId('pin'), x: rx, y: ry, note: t }, now()));
+      run((f) => addPin(f, mapId, { id: newMapId('pin'), x: rx, y: ry, note: t, ...flr }, now()));
     }
     setDialog(null);
   };
@@ -392,7 +413,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   const onAddAtS = useCallback((rx: number, ry: number) => { const [x, y] = snapRelative(plan, rx, ry); onAddAt(x, y); }, [plan, onAddAt]);
   // Pièces : aimantées aux sommets des pièces voisines (murs qui se
   // touchent), sinon à la grille. Seuil : la moitié d'une case.
-  const roomVerts = useMemo(() => (plan && active ? shapesOf(active, 'rooms').flatMap((r) => r.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt)) : []), [plan, active]);
+  const roomVerts = useMemo(() => (plan && active ? onFloor(shapesOf(active, 'rooms'), curFloor, active.floors).flatMap((r) => r.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt)) : []), [plan, active, curFloor]);
   const snapRoomPt = useCallback((rx: number, ry: number): [number, number] => {
     if (!plan) return [rx, ry];
     const g = gridOf(plan);
@@ -418,10 +439,10 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
     setDraft(null);
     if (Math.abs(pts[1][0] - pts[0][0]) < 0.005 || Math.abs(pts[2][1] - pts[1][1]) < 0.005) return;
     const id = 'room-' + newMapId('zone').slice(5);
-    changeShape('rooms', id, (f) => addShape(f, mapId, 'rooms', { id, points: pts }, now()));
+    changeShape('rooms', id, (f) => addShape(f, mapId, 'rooms', { id, points: pts, ...flr }, now()));
     setSelShape({ kind: 'rooms', id });
     setEditVerts(false);
-  }, [plan, onDrawPoint, draft?.kind, draft?.rect, snapRoomPt, changeShape, mapId]);
+  }, [plan, onDrawPoint, draft?.kind, draft?.rect, snapRoomPt, changeShape, mapId, flr]);
 
   const onRoomMoved = useCallback((id: string, drx: number, dry: number) => {
     if (!active || !plan) return;
@@ -453,7 +474,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   // mur auquel chacune est rattachée.
   const openingDisplays: OpeningDisplay[] = useMemo(() => {
     if (!active || !plan || !active.openings?.length) return [];
-    const byId = new Map(shapesOf(active, 'rooms').map((r) => [r.id, r]));
+    const byId = new Map(onFloor(shapesOf(active, 'rooms'), curFloor, active.floors).map((r) => [r.id, r]));
     const out: OpeningDisplay[] = [];
     for (const o of active.openings) {
       const room = byId.get(o.room);
@@ -463,8 +484,8 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
       out.push({ id: o.id, a: g.a, b: g.b, n: g.n, type: o.type, wallWidth: room.wallWidth ?? DEFAULT_WALL_WIDTH, swing: o.type === 'door' ? doorSwingPath(g, o.flip, o.hinge) : null });
     }
     return out;
-  }, [active, plan]);
-  const roomsUnits = useMemo(() => (active && plan ? shapesOf(active, 'rooms').map((r) => ({ id: r.id, points: r.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt) })) : []), [active, plan]);
+  }, [active, plan, curFloor]);
+  const roomsUnits = useMemo(() => (active && plan ? onFloor(shapesOf(active, 'rooms'), curFloor, active.floors).map((r) => ({ id: r.id, points: r.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt) })) : []), [active, plan, curFloor]);
   const onPlanTap = useCallback((rx: number, ry: number): boolean => {
     if (!plan || !active || draft) return false;
     const p: Pt = [rx * plan.width, ry * plan.height];
@@ -514,10 +535,10 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
     }
     const id = newMapId('zone');
     const pts = poly.map(([x, y]) => [x / W, y / H] as Pt);
-    changeShape('zones', id, (f) => addShape(f, mapId, 'zones', { id, points: pts }, now()));
+    changeShape('zones', id, (f) => addShape(f, mapId, 'zones', { id, points: pts, ...flr }, now()));
     setSelShape({ kind: 'zones', id });
     setEditVerts(false);
-  }, [readyW, readyH, changeShape, mapId]);
+  }, [readyW, readyH, changeShape, mapId, flr]);
   const openingSel = active?.openings?.find((o) => o.id === selOpening) ?? null;
   const addPlan = (name: string, w: number, h: number) => {
     const id = newMapId('map');
@@ -600,6 +621,33 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
           </Pressable>
         </View>
       )}
+      {active && (floors?.length || active.plan) ? (
+        <ScrollView horizontal style={styles.chipsBar2} contentContainerStyle={styles.chips2} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+          {(floors ?? []).map((f) => (
+            <Pressable key={f.id} onPress={() => { setFloorSel(f.id); setConfirmDel(false); setFloorName(null); setSelShape(null); setSelOpening(null); }} accessibilityRole="button" accessibilityLabel={'Étage ' + f.name} accessibilityState={{ selected: f.id === curFloor }} style={[styles.chip, { borderColor: theme.accent, backgroundColor: f.id === curFloor ? theme.accent + '33' : 'transparent' }]}>
+              <Text style={{ color: theme.text, fontSize: 12 }}>🏢 {f.name}</Text>
+            </Pressable>
+          ))}
+          <Pressable onPress={() => { const id = 'f-' + newMapId('zone').slice(5); const n = (floors?.length ?? 1); run((fl) => addFloor(fl, active.id, { id, name: n === 1 ? '1er étage' : n + 'e étage' }, now())); setFloorSel(id); }} style={[styles.chip, { borderColor: theme.border }]} accessibilityLabel="Ajouter un étage"><Text style={{ color: theme.accent, fontSize: 12 }}>＋ Étage</Text></Pressable>
+          {curFloor && floors && (
+            <>
+              {floorName === null ? (
+                <Pressable onPress={() => setFloorName(floors.find((f) => f.id === curFloor)?.name ?? '')} style={[styles.chip, { borderColor: theme.border }]} accessibilityLabel="Renommer l’étage"><Text style={{ color: theme.text, fontSize: 12 }}>✎</Text></Pressable>
+              ) : (
+                <TextInput value={floorName} onChangeText={setFloorName} autoFocus accessibilityLabel="Nom de l’étage" onSubmitEditing={() => { run((fl) => renameFloor(fl, active.id, curFloor, floorName, now())); setFloorName(null); }} onBlur={() => { run((fl) => renameFloor(fl, active.id, curFloor, floorName, now())); setFloorName(null); }} style={[styles.search, { color: theme.text, borderColor: theme.accent, width: 120 }]} />
+              )}
+              <Pressable onPress={() => run((fl) => moveFloor(fl, active.id, curFloor, -1, now()))} style={[styles.chip, { borderColor: theme.border }]} accessibilityLabel="Descendre l’étage"><Text style={{ color: theme.text, fontSize: 12 }}>▼</Text></Pressable>
+              <Pressable onPress={() => run((fl) => moveFloor(fl, active.id, curFloor, 1, now()))} style={[styles.chip, { borderColor: theme.border }]} accessibilityLabel="Monter l’étage"><Text style={{ color: theme.text, fontSize: 12 }}>▲</Text></Pressable>
+              <Pressable onPress={() => setGhost((x) => !x)} style={[styles.chip, { borderColor: ghost ? theme.accent : theme.border }]} accessibilityLabel="Étage inférieur en filigrane" accessibilityState={{ selected: ghost }}><Text style={{ color: theme.text, fontSize: 12 }}>👻 Filigrane</Text></Pressable>
+              {floors.length > 1 && (confirmDel ? (
+                <Pressable onPress={() => { run((fl) => removeFloor(fl, active.id, curFloor, now())); setConfirmDel(false); setFloorSel(null); }} style={[styles.chip, { borderColor: theme.danger }]} accessibilityLabel="Confirmer la suppression de l’étage"><Text style={{ color: theme.danger, fontSize: 12 }}>Supprimer l’étage et ses {countOnFloor(active, curFloor)} objets ?</Text></Pressable>
+              ) : (
+                <Pressable onPress={() => setConfirmDel(true)} style={[styles.chip, { borderColor: theme.border }]} accessibilityLabel="Supprimer l’étage"><Text style={{ color: theme.textMuted, fontSize: 12 }}>🗑</Text></Pressable>
+              ))}
+            </>
+          )}
+        </ScrollView>
+      ) : null}
       {active && tagChips.length > 0 && (
         <ScrollView horizontal style={styles.chipsBar2} contentContainerStyle={styles.chips2} showsHorizontalScrollIndicator={false}>
           {tagChips.map((c) => {
@@ -630,7 +678,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
               <View style={styles.empty}><Text style={{ color: theme.textMuted }}>Chargement de l’image…</Text></View>
             )
           ) : (
-            <MapCanvas theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={shapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} onRoomMoved={onRoomMoved} onRoomLink={onOpenWikilink} onPlanTap={plan ? onPlanTap : undefined} openings={openingDisplays} selectedOpening={selOpening} lasso={lassoMode} onLasso={onLasso} />
+            <MapCanvas theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={floorShapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} onRoomMoved={onRoomMoved} onRoomLink={onOpenWikilink} onPlanTap={plan ? onPlanTap : undefined} openings={openingDisplays} selectedOpening={selOpening} lasso={lassoMode} onLasso={onLasso} />
           )}
           {active && ready && (
             <MapLegend key={active.id} theme={theme} tags={tagChips} icons={legendIcons} colors={legendColors} hidden={hidden} onToggleTag={toggleTag} startOpen={wide} />

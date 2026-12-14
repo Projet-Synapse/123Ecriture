@@ -166,6 +166,17 @@ Sur un plan vierge, deux outils de plus dans la barre :
 - La zone obtenue est une **zone ordinaire** : même fiche (nom, couleur, opacité, note liée, ✎ Sommets, Supprimer), même stockage dans `zones`, et ↶ l'annule.
 - Un geste trop petit ou trop plat ne crée rien (message). Pendant le lasso, on peut toujours pincer pour zoomer.
 
+## Étages
+
+- La barre des étages apparaît sur les plans, et sur toute carte qui a déjà des étages. Les pastilles **🏢** affichent un étage à la fois.
+- **＋ Étage** ajoute un étage au-dessus. Au premier ajout, l'étage unique devient « Rez-de-chaussée » et tout ce qui existait y reste.
+- Pour l'étage affiché : **✎** le renomme, **▼ / ▲** le descendent ou le montent dans l'ordre, et **🗑** le supprime après une confirmation qui indique le nombre d'objets supprimés avec lui. Le dernier étage ne peut pas être supprimé.
+- **👻 Filigrane** (activé par défaut) montre en transparence les pièces de l'étage du dessous, sans nom ni clic.
+- Épingles, zones, chemins et pièces appartiennent à un étage. Ce qu'on pose va sur l'étage affiché, et les portes suivent l'étage de leur pièce.
+- La **recherche** parcourt tous les étages. Choisir un résultat bascule sur son étage puis centre la carte dessus.
+- Stockage : tableau facultatif `floors` (`id`, `name`, du plus bas au plus haut) sur la carte, et champ facultatif `floor` sur chaque objet. Un objet sans `floor` appartient au premier étage, donc les cartes existantes ne changent pas. Quand on réordonne ou supprime le premier étage, ses objets reçoivent un `floor` explicite pour ne pas changer d'étage.
+- Mesuré (Chrome sans écran) : 150 pièces sur 3 étages (50 par étage, plus 50 en filigrane) : 60 images/s en zoom et en déplacement, p95 16,8 ms, sur PC comme en 400 px.
+
 ## Limites
 
 - Zones et chemins en très grand nombre : avec 60 zones, 81 chemins et 372 épingles, le déplacement reste fluide (55 à 58 im/s). Le zoom a été mesuré à 54 im/s en 400 px, mais à 25 im/s sur PC dans Chrome headless sans GPU (rendu SVG logiciel) ; à vérifier sur une vraie machine. Si besoin, pistes : masquer les tracés hors écran ou simplifier les traits pendant le geste.

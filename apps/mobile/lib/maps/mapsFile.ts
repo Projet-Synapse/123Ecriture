@@ -1,4 +1,5 @@
 import { minPoints, normalizePath, normalizeRoom, normalizeZone, type MapPath, type MapRoom, type MapZone, type ShapeKind } from './mapShapes';
+import { normalizeFloors, type MapFloor } from './mapFloors';
 import { normalizeOpening, normalizePlan, planImageOf, type MapOpening, type MapPlan } from './mapPlan';
 import { sanitizeHexColor, sanitizeIcon, sanitizeLabelMode, sanitizeShape, sanitizeSize, type LabelMode, type PinShape, type PinSize } from './mapStyle';
 
@@ -38,10 +39,11 @@ export const MAPS_VERSION = 1;
 
 // Apparence (facultative, rétrocompatible) : icon (emoji), color (#hex,
 // sinon couleur du supertag), shape, size, labelMode.
-export type MapPin = { id: string; x: number; y: number; note: string; label?: string; icon?: string; color?: string; shape?: PinShape; size?: PinSize; labelMode?: LabelMode; updatedAt?: string };
+// floor (facultatif) : étage de l'objet (lib/maps/mapFloors.ts).
+export type MapPin = { floor?: string; id: string; x: number; y: number; note: string; label?: string; icon?: string; color?: string; shape?: PinShape; size?: PinSize; labelMode?: LabelMode; updatedAt?: string };
 // plan (facultatif) : carte dessinée sans image (lib/maps/mapPlan.ts) ;
 // son image vaut alors « plan:<id> ».
-export type VaultMap = { id: string; name: string; image: string; width?: number; height?: number; updatedAt?: string; pins: MapPin[]; zones?: MapZone[]; paths?: MapPath[]; rooms?: MapRoom[]; openings?: MapOpening[]; plan?: MapPlan };
+export type VaultMap = { id: string; name: string; image: string; width?: number; height?: number; updatedAt?: string; pins: MapPin[]; zones?: MapZone[]; paths?: MapPath[]; rooms?: MapRoom[]; openings?: MapOpening[]; plan?: MapPlan; floors?: MapFloor[] };
 export type MapsFile = { version: number; maps: VaultMap[] };
 
 export const EMPTY_MAPS: MapsFile = { version: MAPS_VERSION, maps: [] };
@@ -81,6 +83,9 @@ function normalizeMap(v: unknown): VaultMap | null {
   else delete out.rooms;
   if (Array.isArray(v.openings)) out.openings = v.openings.map(normalizeOpening).filter((o): o is MapOpening => o !== null);
   else delete out.openings;
+  const floors = normalizeFloors(v.floors);
+  if (floors && floors.length) out.floors = floors;
+  else delete out.floors;
   const plan = normalizePlan(v.plan);
   if (plan) out.plan = plan;
   else delete out.plan;

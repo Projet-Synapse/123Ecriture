@@ -19,7 +19,7 @@ import type { MapView as View2D } from '../../lib/maps/mapViewport';
 // Pièces : murs (wallColor, wallWidth en unités du plan) et nom au centre
 // visuel (label, en unités : grandit et rétrécit avec le zoom, comme la pièce).
 export type RoomLabel = { text: string; x: number; y: number; size: number; target: string | null; resolved: boolean };
-export type ShapeDisplay = { kind: ShapeKind; id: string; points: Pt[]; name: string; color: string; opacity: number; width: number; dash: 'solid' | 'dash' | 'dot'; dim: boolean; tagId?: string | null; note?: string; wallColor?: string; wallWidth?: number; label?: RoomLabel | null };
+export type ShapeDisplay = { kind: ShapeKind; id: string; points: Pt[]; name: string; color: string; opacity: number; width: number; dash: 'solid' | 'dash' | 'dot'; dim: boolean; tagId?: string | null; note?: string; wallColor?: string; wallWidth?: number; label?: RoomLabel | null; floor?: string | null };
 
 // Ouvertures en unités du plan (déjà placées sur leur mur, openingGeom).
 export type OpeningDisplay = { id: string; a: Pt; b: Pt; swing: string | null; type: 'door' | 'opening' | 'window'; wallWidth: number; n: Pt };
