@@ -14,12 +14,12 @@ import { sanitizeHexColor } from './mapStyle';
 
 export type Pt = [number, number];
 export type PathDash = 'solid' | 'dash' | 'dot';
-export type MapZone = { id: string; points: Pt[]; name?: string; color?: string; opacity?: number; note?: string; updatedAt?: string };
-export type MapPath = { id: string; points: Pt[]; name?: string; color?: string; width?: number; dash?: PathDash; note?: string; updatedAt?: string };
+export type MapZone = { floor?: string; id: string; points: Pt[]; name?: string; color?: string; opacity?: number; note?: string; updatedAt?: string };
+export type MapPath = { floor?: string; id: string; points: Pt[]; name?: string; color?: string; width?: number; dash?: PathDash; note?: string; updatedAt?: string };
 // Pièce d'un plan (polygone ≥ 3 sommets) : remplissage (color), murs
 // (wallColor, wallWidth en unités du plan), nom affiché au centre ; un nom
 // « [[Note]] » / « [[Note|Alias]] » mène à la note (lib/maps/mapPlan.ts).
-export type MapRoom = { id: string; points: Pt[]; name?: string; color?: string; wallColor?: string; wallWidth?: number; note?: string; updatedAt?: string };
+export type MapRoom = { floor?: string; id: string; points: Pt[]; name?: string; color?: string; wallColor?: string; wallWidth?: number; note?: string; updatedAt?: string };
 export type ShapeKind = 'zones' | 'paths' | 'rooms';
 export const DEFAULT_ROOM_FILL = '#fbf7ee';
 export const DEFAULT_WALL_COLOR = '#3b3a36';
