@@ -9,7 +9,7 @@ import { labelWidth, placeLabels, type LabelBox } from '../../lib/maps/mapLabels
 import type { MapPin } from '../../lib/maps/mapsFile';
 import { inkOn, pinSizePx } from '../../lib/maps/mapStyle';
 import type { Theme } from '../../theme';
-import type { MapPlan } from '../../lib/maps/mapPlan';
+import { roomShapeFromCorners, type MapPlan, type RoomShape } from '../../lib/maps/mapPlan';
 import { PlanBackground } from './PlanBackground';
 
 // ✒️ 123ECRITURE — components/maps/MapView.tsx — l'image de la carte, zoomable, avec ses épingles
@@ -62,7 +62,7 @@ type Props = {
   // Zones et chemins : affichage, tracé en cours, édition des sommets.
   shapes?: ShapeDisplay[];
   selectedShape?: string | null;
-  draft?: { kind: ShapeKind; points: Pt[]; rect?: boolean } | null;
+  draft?: { kind: ShapeKind; points: Pt[]; rect?: boolean; roomShape?: RoomShape } | null;
   // Pièces : clic sur un nom « [[Note]] », déplacement de la pièce sélectionnée (delta relatif).
   onRoomLink?: (target: string) => void;
   onRoomMoved?: (id: string, drx: number, dry: number) => void;
@@ -83,7 +83,7 @@ type Props = {
 };
 
 const NO_SHAPES: ShapeDisplay[] = [];
-const rectCorners = (a: Pt, b: Pt): Pt[] => [[Math.min(a[0], b[0]), Math.min(a[1], b[1])], [Math.max(a[0], b[0]), Math.min(a[1], b[1])], [Math.max(a[0], b[0]), Math.max(a[1], b[1])], [Math.min(a[0], b[0]), Math.max(a[1], b[1])]];
+const previewShapeCorners = (a: Pt, b: Pt, shape?: RoomShape): Pt[] => roomShapeFromCorners(a, b, shape && shape !== 'polygon' ? shape : 'rect');
 const HANDLE_R = 14;
 
 // Géométrie d'une épingle à l'écran : centre de la tête (cx, cy) par
@@ -538,7 +538,7 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
     if (roomDrag) return shapes.map((x) => (x.id === roomDrag.id ? { ...x, points: x.points.map(([px, py]) => [px + roomDrag.dx, py + roomDrag.dy] as Pt), label: x.label ? { ...x.label, x: x.label.x + roomDrag.dx * imgW, y: x.label.y + roomDrag.dy * imgH } : x.label } : x));
     return shapes;
   }, [shapes, editShape, livePts, vDrag, roomDrag, imgW, imgH]);
-  const shownDraft = useMemo(() => (lassoLive ? { kind: 'zones' as const, points: lassoLive } : rectLive && draft ? { ...draft, points: rectCorners(rectLive.a, rectLive.b) } : draft), [lassoLive, rectLive, draft]);
+  const shownDraft = useMemo(() => (lassoLive ? { kind: 'zones' as const, points: lassoLive } : rectLive && draft ? { ...draft, points: previewShapeCorners(rectLive.a, rectLive.b, draft.roomShape) } : draft), [lassoLive, rectLive, draft]);
   const shapeLabels = useMemo(
     () => shapes.filter((x) => x.name && !x.dim && x.kind !== 'rooms').map((x) => { const c = x.kind === 'zones' ? centroid(x.points) : midpointAlong(x.points); return { id: x.id, rx: c[0], ry: c[1], text: x.name, color: x.color }; }),
     [shapes],

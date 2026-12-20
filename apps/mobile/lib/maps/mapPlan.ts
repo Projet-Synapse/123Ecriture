@@ -114,6 +114,19 @@ export function snapPoint(p: Pt, vertices: readonly Pt[], thresh: number, step: 
   return step > 0 ? snapToGrid(p, step) : p;
 }
 
+export type RoomShape = 'rect' | 'l' | 't' | 'u' | 'circle' | 'hex' | 'oct' | 'triangle' | 'polygon';
+export const ROOM_SHAPES: { id: RoomShape; label: string; icon: string; drag: boolean }[] = [
+  { id: 'rect', label: 'Rectangle', icon: '▭', drag: true },
+  { id: 'l', label: 'En L', icon: '┗', drag: true },
+  { id: 't', label: 'En T', icon: '┳', drag: true },
+  { id: 'u', label: 'En U', icon: '⊔', drag: true },
+  { id: 'circle', label: 'Ronde', icon: '◯', drag: true },
+  { id: 'hex', label: 'Hexagone', icon: '⬡', drag: true },
+  { id: 'oct', label: 'Octogone', icon: '⬣', drag: true },
+  { id: 'triangle', label: 'Triangle', icon: '△', drag: true },
+  { id: 'polygon', label: 'Polygone', icon: '✎', drag: false },
+];
+
 // Rectangle (4 sommets, sens horaire à l'écran) à partir de deux coins.
 export function rectFromCorners(a: Pt, b: Pt): Pt[] {
   const x0 = Math.min(a[0], b[0]);
@@ -121,6 +134,62 @@ export function rectFromCorners(a: Pt, b: Pt): Pt[] {
   const y0 = Math.min(a[1], b[1]);
   const y1 = Math.max(a[1], b[1]);
   return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+}
+
+// Forme de pièce (polygone fermé, sens horaire à l'écran) inscrite dans
+// le rectangle défini par deux coins. Compatible avec déplacement,
+// redimensionnement, édition des sommets et ouvertures.
+export function roomShapeFromCorners(a: Pt, b: Pt, shape: Exclude<RoomShape, 'polygon'> = 'rect'): Pt[] {
+  const x0 = Math.min(a[0], b[0]);
+  const x1 = Math.max(a[0], b[0]);
+  const y0 = Math.min(a[1], b[1]);
+  const y1 = Math.max(a[1], b[1]);
+  const w = x1 - x0;
+  const h = y1 - y0;
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  switch (shape) {
+    case 'rect':
+      return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    case 'l':
+      return [[x0, y0], [cx, y0], [cx, cy], [x1, cy], [x1, y1], [x0, y1]];
+    case 't': {
+      const xL = x0 + w * 0.3;
+      const xR = x0 + w * 0.7;
+      const yM = y0 + h * 0.45;
+      return [[x0, y0], [x1, y0], [x1, yM], [xR, yM], [xR, y1], [xL, y1], [xL, yM], [x0, yM]];
+    }
+    case 'u': {
+      const xL = x0 + w * 0.3;
+      const xR = x0 + w * 0.7;
+      const yM = y0 + h * 0.6;
+      return [[x0, y0], [xL, y0], [xL, yM], [xR, yM], [xR, y0], [x1, y0], [x1, y1], [x0, y1]];
+    }
+    case 'circle': {
+      const N = 24;
+      const rx = w / 2;
+      const ry = h / 2;
+      const pts: Pt[] = [];
+      for (let i = 0; i < N; i++) {
+        const ang = -Math.PI / 2 + (i * 2 * Math.PI) / N;
+        pts.push([cx + rx * Math.cos(ang), cy + ry * Math.sin(ang)]);
+      }
+      return pts;
+    }
+    case 'hex':
+      return [[x0 + w * 0.25, y0], [x0 + w * 0.75, y0], [x1, cy], [x0 + w * 0.75, y1], [x0 + w * 0.25, y1], [x0, cy]];
+    case 'oct': {
+      const k = 1 / (2 + Math.SQRT2);
+      return [
+        [x0 + w * k, y0], [x1 - w * k, y0],
+        [x1, y0 + h * k], [x1, y1 - h * k],
+        [x1 - w * k, y1], [x0 + w * k, y1],
+        [x0, y1 - h * k], [x0, y0 + h * k],
+      ];
+    }
+    case 'triangle':
+      return [[cx, y0], [x1, y1], [x0, y1]];
+  }
 }
 
 function inside(x: number, y: number, pts: readonly Pt[]): boolean {
@@ -208,6 +277,121 @@ export function snapMove(pts: readonly Pt[], dx: number, dy: number, others: rea
     bx = s[0] - pts[0][0]; by = s[1] - pts[0][1];
   }
   return pts.map(([x, y]) => [x + bx, y + by] as Pt);
+}
+
+type Box = { x0: number; y0: number; x1: number; y1: number };
+function ptsBox(pts: readonly Pt[]): Box {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of pts) {
+    if (x < x0) x0 = x;
+    if (y < y0) y0 = y;
+    if (x > x1) x1 = x;
+    if (y > y1) y1 = y;
+  }
+  return { x0, y0, x1, y1 };
+}
+function boxOverlapArea(a: Box, b: Box): number {
+  const ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+  if (ox <= 0) return 0;
+  const oy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+  return oy > 0 ? ox * oy : 0;
+}
+
+// Aimante naturellement une pièce fraîchement tracée (unités du plan) aux
+// pièces voisines du même étage : collage bord-à-bord (X et Y indépendants)
+// et alignement des arêtes parallèles proches, sans créer de recouvrement.
+export function snapRoomToNeighbors(
+  pts: readonly Pt[],
+  neighbors: readonly (readonly Pt[])[],
+  thresh: number,
+  bounds?: { width: number; height: number },
+): Pt[] {
+  if (!pts.length || !neighbors.length || thresh <= 0) return pts.map(([x, y]) => [x, y] as Pt);
+  const b = ptsBox(pts);
+  const nBoxes = neighbors.filter((n) => n.length >= 3).map(ptsBox);
+  if (!nBoxes.length) return pts.map(([x, y]) => [x, y] as Pt);
+
+  type Cand = { delta: number; butt: boolean };
+  const xMap = new Map<number, boolean>();
+  const yMap = new Map<number, boolean>();
+  const addCand = (m: Map<number, boolean>, delta: number, butt: boolean) => {
+    if (Math.abs(delta) > thresh) return;
+    const key = Math.round(delta * 1000) / 1000;
+    const prev = m.get(key);
+    if (prev === undefined || (butt && !prev)) m.set(key, butt);
+  };
+
+  for (const nb of nBoxes) {
+    const yNear = b.y0 <= nb.y1 + thresh && b.y1 >= nb.y0 - thresh;
+    const xNear = b.x0 <= nb.x1 + thresh && b.x1 >= nb.x0 - thresh;
+    if (yNear) {
+      // Collage bord-à-bord horizontal (gauche ↔ droite)
+      addCand(xMap, nb.x1 - b.x0, true);
+      addCand(xMap, nb.x0 - b.x1, true);
+      // Alignement d'arêtes verticales parallèles (quand proche en Y)
+      addCand(xMap, nb.x0 - b.x0, false);
+      addCand(xMap, nb.x1 - b.x1, false);
+    }
+    if (xNear) {
+      // Collage bord-à-bord vertical (haut ↔ bas)
+      addCand(yMap, nb.y1 - b.y0, true);
+      addCand(yMap, nb.y0 - b.y1, true);
+      // Alignement d'arêtes horizontales parallèles (quand proche en X)
+      addCand(yMap, nb.y0 - b.y0, false);
+      addCand(yMap, nb.y1 - b.y1, false);
+    }
+  }
+
+  const toOpts = (m: Map<number, boolean>): (Cand & { snapped: boolean })[] => {
+    const out: (Cand & { snapped: boolean })[] = [...m.entries()].map(([delta, butt]) => ({ delta, butt, snapped: true }));
+    if (!m.has(0)) out.unshift({ delta: 0, butt: false, snapped: false });
+    return out;
+  };
+  const xOpts = toOpts(xMap);
+  const yOpts = toOpts(yMap);
+
+  const overlapAt = (dx: number, dy: number) => {
+    const moved: Box = { x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy };
+    let area = 0;
+    for (const nb of nBoxes) area += boxOverlapArea(moved, nb);
+    return area;
+  };
+  const inBounds = (dx: number, dy: number) =>
+    !bounds || (b.x0 + dx >= -1e-6 && b.y0 + dy >= -1e-6 && b.x1 + dx <= bounds.width + 1e-6 && b.y1 + dy <= bounds.height + 1e-6);
+
+  const baseOverlap = overlapAt(0, 0);
+  let bestDx = 0;
+  let bestDy = 0;
+  let bestOverlap = baseOverlap;
+  let bestScore = -1;
+  let bestDist = Infinity;
+
+  for (const xc of xOpts) {
+    for (const yc of yOpts) {
+      const dx = xc.delta;
+      const dy = yc.delta;
+      if (!inBounds(dx, dy)) continue;
+      const ov = overlapAt(dx, dy);
+      if (ov > baseOverlap + 1e-6) continue;
+      // Score : collage bord-à-bord (3 pts) prioritaire sur l'alignement (1 pt).
+      const score = (xc.snapped ? (xc.butt ? 3 : 1) : 0) + (yc.snapped ? (yc.butt ? 3 : 1) : 0);
+      const dist = Math.abs(dx) + Math.abs(dy);
+      const better =
+        ov < bestOverlap - 1e-6 ||
+        (Math.abs(ov - bestOverlap) <= 1e-6 &&
+          (score > bestScore || (score === bestScore && dist < bestDist - 1e-6)));
+      if (better) {
+        bestDx = dx;
+        bestDy = dy;
+        bestOverlap = ov;
+        bestScore = score;
+        bestDist = dist;
+      }
+    }
+  }
+
+  if (bestDx === 0 && bestDy === 0) return pts.map(([x, y]) => [x, y] as Pt);
+  return pts.map(([x, y]) => [x + bestDx, y + bestDy] as Pt);
 }
 
 //////// Ouvertures et portes (rattachées à un mur) ////////////////////////////
