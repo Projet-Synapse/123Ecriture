@@ -2,11 +2,12 @@ import { Fragment, memo, type ComponentProps, type ComponentType } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { Theme } from '../../theme';
-import { buildExplorerColors } from '../../lib/theme/explorerColors';
+import { buildExplorerColors, type ExplorerColors } from '../../lib/theme/explorerColors';
 import { ChevronIcon, FolderOpenIcon, FolderClosedIcon, NoteIconByKind } from './FileIcons';
 import { ExplorerHoverHost } from './ExplorerHoverHost';
 import { TREE_ICON_SIZE } from '../../lib/ui/iconBox';
 import { isAiLocked, isDirectlyLocked } from '../../lib/ai/aiLock';
+import { isSameDragInsertion, type DragInsertion } from '../../lib/explorer/dragDrop';
 
 // ✒️ 123ECRITURE — components/vault/VaultTreeView.tsx — l'arborescence du coffre
 //////////////////////////////////////////////////////////////////////////////
@@ -27,8 +28,8 @@ import { isAiLocked, isDirectlyLocked } from '../../lib/ai/aiLock';
 //     des handlers par ligne.
 //   • Le repli/dépli d'un dossier passe EXCLUSIVEMENT par le chevron ;
 //     le clic sur le corps du dossier ouvre l'APERÇU de son contenu.
-//   • Le composant est mémoïsé avec un comparateur qui ignore
-//     volontairement les props fonctions : chacune ferme sur un état
+//   • Le composant et chaque ligne sont mémoïsés avec un comparateur qui
+//     ignore volontairement les props fonctions : chacune ferme sur un état
 //     couvert par une prop comparée, donc un handler périmé ne peut pas
 //     survivre à un changement visible de l'arbre.
 //   • Icônes VECTORIELLES (react-native-svg) : dossier ouvert ou fermé
@@ -40,21 +41,12 @@ import { isAiLocked, isDirectlyLocked } from '../../lib/ai/aiLock';
 //
 // SOMMAIRE :
 //   1. DraggablePressable — l'échappatoire de typage pour `draggable`
-//   2. Le rendu récursif de l'arborescence (props, ligne par nœud)
+//   2. Le rendu récursif de l'arborescence (props, ligne mémoïsée par nœud)
 //   3. Les styles
 //
 //////////////////////////////////////////////////////////////////////////////
 
 //////// 1. DraggablePressable — l'échappatoire de typage pour `draggable` ///////////////
-
-// `draggable` n'est pas dans les types RN officiels de Pressable (ce n'est
-// pas une prop React Native), mais react-native-web la transmet bel et bien
-// telle quelle jusqu'au <div> sous-jacent, ce qui est justement ce qui rend
-// le glisser-déposer HTML5 délégué (voir NotesScreen.tsx) possible sans
-// handler par ligne. Échappatoire de typage locale et explicite plutôt que
-// de parsemer des `as any` dans le JSX. Exportée : réutilisée telle quelle
-// par CanvasEditor.tsx pour les mêmes raisons (cartes/poignées de connexion
-// glissables).
 
 export const DraggablePressable = Pressable as unknown as ComponentType<
   ComponentProps<typeof Pressable> & { draggable?: boolean }
@@ -99,7 +91,7 @@ type Props = {
   rename: RenameState | null;
   selectedRelPaths?: Set<string>;
   draggingRelPath?: string | null;
-  dragOverInsertion?: { relPath: string; edge: 'above' | 'below' | 'inside' } | null;
+  dragOverInsertion?: DragInsertion | null;
   dragEnabled?: boolean;
   // Maintien de doigt (natif) — l'équivalent tactile du clic droit desktop
   // (menu contextuel, voir NotesScreen.showContextMenuFor).
@@ -108,6 +100,158 @@ type Props = {
   // directement, estompé si hérité d'un dossier parent.
   aiLockedPaths?: readonly string[];
 };
+
+type RowProps = {
+  node: VaultTreeNode;
+  depth: number;
+  theme: Theme;
+  ex: ExplorerColors;
+  isActiveNote: boolean;
+  isFolderActive: boolean;
+  isCollapsed: boolean;
+  isDragging: boolean;
+  isDropInsideTarget: boolean;
+  isSelected: boolean;
+  lockDirect: boolean;
+  lockInherited: boolean;
+  isRenaming: boolean;
+  rename: RenameState | null;
+  dragEnabled: boolean;
+  onToggleCollapse: (relPath: string) => void;
+  onOpenFolder: (node: VaultFolderNode) => void;
+  onOpenNote: (node: VaultNoteNode, modifiers: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => void;
+  onNodeLongPress?: (node: VaultTreeNode) => void;
+};
+
+function vaultTreeRowPropsAreEqual(prev: RowProps, next: RowProps): boolean {
+  return (
+    prev.node === next.node &&
+    prev.depth === next.depth &&
+    prev.theme === next.theme &&
+    prev.isActiveNote === next.isActiveNote &&
+    prev.isFolderActive === next.isFolderActive &&
+    prev.isCollapsed === next.isCollapsed &&
+    prev.isDragging === next.isDragging &&
+    prev.isDropInsideTarget === next.isDropInsideTarget &&
+    prev.isSelected === next.isSelected &&
+    prev.lockDirect === next.lockDirect &&
+    prev.lockInherited === next.lockInherited &&
+    prev.dragEnabled === next.dragEnabled &&
+    prev.isRenaming === next.isRenaming &&
+    (!next.isRenaming || prev.rename?.value === next.rename?.value) &&
+    Boolean(prev.onNodeLongPress) === Boolean(next.onNodeLongPress)
+  );
+}
+
+const VaultTreeRow = memo(function VaultTreeRowImpl({
+  node,
+  depth,
+  theme,
+  ex,
+  isActiveNote,
+  isFolderActive,
+  isCollapsed,
+  isDragging,
+  isDropInsideTarget,
+  isSelected,
+  lockDirect,
+  lockInherited,
+  isRenaming,
+  rename,
+  dragEnabled,
+  onToggleCollapse,
+  onOpenFolder,
+  onOpenNote,
+  onNodeLongPress,
+}: RowProps) {
+  const isFolder = node.type === 'folder';
+  return (
+    <DraggablePressable
+      onLongPress={onNodeLongPress ? () => onNodeLongPress(node) : undefined}
+      onPress={(event) => {
+        const native = event.nativeEvent as unknown as {
+          ctrlKey?: boolean;
+          metaKey?: boolean;
+          shiftKey?: boolean;
+        };
+        if (isFolder) {
+          onOpenFolder(node);
+          return;
+        }
+        onOpenNote(node, {
+          ctrlKey: native.ctrlKey === true,
+          metaKey: native.metaKey === true,
+          shiftKey: native.shiftKey === true,
+        });
+      }}
+      dataSet={{ relpath: node.relPath }}
+      style={[
+        styles.row,
+        isActiveNote && { backgroundColor: ex.activeRow },
+        isFolderActive && { backgroundColor: ex.activeRow },
+        !isRenaming && dragEnabled && styles.rowDraggable,
+        isDragging && styles.rowDragging,
+        isDropInsideTarget && { backgroundColor: ex.selectedRow, borderRadius: 6 },
+        isSelected && { backgroundColor: ex.selectedRow },
+      ]}
+    >
+      {Array.from({ length: depth }).map((_, i) => (
+        <View key={i} style={styles.indentGuideCell}>
+          <View style={[styles.indentGuideLine, { backgroundColor: ex.guide }]} />
+        </View>
+      ))}
+
+      {isFolder ? (
+        <Pressable
+          onPress={() => onToggleCollapse(node.relPath)}
+          hitSlop={6}
+          style={styles.chevronBox}
+        >
+          <ChevronIcon size={11} color={ex.textMuted} expanded={!isCollapsed} />
+        </Pressable>
+      ) : (
+        <View style={styles.chevronBox} />
+      )}
+
+      {isFolder ? (
+        isCollapsed ? (
+          <FolderClosedIcon size={TREE_ICON_SIZE} />
+        ) : (
+          <FolderOpenIcon size={TREE_ICON_SIZE} />
+        )
+      ) : (
+        <NoteIconByKind kind={node.kind} relPath={node.relPath} size={TREE_ICON_SIZE} />
+      )}
+
+      {isRenaming && rename ? (
+        <TextInput
+          value={rename.value}
+          onChangeText={rename.onChangeValue}
+          onSubmitEditing={rename.onSubmit}
+          onKeyPress={(event) => {
+            if (event.nativeEvent.key === 'Escape') rename.onCancel();
+          }}
+          style={[styles.renameInput, { color: ex.text, borderColor: theme.accent }]}
+        />
+      ) : (
+        <Text style={{ color: ex.text, flexShrink: 1 }} numberOfLines={1} ellipsizeMode="tail">
+          {node.name}
+          {!isFolder && (
+            <Text style={{ color: ex.textMuted, fontSize: 11 }}>{extensionOf(node)}</Text>
+          )}
+        </Text>
+      )}
+      {(lockDirect || lockInherited) && !isRenaming && (
+        <Text
+          accessibilityLabel={lockDirect ? 'Verrouillé pour l’IA' : 'Verrouillé pour l’IA (dossier parent)'}
+          style={{ fontSize: 11, opacity: lockDirect ? 1 : 0.45 }}
+        >
+          🔒
+        </Text>
+      )}
+    </DraggablePressable>
+  );
+}, vaultTreeRowPropsAreEqual);
 
 // Mémoïsé (voir vaultTreePropsAreEqual en bas de fichier) : chaque FRAPPE
 // re-rend NotesScreen en entier (le contenu de la note est son state) et ce
@@ -132,13 +276,7 @@ function VaultTreeViewImpl({
   onNodeLongPress,
   aiLockedPaths,
 }: Props) {
-  // Couleurs de l'explorateur (fond réglable — explorerColors.ts) : guides,
-  // texte et sélection restent lisibles quel que soit le fond.
   const ex = theme.explorer ?? buildExplorerColors(theme);
-  // Props transmises TELLES QUELLES aux sous-arbres (dossiers dépliés).
-  // Un seul objet : une prop ajoutée ici ne peut plus être oubliée dans un
-  // des appels récursifs — c'est ce qui était arrivé à onNodeLongPress
-  // (appui long sans effet sur tout ce qui est DANS un dossier, Android).
   const childProps: Omit<Props, 'nodes' | 'depth'> = {
     theme,
     activeRelPath,
@@ -170,124 +308,30 @@ function VaultTreeViewImpl({
         const isFolderActive = isFolder && node.relPath === activeFolderRelPath;
         const isActiveNote = !isFolder && node.relPath === activeRelPath;
 
-        // Ligne elle-même — commune aux deux habillages (conteneur ou plat).
         const row = (
-          <DraggablePressable
-            onLongPress={onNodeLongPress ? () => onNodeLongPress(node) : undefined}
-            onPress={(event) => {
-              // `nativeEvent` est ici la vraie MouseEvent du clic (voir le
-              // commentaire de la prop `onOpenNote` ci-dessous).
-              const native = event.nativeEvent as unknown as {
-                ctrlKey?: boolean;
-                metaKey?: boolean;
-                shiftKey?: boolean;
-              };
-              if (isFolder) {
-                // Le clic sur un dossier ouvre l'APERÇU de son contenu
-                // (Make.md) — le repli/dépli passe par le CHEVRON.
-                onOpenFolder(node);
-                return;
-              }
-              onOpenNote(node, {
-                ctrlKey: native.ctrlKey === true,
-                metaKey: native.metaKey === true,
-                shiftKey: native.shiftKey === true,
-              });
-            }}
-            dataSet={{ relpath: node.relPath }}
-            style={[
-              styles.row,
-              isActiveNote && { backgroundColor: ex.activeRow },
-              isFolderActive && { backgroundColor: ex.activeRow },
-              !isRenaming && dragEnabled && styles.rowDraggable,
-              isDragging && styles.rowDragging,
-              isDropInsideTarget && { backgroundColor: ex.selectedRow, borderRadius: 6 },
-              isSelected && { backgroundColor: ex.selectedRow },
-            ]}
-          >
-            {/* RAILS VERTICAUX (v0.4.51, restaurés de la v0.4.36) — un par
-                ancêtre : chaque trait fait TOUTE la hauteur de la ligne
-                (alignSelf:'stretch'), empilés ils forment une ligne continue
-                — la hiérarchie se lit aux traits, pas aux séparations.
-                Hauteur de ligne FIXE (v0.4.37) : sans elle, les rails
-                seraient hachurés. */}
-            {Array.from({ length: depth }).map((_, i) => (
-              <View key={i} style={styles.indentGuideCell}>
-                <View style={[styles.indentGuideLine, { backgroundColor: ex.guide }]} />
-              </View>
-            ))}
-
-            {isFolder ? (
-              // Chevron de repli/dépli — CIBLE EXCLUSIVE du repli (le
-              // corps du dossier ouvre l'aperçu).
-              <Pressable
-                onPress={() => onToggleCollapse(node.relPath)}
-                hitSlop={6}
-                style={styles.chevronBox}
-              >
-                <ChevronIcon size={11} color={ex.textMuted} expanded={!isCollapsed} />
-              </Pressable>
-            ) : (
-              <View style={styles.chevronBox} />
-            )}
-
-            {/* Icône VECTORIELLE : dossier ouvert/fermé selon le repli,
-                sinon le type du fichier (couleur par kind). */}
-            {isFolder ? (
-              isCollapsed ? (
-                <FolderClosedIcon size={TREE_ICON_SIZE} />
-              ) : (
-                <FolderOpenIcon size={TREE_ICON_SIZE} />
-              )
-            ) : (
-              // Même taille que les dossiers (était 15 contre 16).
-              <NoteIconByKind kind={node.kind} relPath={node.relPath} size={TREE_ICON_SIZE} />
-            )}
-
-            {isRenaming ? (
-              // Champ MIROIR de l'édition de titre : SANS autoFocus ni
-              // onBlur-auto-submit — le titre inline (ou l'endroit d'où
-              // vient le renommage) garde le focus. Deux champs autoFocus
-              // montés ensemble se volent le focus en boucle : chaque
-              // blur déclenche onSubmit et le champ se referme aussitôt.
-              <TextInput
-                value={rename.value}
-                onChangeText={rename.onChangeValue}
-                onSubmitEditing={rename.onSubmit}
-                onKeyPress={(event) => {
-                  if (event.nativeEvent.key === 'Escape') rename.onCancel();
-                }}
-                style={[styles.renameInput, { color: ex.text, borderColor: theme.accent }]}
-              />
-            ) : (
-              <Text style={{ color: ex.text, flexShrink: 1 }} numberOfLines={1} ellipsizeMode="tail">
-                {node.name}
-                {/* EXTENSION du fichier (v0.4.36) : .mdx, .canvas… —
-                    affichée à la fin du nom, plus discrete. */}
-                {!isFolder && (
-                  <Text style={{ color: ex.textMuted, fontSize: 11 }}>{extensionOf(node)}</Text>
-                )}
-              </Text>
-            )}
-            {(lockDirect || lockInherited) && !isRenaming && (
-              <Text
-                accessibilityLabel={lockDirect ? 'Verrouillé pour l’IA' : 'Verrouillé pour l’IA (dossier parent)'}
-                style={{ fontSize: 11, opacity: lockDirect ? 1 : 0.45 }}
-              >
-                🔒
-              </Text>
-            )}
-          </DraggablePressable>
+          <VaultTreeRow
+            node={node}
+            depth={depth}
+            theme={theme}
+            ex={ex}
+            isActiveNote={isActiveNote}
+            isFolderActive={isFolderActive}
+            isCollapsed={isCollapsed}
+            isDragging={isDragging}
+            isDropInsideTarget={isDropInsideTarget}
+            isSelected={isSelected}
+            lockDirect={lockDirect}
+            lockInherited={lockInherited}
+            isRenaming={isRenaming}
+            rename={isRenaming ? rename : null}
+            dragEnabled={dragEnabled}
+            onToggleCollapse={onToggleCollapse}
+            onOpenFolder={onOpenFolder}
+            onOpenNote={onOpenNote}
+            onNodeLongPress={onNodeLongPress}
+          />
         );
 
-        // DOSSIER DE PREMIER NIVEAU = CONTENEUR : l'en-tête ET tout son
-        // sous-arbre déplié vivent dans UN bloc bordé arrondi au fond
-        // teinté — l'effet « bouton rétractable » s'étend à ce que le
-        // dossier CONTIENT. Replié, le conteneur ne montre que l'en-tête
-        // et prend l'allure d'une pilule. Les dossiers IMBRIQUÉS ne
-        // créent jamais de sous-conteneur : leurs lignes vivent sur le
-        // fond du bloc parent, sous les rails. Les états
-        // actif/sélection/drop restent prioritaires sur le fond du bloc.
         if (depth === 0 && isFolder) {
           return (
             <Fragment key={node.relPath}>
@@ -348,7 +392,7 @@ function vaultTreePropsAreEqual(prev: Props, next: Props): boolean {
     prev.collapsedPaths === next.collapsedPaths &&
     prev.selectedRelPaths === next.selectedRelPaths &&
     prev.draggingRelPath === next.draggingRelPath &&
-    prev.dragOverInsertion === next.dragOverInsertion &&
+    isSameDragInsertion(prev.dragOverInsertion, next.dragOverInsertion) &&
     prev.dragEnabled === next.dragEnabled &&
     prev.aiLockedPaths === next.aiLockedPaths &&
     prev.rename?.relPath === next.rename?.relPath &&
@@ -377,18 +421,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    // HAUTEUR FIXE + AUCUNE marge verticale : les lignes se touchent, les
-    // rails d'arborescence (un par ancêtre, voir indentGuideCell) forment
-    // des traits continus de haut en bas.
     height: 32,
     paddingLeft: 4,
     paddingRight: 12,
   },
-  // Conteneur DOSSIER DE PREMIER NIVEAU : bordure arrondie qui englobe
-  // l'en-tête ET tout le sous-arbre déplié (fond teinté accent passé au
-  // rendu). Replié = pilule (le conteneur ne montre que l'en-tête).
-  // `overflow hidden` : les lignes enfants sont coupées proprement aux
-  // coins arrondis.
   topContainer: {
     borderWidth: 1,
     borderRadius: 10,
@@ -396,16 +432,11 @@ const styles = StyleSheet.create({
     marginBottom: 4,
     overflow: 'hidden',
   },
-  // Boîte du chevron — largeur fixe pour aligner icônes et noms des
-  // dossiers ET des notes sur la même colonne.
   chevronBox: {
     width: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  // Rails d'arborescence : une cellule de 16 px par niveau d'ancêtre,
-  // le trait centré couvre TOUTE la hauteur de la ligne (alignSelf
-  // 'stretch' + flex 1) — empilés sur N lignes, les traits sont continus.
   indentGuideCell: {
     width: 16,
     alignSelf: 'stretch',
@@ -418,7 +449,6 @@ const styles = StyleSheet.create({
   rowDragging: {
     opacity: 0.4,
   },
-  // Simple indice visuel (RN Web transmet `cursor` tel quel).
   rowDraggable: {
     cursor: 'pointer',
   },
