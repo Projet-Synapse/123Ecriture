@@ -1,26 +1,38 @@
-// ✒️ 123ECRITURE — lib/ai/mcpCore.ts — serveur MCP de la passerelle IA (cœur, lecture seule)
+// ✒️ 123ECRITURE — lib/ai/mcpCore.ts — cœur unifié MCP & passerelle multi-coffres IA
 //////////////////////////////////////////////////////////////////////////////
 //
-// Cœur du serveur MCP local (v0.4.100) : protocole JSON-RPC 2.0 de MCP
-// (initialize, tools/list, tools/call, ping) et les 3 outils en LECTURE
-// SEULE : list_files, read_file, search. Le transport HTTP (127.0.0.1,
-// jeton) et l'accès disque vivent côté Electron (electron/aiGateway.ts),
-// injectés ici par `McpDeps` — ce qui rend ce cœur testable sans réseau
-// (mcpCore.test.ts).
+// Cœur du serveur MCP (protocole JSON-RPC 2.0 : initialize, tools/list,
+// tools/call, ping) et des outils de la passerelle unifiée multi-coffres
+// partagés entre :
+//   • l'Assistant intégré (Ellie) ;
+//   • le serveur MCP local / réseau local sécurisé (electron/aiGateway.ts).
 //
 // Invariants du fichier :
-//   • CHAQUE chemin passe par decideAiAction / isVisibleToAi
-//     (lib/ai/aiPolicy.ts) : verrouillé, interne, hors dossiers autorisés
-//     ou action interdite → jamais listé, lu ni cherché.
-//   • « Demander » n'a pas encore d'écran de confirmation : traité comme
-//     un refus (journalisé « ask »).
+//   • CHAQUE chemin passe par decideAiAction / isVisibleToAi (aiPolicy.ts) :
+//     verrouillé, interne, hors dossiers autorisés ou action interdite →
+//     jamais listé, lu, cherché ni modifié.
+//   • Multi-coffres : si `resolveVault` est fourni, tout outil accepte un
+//     paramètre optionnel `vault` (id ou nom) et vérifie l'autorisation
+//     coffre par coffre sans changer le coffre actif.
+//   • Écritures (create_file, edit_file, move_file, delete_file) :
+//     - `deny`  → refus immédiat (journalisé) ;
+//     - `ask`   → déposé dans la file de confirmation (`queueWrite`, journalisé) ;
+//     - `allow` → exécuté directement (`write`, journalisé).
 //   • Chaque appel d'outil est JOURNALISÉ (deps.log), refus compris.
 //   • Réglages relus À CHAQUE appel (deps.load) : désactivation,
 //     verrouillage, révocation s'appliquent immédiatement.
 //
 //////////////////////////////////////////////////////////////////////////////
 
-import { decideAiAction, isVisibleToAi, type AiGatewaySettings, type AiJournalEntry } from './aiPolicy';
+import {
+  decideAiAction,
+  isVisibleToAi,
+  normalizeIpAddress,
+  type AiAction,
+  type AiGatewaySettings,
+  type AiJournalEntry,
+} from './aiPolicy';
+import type { AiEditMode, AiPendingWriteRequest, AiWriteOperation } from './aiWriteQueue';
 import type { EllieSourceDeps } from './ellieSourceTypes';
 import {
   foldLoose,
@@ -46,6 +58,33 @@ const MAX_LIST = 2000;
 const MAX_SEARCH_FILES = 5000;
 const SEARCHABLE = /\.(md|mdx|txt|canvas|csv|json|ya?ml)$/i;
 
+export type McpVaultSummary = {
+  id: string;
+  name: string;
+  active?: boolean;
+};
+
+export type McpVaultWriteOps = {
+  createFile: (relPath: string, content: string) => Promise<void>;
+  editFile: (relPath: string, content: string, mode: AiEditMode) => Promise<void>;
+  moveFile: (relPath: string, destPath: string) => Promise<void>;
+  deleteFile: (relPath: string) => Promise<void>;
+};
+
+export type McpVaultIndexOps = {
+  listTasks?: (args: Record<string, unknown>) => Promise<string>;
+  listEvents?: (args: Record<string, unknown>) => Promise<string>;
+  listProperties?: (args: Record<string, unknown>) => Promise<string>;
+  listOccurrences?: (args: Record<string, unknown>) => Promise<string>;
+  graphInfo?: (args: Record<string, unknown>) => Promise<string>;
+};
+
+export type McpResolvedVault = {
+  id: string;
+  name: string;
+  deps: McpDeps;
+};
+
 export type McpDeps = {
   load: () => Promise<{ settings: AiGatewaySettings; locked: string[] }>;
   // Tous les FICHIERS du coffre (chemins relatifs, `/`).
@@ -54,52 +93,74 @@ export type McpDeps = {
   log: (entry: AiJournalEntry) => void;
   now?: () => Date;
   client?: string;
+  vaultId?: string;
+  vaultName?: string;
   // Recherche riche (noms + contenu, syntaxe de la recherche du coffre,
-  // accents ignorés), fournie par Ellie. Absente (passerelle MCP) : repli
-  // sur la recherche simple ci-dessous. Chaque résultat est QUAND MÊME
-  // refiltré par isVisibleToAi (verrous, dossiers autorisés).
+  // accents ignorés). Chaque résultat est refiltré par isVisibleToAi.
   search?: (query: string, limit: number) => Promise<McpSearchHit[]>;
-  // Plafonds plus bas pour un petit modèle local (contexte limité).
+  // Plafonds par appel (lecture / liste).
   maxReadChars?: number;
   maxListed?: number;
-  // Profondeur par défaut de list_files quand `depth` n'est pas donné :
-  // arborescence compacte (dossiers + fichiers, plafonnée par maxListed).
-  // Absent (passerelle MCP) : liste à plat récursive, comme avant.
+  // Profondeur par défaut de list_files quand `depth` n'est pas donné.
   listDepthDefault?: number;
-  // Tâches, calendrier, vue graphique (Ellie seulement — la passerelle MCP
-  // externe ne les expose pas). Voir ellieSources.ts.
+  // Tâches, calendrier, vue graphique côté renderer (Ellie).
   sources?: EllieSourceDeps;
+  // Multi-coffres : liste des coffres autorisés + résolution par id/nom.
+  listVaults?: () => Promise<McpVaultSummary[]>;
+  resolveVault?: (vaultArg?: string) => Promise<McpResolvedVault | { error: string }>;
+  // Opérations d'écriture (exécutées si politique = allow) et file de confirmation (ask).
+  write?: McpVaultWriteOps;
+  queueWrite?: (
+    operation: AiWriteOperation,
+    meta: { vaultId: string; vaultName: string; client?: string },
+  ) => Promise<AiPendingWriteRequest>;
+  // Outils d'index multi-coffres (tâches, calendrier, propriétés, occurrences, graphe).
+  index?: McpVaultIndexOps;
+  // Délégation directe vers le processus principal Desktop (passerelle unifiée).
+  callGatewayTool?: (name: string, args: Record<string, unknown>) => Promise<McpToolRun>;
 };
 
-// `relaxed` : la requête complète n'a rien donné, ce résultat vient du repli
-// « au moins un mot » (voir vaultQuery.ts).
 export type McpSearchHit = { relPath: string; snippet?: string; relaxed?: boolean };
 
 type JsonRpcRequest = { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean };
 
-export const MCP_TOOLS = [
+export type McpToolSchema = {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+};
+
+const VAULT_PROP = {
+  type: 'string',
+  description: 'Optionnel : nom ou identifiant du coffre autorisé (défaut : coffre actif s’il est autorisé). Voir list_vaults.',
+};
+
+export const MCP_TOOLS: McpToolSchema[] = [
   {
     name: 'list_files',
     description:
-      'Liste les fichiers du coffre 123Ecriture accessibles à l’IA (chemins relatifs). Optionnel : un dossier de départ. ' +
-      'Si le coffre est grand, renvoie la vue par dossiers (avec le nombre de fichiers) : relance avec un dossier pour entrer dedans.',
+      'Liste les fichiers d’un coffre 123Ecriture accessibles à l’IA (chemins relatifs). Optionnel : un dossier de départ, la profondeur et le coffre.',
     inputSchema: {
       type: 'object',
       properties: {
+        vault: VAULT_PROP,
         folder: { type: 'string', description: 'Dossier relatif, ex. « Projets/Roman ». Vide = tout.' },
         depth: { type: 'number', description: 'Niveaux de sous-dossiers à montrer (1 à 3) : arborescence compacte, plafonnée.' },
+        limit: { type: 'number', description: 'Nombre maximum d’entrées renvoyées.' },
       },
     },
   },
   {
     name: 'read_file',
-    description: 'Lit le contenu texte (Markdown) d’un fichier du coffre 123Ecriture.',
+    description: 'Lit le contenu texte (Markdown ou texte) d’un fichier d’un coffre 123Ecriture, avec pagination optionnelle (offset, limit).',
     inputSchema: {
       type: 'object',
       properties: {
+        vault: VAULT_PROP,
         path: { type: 'string', description: 'Chemin relatif, ex. « Projets/Roman/Chapitre 1.md ».' },
-        offset: { type: 'number', description: 'Reprendre la lecture à ce nombre de caractères (suite d’une note tronquée).' },
+        offset: { type: 'number', description: 'Reprendre la lecture à ce nombre de caractères (suite d’une note longue).' },
+        limit: { type: 'number', description: 'Nombre maximum de caractères à lire à partir d’offset.' },
       },
       required: ['path'],
     },
@@ -111,13 +172,160 @@ export const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Texte à chercher.' },
+        vault: VAULT_PROP,
+        query: { type: 'string', description: 'Texte ou requête à chercher.' },
         limit: { type: 'number', description: 'Nombre maximum de résultats (défaut 20, max 100).' },
       },
       required: ['query'],
     },
   },
 ];
+
+export const MCP_VAULT_LIST_TOOL: McpToolSchema = {
+  name: 'list_vaults',
+  description: 'Liste les coffres 123Ecriture explicitement autorisés pour l’IA (identifiant, nom et coffre actif).',
+  inputSchema: {
+    type: 'object',
+    properties: {},
+  },
+};
+
+export const MCP_INDEX_TOOLS: Record<keyof McpVaultIndexOps, McpToolSchema> = {
+  listTasks: {
+    name: 'list_tasks',
+    description: 'Liste les tâches d’un coffre autorisé (filtrables par statut, liste, échéance ou mot-clé).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vault: VAULT_PROP,
+        status: { type: 'string', enum: ['open', 'done', 'all'], description: 'Statut : open (défaut), done, all.' },
+        list: { type: 'string', description: 'Nom de la liste de tâches.' },
+        query: { type: 'string', description: 'Mot-clé dans le titre ou la description.' },
+        due: { type: 'string', enum: ['overdue', 'today', 'week', 'none', 'any'], description: 'Filtre d’échéance.' },
+        limit: { type: 'number', description: 'Nombre maximum de résultats (défaut 50).' },
+      },
+    },
+  },
+  listEvents: {
+    name: 'list_events',
+    description: 'Liste les évènements du calendrier d’un coffre autorisé sur une période.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vault: VAULT_PROP,
+        period: { type: 'string', enum: ['today', 'tomorrow', 'week', 'next_week', 'month', 'next_7_days'], description: 'Période rapide.' },
+        from: { type: 'string', description: 'Date de début YYYY-MM-DD.' },
+        to: { type: 'string', description: 'Date de fin YYYY-MM-DD.' },
+        query: { type: 'string', description: 'Mot-clé dans le titre ou les notes.' },
+        limit: { type: 'number', description: 'Nombre maximum de résultats (défaut 50).' },
+      },
+    },
+  },
+  listProperties: {
+    name: 'list_properties',
+    description: 'Liste les définitions de propriétés du coffre autorisé et, en option, les valeurs utilisées dans les notes visibles.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vault: VAULT_PROP,
+        includeValues: { type: 'boolean', description: 'Si true, inclut un résumé des valeurs trouvées dans les notes visibles.' },
+      },
+    },
+  },
+  listOccurrences: {
+    name: 'list_occurrences',
+    description: 'Liste les occurrences (glossaire/termes suivis) d’un coffre autorisé, ou cherche les notes visibles contenant un mot donné.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vault: VAULT_PROP,
+        word: { type: 'string', description: 'Optionnel : mot exact à rechercher dans les notes visibles.' },
+      },
+    },
+  },
+  graphInfo: {
+    name: 'graph_info',
+    description: 'Explore le graphe des liens [[...]] entre notes visibles d’un coffre autorisé (liens, voisins, top connectées, orphelines).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vault: VAULT_PROP,
+        mode: { type: 'string', enum: ['links', 'neighbors', 'top', 'orphans'], description: 'Type d’analyse (défaut : top).' },
+        path: { type: 'string', description: 'Chemin relatif de la note (requis pour links / neighbors).' },
+        depth: { type: 'number', description: 'Profondeur des voisins (1 ou 2).' },
+        limit: { type: 'number', description: 'Nombre maximum de résultats (défaut 30).' },
+      },
+    },
+  },
+};
+
+export const MCP_WRITE_TOOLS: McpToolSchema[] = [
+  {
+    name: 'create_file',
+    description: 'Crée un nouveau fichier dans un coffre autorisé. Passe par confirmation utilisateur si la politique est « ask ».',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vault: VAULT_PROP,
+        path: { type: 'string', description: 'Chemin relatif du nouveau fichier (ex. « Notes/Idée.md »).' },
+        content: { type: 'string', description: 'Contenu texte initial du fichier.' },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    name: 'edit_file',
+    description: 'Modifie un fichier existant dans un coffre autorisé (replace, append ou prepend). Passe par confirmation si la politique est « ask ».',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vault: VAULT_PROP,
+        path: { type: 'string', description: 'Chemin relatif du fichier à modifier.' },
+        content: { type: 'string', description: 'Nouveau contenu ou texte à ajouter.' },
+        mode: { type: 'string', enum: ['replace', 'append', 'prepend'], description: 'Mode de modification (défaut : replace).' },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    name: 'move_file',
+    description: 'Renomme ou déplace un fichier dans un coffre autorisé. Passe par confirmation si la politique est « ask ».',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vault: VAULT_PROP,
+        path: { type: 'string', description: 'Chemin relatif actuel du fichier.' },
+        destPath: { type: 'string', description: 'Nouveau chemin relatif dans le même coffre.' },
+      },
+      required: ['path', 'destPath'],
+    },
+  },
+  {
+    name: 'delete_file',
+    description: 'Supprime un fichier vers la corbeille (.trash) d’un coffre autorisé. Passe par confirmation si la politique est « ask ».',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vault: VAULT_PROP,
+        path: { type: 'string', description: 'Chemin relatif du fichier à placer dans la corbeille.' },
+      },
+      required: ['path'],
+    },
+  },
+];
+
+export function mcpToolsForDeps(deps: McpDeps): McpToolSchema[] {
+  const tools: McpToolSchema[] = [];
+  if (deps.listVaults || deps.resolveVault) tools.push(MCP_VAULT_LIST_TOOL);
+  tools.push(...MCP_TOOLS);
+  if (deps.index?.listTasks) tools.push(MCP_INDEX_TOOLS.listTasks);
+  if (deps.index?.listEvents) tools.push(MCP_INDEX_TOOLS.listEvents);
+  if (deps.index?.listProperties) tools.push(MCP_INDEX_TOOLS.listProperties);
+  if (deps.index?.listOccurrences) tools.push(MCP_INDEX_TOOLS.listOccurrences);
+  if (deps.index?.graphInfo) tools.push(MCP_INDEX_TOOLS.graphInfo);
+  if (deps.write || deps.queueWrite) tools.push(...MCP_WRITE_TOOLS);
+  return tools;
+}
 
 function text(t: string, isError = false): ToolResult {
   return isError ? { content: [{ type: 'text', text: t }], isError: true } : { content: [{ type: 'text', text: t }] };
@@ -135,30 +343,25 @@ function snippetAround(content: string, index: number, length: number): string {
 
 //////// Trace d'un appel (pour la « démarche » d'Ellie) /////////////////////
 
-// Ce que l'app montre à l'utilisatrice d'un appel d'outil : chemins et
-// métadonnées SEULEMENT, jamais le contenu d'une note. Non transmis aux
-// clients MCP (handleMcpMessage ne renvoie que `result`).
 export type McpTraceEntry = { path: string; folder?: boolean; info?: string };
 export type McpDenialKind = 'locked' | 'outside' | 'permission' | 'disabled' | 'other';
 export type McpTrace = {
   tool: string;
-  // Dossier listé ou note lue (chemin réel, éventuellement corrigé).
+  vault?: string;
   path?: string;
-  // Chemin tel que demandé, s'il a été corrigé (apostrophe, casse, .md).
   correctedFrom?: string;
   query?: string;
   depth?: number;
   entries?: McpTraceEntry[];
-  // Nombre d'éléments / résultats renvoyés (peut dépasser `entries`, plafonné).
   total?: number;
   folders?: number;
   notes?: number;
-  // Éléments cachés à l'IA (verrous, dossiers non autorisés) dans ce dossier.
   hidden?: number;
   chars?: number;
   truncated?: boolean;
   relaxed?: boolean;
   notFound?: boolean;
+  pendingId?: string;
   denied?: { kind: McpDenialKind; reason: string };
 };
 export type McpToolRun = { result: ToolResult; trace: McpTrace };
@@ -167,7 +370,6 @@ export const TRACE_ENTRIES_MAX = 60;
 export const MAX_LIST_DEPTH = MAX_TREE_DEPTH;
 
 export function denialKind(reason: string): McpDenialKind {
-  // « hors des dossiers autorisés » d'abord, ancré : sa liste de dossiers autorisés peut contenir n'importe quel mot.
   if (/^« [^»]*» est hors des dossiers autorisés\./.test(reason)) return 'outside';
   if (/verrouillé/i.test(reason)) return 'locked';
   if (/désactivée/i.test(reason)) return 'disabled';
@@ -180,38 +382,231 @@ export async function runVaultAiTool(name: string, args: Record<string, unknown>
 }
 
 export async function runVaultAiToolDetailed(name: string, args: Record<string, unknown>, deps: McpDeps): Promise<McpToolRun> {
-  const { settings, locked } = await deps.load();
-  const at = (deps.now ?? (() => new Date()))().toISOString();
+  if (deps.callGatewayTool) {
+    return deps.callGatewayTool(name, args);
+  }
+
+  // Outil multi-coffres : liste uniquement les coffres explicitement autorisés.
+  if (name === 'list_vaults') {
+    const { settings } = await deps.load();
+    const at = (deps.now ?? (() => new Date()))().toISOString();
+    if (!settings.enabled) {
+      const reason = 'Passerelle IA désactivée.';
+      deps.log({ at, action: 'read', path: 'list_vaults', decision: 'deny', reason, ...(deps.client ? { client: deps.client } : {}) });
+      return { result: text(`Refusé : ${reason}`, true), trace: { tool: name, denied: { kind: 'disabled', reason } } };
+    }
+    const vaults = deps.listVaults ? await deps.listVaults() : [];
+    deps.log({ at, action: 'read', path: 'list_vaults', decision: 'allow', reason: `${vaults.length} coffre(s) autorisé(s).`, ...(deps.client ? { client: deps.client } : {}) });
+    if (vaults.length === 0) {
+      return {
+        result: text('Aucun coffre n’est actuellement autorisé pour l’IA. Active au moins un coffre dans Paramètres → 🤖 IA / Passerelle.'),
+        trace: { tool: name, total: 0 },
+      };
+    }
+    const body = vaults
+      .map((v) => `- ${v.name}${v.active ? ' (actif)' : ''} [id: ${v.id}]`)
+      .join('\n');
+    return {
+      result: text(body),
+      trace: { tool: name, total: vaults.length, entries: vaults.slice(0, TRACE_ENTRIES_MAX).map((v) => ({ path: v.name, info: v.active ? 'actif' : undefined })) },
+    };
+  }
+
+  // Résolution multi-coffres : si resolveVault est fourni, cible le coffre demandé sans changer le coffre actif.
+  let activeDeps = deps;
+  let targetVaultId = deps.vaultId ?? 'default';
+  let targetVaultName = deps.vaultName;
+  if (deps.resolveVault) {
+    const vaultArg = str(args.vault).trim() || undefined;
+    const resolved = await deps.resolveVault(vaultArg);
+    if ('error' in resolved) {
+      const at = (deps.now ?? (() => new Date()))().toISOString();
+      deps.log({
+        at,
+        action: 'read',
+        path: vaultArg ? `coffre : ${vaultArg}` : 'coffre actif',
+        decision: 'deny',
+        reason: resolved.error,
+        ...(deps.client ? { client: deps.client } : {}),
+      });
+      return {
+        result: text(`Refusé : ${resolved.error}`, true),
+        trace: { tool: name, vault: vaultArg, denied: { kind: denialKind(resolved.error), reason: resolved.error } },
+      };
+    }
+    activeDeps = resolved.deps;
+    targetVaultId = resolved.id;
+    targetVaultName = resolved.name;
+  }
+
+  const { settings, locked } = await activeDeps.load();
+  const at = (activeDeps.now ?? (() => new Date()))().toISOString();
   const log = (action: AiJournalEntry['action'], path: string, decision: AiJournalEntry['decision'], reason: string) =>
-    deps.log({ at, action, path, decision, reason, ...(deps.client ? { client: deps.client } : {}) });
+    activeDeps.log({
+      at,
+      action,
+      path,
+      decision,
+      reason,
+      ...(activeDeps.client ? { client: activeDeps.client } : {}),
+      ...(targetVaultName ? { vault: targetVaultName } : {}),
+    });
   const denied = (trace: McpTrace, reason: string): McpToolRun => ({
     result: text(`Refusé : ${reason}`, true),
-    trace: { ...trace, denied: { kind: denialKind(reason), reason } },
+    trace: { ...trace, ...(targetVaultName ? { vault: targetVaultName } : {}), denied: { kind: denialKind(reason), reason } },
   });
   const toEntries = (items: McpTraceEntry[]) => items.slice(0, TRACE_ENTRIES_MAX);
+
+  // Outils d'index multi-coffres (tâches, calendrier, propriétés, occurrences, graphe).
+  const indexMap: Record<string, { fn?: (a: Record<string, unknown>) => Promise<string>; action: AiAction; requiresFullVault?: boolean }> = {
+    list_tasks: { fn: activeDeps.index?.listTasks, action: 'read', requiresFullVault: true },
+    list_events: { fn: activeDeps.index?.listEvents, action: 'read', requiresFullVault: true },
+    list_properties: { fn: activeDeps.index?.listProperties, action: 'read' },
+    list_occurrences: { fn: activeDeps.index?.listOccurrences, action: 'read' },
+    graph_info: { fn: activeDeps.index?.graphInfo, action: 'read' },
+  };
+  if (name in indexMap) {
+    const spec = indexMap[name];
+    const base: McpTrace = { tool: name, ...(targetVaultName ? { vault: targetVaultName } : {}) };
+    if (!spec.fn) return { result: text(`Outil « ${name} » indisponible dans ce contexte.`, true), trace: base };
+    const d = decideAiAction(settings, locked, { action: spec.action, path: '' });
+    if (d.decision !== 'allow') {
+      log(spec.action, name, d.decision, d.reason);
+      return denied(base, d.reason);
+    }
+    if (spec.requiresFullVault && settings.allowedFolders.length > 0) {
+      const reason = 'Indisponible lorsque des dossiers autorisés restreignent le coffre.';
+      log(spec.action, name, 'deny', reason);
+      return denied(base, reason);
+    }
+    const output = await spec.fn(args);
+    log(spec.action, name, 'allow', 'Consulté.');
+    return { result: text(output), trace: base };
+  }
+
+  // Outils d'écriture sécurisés (create_file, edit_file, move_file, delete_file).
+  if (name === 'create_file' || name === 'edit_file' || name === 'move_file' || name === 'delete_file') {
+    const actionMap: Record<string, 'create' | 'edit' | 'move' | 'delete'> = {
+      create_file: 'create',
+      edit_file: 'edit',
+      move_file: 'move',
+      delete_file: 'delete',
+    };
+    const action = actionMap[name];
+    const reqPath = str(args.path).replace(/\\/g, '/').replace(/^\/+/, '');
+    const destPath = name === 'move_file' ? str(args.destPath).replace(/\\/g, '/').replace(/^\/+/, '') : undefined;
+    const base: McpTrace = { tool: name, path: reqPath, ...(targetVaultName ? { vault: targetVaultName } : {}) };
+
+    if (!reqPath) {
+      const reason = 'Paramètre « path » manquant.';
+      log(action, '', 'deny', reason);
+      return denied(base, reason);
+    }
+    if (name === 'move_file' && !destPath) {
+      const reason = 'Paramètre « destPath » manquant.';
+      log(action, reqPath, 'deny', reason);
+      return denied(base, reason);
+    }
+    if ((name === 'create_file' || name === 'edit_file') && typeof args.content !== 'string') {
+      const reason = 'Paramètre « content » manquant.';
+      log(action, reqPath, 'deny', reason);
+      return denied(base, reason);
+    }
+
+    const d = decideAiAction(settings, locked, {
+      action,
+      path: reqPath,
+      ...(destPath !== undefined ? { destPath } : {}),
+    });
+
+    if (d.decision === 'deny') {
+      log(action, destPath ? `${reqPath} → ${destPath}` : reqPath, 'deny', d.reason);
+      return denied(base, d.reason);
+    }
+
+    const rawMode = str(args.mode);
+    const editMode: AiEditMode = rawMode === 'append' || rawMode === 'prepend' ? rawMode : 'replace';
+    const operation: AiWriteOperation =
+      name === 'create_file'
+        ? { kind: 'create', path: reqPath, content: args.content as string }
+        : name === 'edit_file'
+          ? { kind: 'edit', path: reqPath, content: args.content as string, mode: editMode }
+          : name === 'move_file'
+            ? { kind: 'move', path: reqPath, destPath: destPath ?? '' }
+            : { kind: 'delete', path: reqPath };
+
+    if (d.decision === 'ask') {
+      if (!activeDeps.queueWrite) {
+        log(action, reqPath, 'ask', d.reason);
+        return denied(base, d.reason);
+      }
+      const pending = await activeDeps.queueWrite(operation, {
+        vaultId: targetVaultId,
+        vaultName: targetVaultName ?? 'Coffre actif',
+        client: activeDeps.client,
+      });
+      log(action, destPath ? `${reqPath} → ${destPath}` : reqPath, 'ask', `En attente de confirmation (${pending.id}).`);
+      return {
+        result: text(
+          `⏳ Confirmation requise (demande #${pending.id}) dans le coffre « ${pending.vaultName} ».\n` +
+            `${pending.preview}\n` +
+            `L’utilisatrice peut Accepter ou Refuser cette modification dans Paramètres → 🤖 IA / Passerelle.`,
+        ),
+        trace: { ...base, pendingId: pending.id },
+      };
+    }
+
+    // d.decision === 'allow'
+    if (!activeDeps.write) {
+      const reason = 'Écriture indisponible dans ce contexte.';
+      log(action, reqPath, 'deny', reason);
+      return denied(base, reason);
+    }
+    try {
+      if (operation.kind === 'create') await activeDeps.write.createFile(operation.path, operation.content);
+      else if (operation.kind === 'edit') await activeDeps.write.editFile(operation.path, operation.content, operation.mode);
+      else if (operation.kind === 'move') await activeDeps.write.moveFile(operation.path, operation.destPath);
+      else await activeDeps.write.deleteFile(operation.path);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      log(action, reqPath, 'deny', `Échec : ${msg}`);
+      return { result: text(`Erreur d’écriture : ${msg}`, true), trace: base };
+    }
+    const summary =
+      operation.kind === 'create'
+        ? `Fichier créé : ${operation.path}`
+        : operation.kind === 'edit'
+          ? `Fichier modifié (${operation.mode}) : ${operation.path}`
+          : operation.kind === 'move'
+            ? `Fichier déplacé : ${operation.path} → ${operation.destPath}`
+            : `Fichier déplacé vers la corbeille : ${operation.path}`;
+    log(action, destPath ? `${reqPath} → ${destPath}` : reqPath, 'allow', summary);
+    return { result: text(`✅ ${summary}`), trace: base };
+  }
 
   if (name === 'list_files' || name === 'search') {
     const action = name === 'list_files' ? 'read' : 'search';
     const folder = name === 'list_files' ? str(args.folder) : '';
     const query = name === 'search' ? str(args.query).trim() : '';
     const label = name === 'search' ? `recherche : ${query}` : folder;
-    const base: McpTrace = name === 'search' ? { tool: name, query } : { tool: name, path: normalizeFolderArg(folder) };
+    const base: McpTrace =
+      name === 'search'
+        ? { tool: name, query, ...(targetVaultName ? { vault: targetVaultName } : {}) }
+        : { tool: name, path: normalizeFolderArg(folder), ...(targetVaultName ? { vault: targetVaultName } : {}) };
     const d = decideAiAction(settings, locked, { action, path: folder });
     if (d.decision !== 'allow') {
       log(action, label, d.decision, d.reason);
       return denied(base, d.reason);
     }
-    // Les résultats sont filtrés par la permission « Lire » : si elle n'est
-    // pas accordée, tout serait masqué en silence (« Aucun résultat » trompeur).
     const readable = decideAiAction(settings, locked, { action: 'read', path: '' });
     if (readable.decision !== 'allow') {
       log(action, label, readable.decision, readable.reason);
       return denied(base, readable.reason);
     }
     if (name === 'search' && !query) return { result: text('Paramètre « query » manquant.', true), trace: base };
-    if (name === 'search' && deps.search) {
+    if (name === 'search' && activeDeps.search) {
       const wanted = Math.min(100, Math.max(1, Number(args.limit) || 20));
-      const found = (await deps.search(query, wanted * 3)).filter((h) => isVisibleToAi(settings, locked, h.relPath)).slice(0, wanted);
+      const found = (await activeDeps.search(query, wanted * 3)).filter((h) => isVisibleToAi(settings, locked, h.relPath)).slice(0, wanted);
       log('search', label, 'allow', `${found.length} résultat(s).`);
       const trace: McpTrace = {
         ...base,
@@ -223,19 +618,19 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
       const body = found.map((h) => `${h.relPath}\n  ${h.snippet || '(nom du fichier)'}`).join('\n');
       return { result: text(trace.relaxed ? `${RELAXED_NOTICE}\n${body}` : body), trace };
     }
-    const everything = await deps.listFiles();
+    const everything = await activeDeps.listFiles();
     const under = everything.filter((p) => isUnderFolder(folder, p));
     const visible = under.filter((p) => isVisibleToAi(settings, locked, p)).sort();
     if (name === 'list_files') {
-      const cap = deps.maxListed ?? MAX_LIST;
+      const limitArg = Math.floor(Number(args.limit));
+      const cap = limitArg >= 1 ? Math.min(MAX_LIST, limitArg) : activeDeps.maxListed ?? MAX_LIST;
       const depthArg = Math.floor(Number(args.depth));
-      const depth = depthArg >= 1 ? Math.min(MAX_TREE_DEPTH, depthArg) : deps.listDepthDefault;
+      const depth = depthArg >= 1 ? Math.min(MAX_TREE_DEPTH, depthArg) : activeDeps.listDepthDefault;
       const hidden = under.length - visible.length;
       const folderKey = foldLoose(normalizeFolderArg(folder));
       const isFileArg = visible.length === 1 && foldLoose(visible[0]) === folderKey;
       if ((visible.length === 0 || isFileArg) && folder.trim()) {
         const all = everything.filter((p) => isVisibleToAi(settings, locked, p));
-        // Une NOTE donnée à la place d'un dossier : le dire, plutôt que « introuvable ».
         const asFile = resolveLoosePath(folder, all).match;
         if (asFile) {
           log('read', label, 'allow', 'Chemin d’une note, pas d’un dossier.');
@@ -255,8 +650,6 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
           trace: { ...base, notFound: true, hidden, entries: toEntries(near.map((n) => ({ path: n, folder: true }))), total: near.length },
         };
       }
-      // Chemin RÉEL du dossier dans le coffre (jamais la graphie écrite par l'IA : apostrophe,
-      // emoji sans U+FE0F, casse…) pour le journal, la trace et l'intitulé de la liste.
       const askedFolder = normalizeFolderArg(folder);
       const segCount = askedFolder.split('/').filter(Boolean).length;
       const prefixes = new Set(visible.map((p) => p.split('/').slice(0, segCount).join('/')));
@@ -264,7 +657,6 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
       const baseReal: McpTrace = { ...base, path: realFolder, ...(realFolder !== askedFolder ? { correctedFrom: askedFolder } : {}) };
       log('read', realFolder, 'allow', `${visible.length} fichier(s) listé(s).`);
       if (depth !== undefined) {
-        // Arborescence compacte (Ellie) : dossiers puis fichiers, plafonnée.
         const items = treeOf(realFolder, visible, depth);
         const folders = items.filter((i) => i.folder).length;
         const notes = items.filter((i) => !i.folder && isNotePath(i.path)).length;
@@ -282,8 +674,6 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
           },
         };
       }
-      // Trop de fichiers : une liste à plat tronquée cacherait des dossiers
-      // entiers (tri alphabétique). On montre l'arborescence de ce niveau.
       const ov = overviewOf(realFolder, visible);
       const trace: McpTrace = {
         ...baseReal,
@@ -305,14 +695,13 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
       if (cached !== undefined) return cached;
       let content = '';
       try {
-        content = await deps.readFile(p);
+        content = await activeDeps.readFile(p);
       } catch {
         content = '';
       }
       contents.set(p, content);
       return content;
     };
-    // Recherche d'UN texte dans les noms (chemin) puis les contenus.
     const scan = async (needleRaw: string, max: number): Promise<{ path: string; line: string }[]> => {
       const needle = foldLoose(needleRaw);
       const out: { path: string; line: string }[] = [];
@@ -324,7 +713,6 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
         }
         const content = await contentOf(p);
         const i = foldLoose(content).indexOf(needle);
-        // Le repli peut changer les longueurs (NFD) : extrait approché.
         if (i >= 0) out.push({ path: p, line: snippetAround(content, Math.min(i, content.length), needle.length) });
       }
       return out;
@@ -351,7 +739,7 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
 
   if (name === 'read_file') {
     const asked = str(args.path).replace(/\\/g, '/').replace(/^\/+/, '');
-    const base: McpTrace = { tool: name, path: asked };
+    const base: McpTrace = { tool: name, path: asked, ...(targetVaultName ? { vault: targetVaultName } : {}) };
     const d = decideAiAction(settings, locked, { action: 'read', path: asked });
     if (d.decision !== 'allow' || !asked) {
       const reason = asked ? d.reason : 'Paramètre « path » manquant.';
@@ -361,14 +749,12 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
     let path = asked;
     let content: string | null = null;
     try {
-      content = await deps.readFile(path);
+      content = await activeDeps.readFile(path);
     } catch {
       content = null;
     }
     if (content === null) {
-      // Chemin approximatif (apostrophe droite, casse, accents, « .md » oublié) :
-      // on retrouve la vraie note, sinon on propose les plus proches.
-      const visibleFiles = (await deps.listFiles()).filter((p) => isVisibleToAi(settings, locked, p));
+      const visibleFiles = (await activeDeps.listFiles()).filter((p) => isVisibleToAi(settings, locked, p));
       const { match, near } = resolveLoosePath(asked, visibleFiles);
       if (match) {
         const again = decideAiAction(settings, locked, { action: 'read', path: match });
@@ -377,7 +763,7 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
           return denied({ tool: name, path: match, correctedFrom: asked }, again.reason);
         }
         try {
-          content = await deps.readFile(match);
+          content = await activeDeps.readFile(match);
           path = match;
         } catch {
           content = null;
@@ -400,7 +786,9 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
       log('read', path, 'deny', 'Fichier binaire.');
       return { result: text('Fichier binaire : lecture refusée.', true), trace: { ...base, path } };
     }
-    const maxChars = deps.maxReadChars ?? MCP_MAX_READ_BYTES;
+    const defaultMax = activeDeps.maxReadChars ?? MCP_MAX_READ_BYTES;
+    const limitArg = Math.floor(Number(args.limit));
+    const maxChars = limitArg >= 1 ? Math.min(MCP_MAX_READ_BYTES, limitArg) : defaultMax;
     const offset = Math.max(0, Math.floor(Number(args.offset)) || 0);
     const end = offset + maxChars;
     const truncated = content.length > end;
@@ -428,14 +816,14 @@ export async function handleMcpMessage(msg: JsonRpcRequest, deps: McpDeps): Prom
       return ok({
         protocolVersion: str(msg.params?.protocolVersion) || MCP_PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: '123ecriture', version: '1.0.0' },
+        serverInfo: { name: '123ecriture', version: '1.1.0' },
         instructions:
-          'Accès en LECTURE SEULE au coffre de notes 123Ecriture. Utilise list_files, search puis read_file. Les dossiers verrouillés sont invisibles.',
+          'Passerelle unifiée multi-coffres 123Ecriture. Commence par list_vaults pour voir les coffres autorisés, puis utilise list_files, search, read_file, list_tasks, list_events, list_properties, list_occurrences, graph_info et les outils d’écriture selon les autorisations. Les dossiers verrouillés sont toujours inaccessibles.',
       });
     case 'ping':
       return ok({});
     case 'tools/list':
-      return ok({ tools: MCP_TOOLS });
+      return ok({ tools: mcpToolsForDeps(deps) });
     case 'tools/call': {
       const name = str(msg.params?.name);
       const args = (msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {}) as Record<
@@ -454,13 +842,18 @@ export async function handleMcpMessage(msg: JsonRpcRequest, deps: McpDeps): Prom
   }
 }
 
-// Origine d'un navigateur : seules les pages locales sont admises (protection
-// contre le « DNS rebinding » — une page web qui viserait 127.0.0.1).
-export function isAllowedOrigin(origin: string | undefined): boolean {
+// Origine d'un navigateur : seules les pages locales (et IP LAN autorisées si
+// le mode réseau local est actif) sont admises (protection DNS rebinding).
+export function isAllowedOrigin(origin: string | undefined, allowedLanIps?: readonly string[]): boolean {
   if (!origin) return true;
   try {
     const host = new URL(origin).hostname;
-    return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
+    if (host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1') return true;
+    if (allowedLanIps && allowedLanIps.length > 0) {
+      const normHost = normalizeIpAddress(host);
+      if (normHost && allowedLanIps.some((ip) => normalizeIpAddress(ip) === normHost)) return true;
+    }
+    return false;
   } catch {
     return false;
   }

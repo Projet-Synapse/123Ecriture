@@ -244,3 +244,17 @@ contextBridge.exposeInMainWorld('ellie', {
   },
   abort: (id: string) => ipcRenderer.send('ellie:abort', id),
 });
+
+contextBridge.exposeInMainWorld('aiGateway', {
+  status: () => ipcRenderer.invoke('ai-gateway:status'),
+  listPending: () => ipcRenderer.invoke('ai-gateway:list-pending'),
+  approve: (id: string) => ipcRenderer.invoke('ai-gateway:approve', id),
+  reject: (id: string) => ipcRenderer.invoke('ai-gateway:reject', id),
+  callTool: (name: string, args: Record<string, unknown>, client?: string) =>
+    ipcRenderer.invoke('ai-gateway:call-tool', name, args, client),
+  onPendingChanged: (callback: (pending: unknown) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, pending: unknown) => callback(pending);
+    ipcRenderer.on('ai-gateway:pending-changed', handler);
+    return () => ipcRenderer.removeListener('ai-gateway:pending-changed', handler);
+  },
+});

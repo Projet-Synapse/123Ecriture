@@ -1,28 +1,66 @@
-// ✒️ 123ECRITURE — lib/ai/ellieVault.ts — accès coffre + journal pour le chat Ellie
+// ✒️ 123ECRITURE — lib/ai/ellieVault.ts — accès coffre unifié + journal pour le chat Ellie
 //////////////////////////////////////////////////////////////////////////////
 //
-// Construit les `McpDeps` du renderer (window.vault) pour qu'Ellie passe
-// par la même logique que la passerelle (runVaultAiTool). Le journal est
-// écrit dans `.123ecriture/ai-journal.json`, en chaîne (pas d'écriture
-// concurrente).
+// Construit les \`McpDeps\` du renderer pour qu'Ellie passe par la même
+// passerelle unifiée multi-coffres que le serveur MCP :
+//   • sur Desktop : délègue directement à \`window.aiGateway.callTool\`
+//     (multi-coffres, searchEngine complet, propriétés, occurrences, tâches,
+//     calendrier, graphe et file de confirmation partagée) ;
+//   • sur Mobile / Web : repli autonome sur \`window.vault\` (aucun import
+//     Node/Electron), avec limites relevées et file de confirmation locale.
 //
 //////////////////////////////////////////////////////////////////////////////
 
 import type { GraphGroup } from '../graph/graphGroups';
 import { searchVault, type VaultSearchSource } from '../search/vaultSearch';
 import { AI_JOURNAL_PATH, appendAiJournal, isVisibleToAi, parseAiJournal, type AiGatewaySettings, type AiJournalEntry } from './aiPolicy';
+import { AiWriteQueue, type AiEditMode, type AiWriteOperation } from './aiWriteQueue';
 import type { McpDeps, McpSearchHit } from './mcpCore';
 import { relaxedWords, shouldRelax } from './vaultQuery';
 
-// Petit modèle local : un contexte de 8 192 jetons (ellieClient.ts,
-// ELLIE_NUM_CTX), soit ~24 000 caractères en tout. Une note lue par Ellie est
-// tronquée bien avant le plafond de la passerelle (la suite se lit avec
-// `offset`), et une arborescence ne dépasse pas 80 lignes.
-export const ELLIE_TOOL_READ_MAX_CHARS = 8_000;
-export const ELLIE_TOOL_LIST_MAX = 80;
-// list_files montre par défaut le contenu IMMÉDIAT d'un dossier (dossiers puis
-// notes) ; `depth` (jusqu'à 3) descend dans les sous-dossiers.
-export const ELLIE_LIST_DEFAULT_DEPTH = 1;
+// Limites relevées : lecture confortable par tranches (avec offset/limit),
+// arborescence étendue et profondeur 2 par défaut.
+export const ELLIE_TOOL_READ_MAX_CHARS = 32_000;
+export const ELLIE_TOOL_LIST_MAX = 500;
+export const ELLIE_LIST_DEFAULT_DEPTH = 2;
+
+// File de confirmation locale utilisée uniquement hors Desktop (Mobile / Web).
+export const rendererWriteQueue = new AiWriteQueue();
+
+export async function executeRendererWrite(op: AiWriteOperation): Promise<void> {
+  const vault = typeof window !== 'undefined' ? window.vault : undefined;
+  if (!vault) throw new Error('Coffre indisponible.');
+  if (op.kind === 'create') {
+    if (!vault.writeNote) throw new Error('Création de fichier indisponible ici.');
+    try {
+      await vault.readNote(op.path);
+      throw new Error('Le fichier existe déjà : « ' + op.path + ' ». Utilise edit_file pour le modifier.');
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('Le fichier existe déjà')) throw err;
+    }
+    await vault.writeNote(op.path, op.content);
+    return;
+  }
+  if (op.kind === 'edit') {
+    if (!vault.readNote || !vault.writeNote) throw new Error('Modification de fichier indisponible ici.');
+    const existing = await vault.readNote(op.path);
+    const next =
+      op.mode === 'append'
+        ? existing + (existing.endsWith('\n') || !existing ? '' : '\n') + op.content
+        : op.mode === 'prepend'
+          ? op.content + (op.content.endsWith('\n') || !existing ? '' : '\n') + existing
+          : op.content;
+    await vault.writeNote(op.path, next);
+    return;
+  }
+  if (op.kind === 'move') {
+    if (!vault.setPath) throw new Error('Déplacement de fichier indisponible ici.');
+    await vault.setPath(op.path, op.destPath);
+    return;
+  }
+  if (!vault.delete) throw new Error('Suppression de fichier indisponible ici.');
+  await vault.delete(op.path, { silent: true });
+}
 
 export function flattenVaultFiles(tree: VaultTreeNode[]): string[] {
   const out: string[] = [];
@@ -54,13 +92,6 @@ export function filterVisibleTree(
   return out;
 }
 
-// Recherche du coffre (la même que la boîte de recherche, syntaxe façon
-// Obsidian — lib/search/vaultSearch.ts) limitée aux notes visibles pour l'IA.
-//   • Les DOSSIERS dont le nom correspond sont renvoyés aussi (« l'homme
-//     volant » → le dossier), pour qu'Ellie voie la structure.
-//   • Si une requête de plusieurs mots ne donne rien (la recherche exige
-//     TOUS les mots dans la même note), repli automatique mot par mot : les
-//     notes contenant le plus de mots d'abord (`relaxed: true`).
 export function createEllieVaultSearch(
   load: () => Promise<{ settings: AiGatewaySettings; locked: string[] }>,
   source: Pick<VaultSearchSource, 'listTree' | 'readNote'>,
@@ -91,7 +122,7 @@ export function createEllieVaultSearch(
     return [...score.values()]
       .sort((a, b) => b.n - a.n)
       .slice(0, limit)
-      .map(({ n, hit }) => ({ ...hit, relaxed: true, snippet: `${hit.snippet ?? ''} [${n} mot${n > 1 ? 's' : ''} sur ${relaxedWords(query).length}]`.trim() }));
+      .map(({ n, hit }) => ({ ...hit, relaxed: true, snippet: ((hit.snippet ?? '') + ' [' + n + ' mot' + (n > 1 ? 's' : '') + ' sur ' + relaxedWords(query).length + ']').trim() }));
   };
 }
 
@@ -108,7 +139,7 @@ export function appendEllieJournal(entry: AiJournalEntry): void {
       } catch {
         current = [];
       }
-      await vault.writeNote(AI_JOURNAL_PATH, `${JSON.stringify(appendAiJournal(current, entry), null, 2)}\n`);
+      await vault.writeNote(AI_JOURNAL_PATH, JSON.stringify(appendAiJournal(current, entry), null, 2) + '\n');
     })
     .catch(() => undefined);
 }
@@ -119,8 +150,16 @@ export function createRendererEllieVault(
   // Groupes de couleur de la vue graphique (préférences), pour graph_group.
   graphGroups?: () => GraphGroup[],
 ): McpDeps {
+  const desktopGateway = typeof window !== 'undefined' ? window.aiGateway : undefined;
+
   return {
     load,
+    ...(desktopGateway
+      ? {
+          callGatewayTool: (name, args) => desktopGateway.callTool(name, args, client),
+          listVaults: async () => [],
+        }
+      : {}),
     sources: {
       readConfig: async (relPath) => {
         const vault = typeof window !== 'undefined' ? window.vault : undefined;
@@ -165,5 +204,12 @@ export function createRendererEllieVault(
       if (!vault?.readNote) throw new Error('Coffre indisponible.');
       return vault.readNote(relPath);
     },
+    write: {
+      createFile: (relPath, content) => executeRendererWrite({ kind: 'create', path: relPath, content }),
+      editFile: (relPath, content, mode: AiEditMode) => executeRendererWrite({ kind: 'edit', path: relPath, content, mode }),
+      moveFile: (relPath, destPath) => executeRendererWrite({ kind: 'move', path: relPath, destPath }),
+      deleteFile: (relPath) => executeRendererWrite({ kind: 'delete', path: relPath }),
+    },
+    queueWrite: async (operation, meta) => rendererWriteQueue.enqueue({ ...meta, operation }),
   };
 }

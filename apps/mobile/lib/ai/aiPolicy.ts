@@ -1,10 +1,10 @@
 // ✒️ 123ECRITURE — lib/ai/aiPolicy.ts — politique de la passerelle IA (décision unique)
 //////////////////////////////////////////////////////////////////////////////
 //
-// Passerelle IA (v0.4.100) : TOUTE demande d'une IA (serveur MCP local,
-// plus tard file distante) passe par `decideAiAction` — une seule
+// Passerelle IA : TOUTE demande d'une IA (Assistant intégré, serveur MCP
+// local ou réseau local sécurisé) passe par `decideAiAction` — une seule
 // fonction, testée (aiPolicy.test.ts), qui répond « allow », « ask »
-// (demander à l'utilisatrice) ou « deny », avec une raison lisible.
+// (demander confirmation à l'utilisatrice) ou « deny », avec une raison.
 //
 // Ordre des règles (le premier refus gagne) :
 //   1. passerelle désactivée → refus ;
@@ -17,11 +17,12 @@
 //   5. autorisation du type d'action : Interdit / Demander / Toujours.
 //
 // Invariants du fichier :
-//   • Module PUR (aucun import React/RN) — partagé renderer / Electron.
+//   • Module PUR (aucun import React/RN/Node) — partagé renderer / Electron.
 //   • Défauts PRUDENTS : passerelle désactivée, lecture et recherche
-//     autorisées, toute écriture INTERDITE (lecture seule par défaut).
-//   • Le jeton n'est JAMAIS stocké en clair : seulement son SHA-256
-//     (les préférences voyagent avec le coffre).
+//     autorisées, toute écriture sur « Demander » (confirmation requise).
+//   • Réseau local (LAN) désactivé par défaut ; jamais actif sans jeton
+//     valide ET liste d'IP autorisées non vide.
+//   • Le jeton n'est JAMAIS stocké en clair : seulement son SHA-256.
 //
 //////////////////////////////////////////////////////////////////////////////
 
@@ -36,6 +37,15 @@ export type AiGatewaySettings = {
   permissions: Record<AiAction, AiPermission>;
   // Vide = tout le coffre (moins les éléments verrouillés).
   allowedFolders: string[];
+  // Autorisation coffre par coffre (IDs de coffres autorisés pour l'IA).
+  // Absent (undefined) = rétrocompatibilité (coffre actif uniquement).
+  // Tableau explicite (y compris []) = seuls les coffres listés sont accessibles.
+  allowedVaultIds?: string[];
+  // Pont réseau local sécurisé (ex. Murphy) — désactivé par défaut.
+  lanEnabled?: boolean;
+  // Adresses IP autorisées sur le LAN (ex. ['192.168.1.45']). 127.0.0.1 / ::1
+  // restent toujours autorisées localement.
+  lanAllowedIps?: string[];
   // SHA-256 hexadécimal du jeton (jamais le jeton lui-même).
   tokenHash?: string;
   // 4 derniers caractères, pour reconnaître le jeton affiché ailleurs.
@@ -65,17 +75,117 @@ export const DEFAULT_AI_GATEWAY: AiGatewaySettings = {
   permissions: {
     read: 'allow',
     search: 'allow',
-    create: 'deny',
-    edit: 'deny',
-    move: 'deny',
-    delete: 'deny',
-    template: 'deny',
-    format: 'deny',
+    create: 'ask',
+    edit: 'ask',
+    move: 'ask',
+    delete: 'ask',
+    template: 'ask',
+    format: 'ask',
   },
   allowedFolders: [],
+  lanEnabled: false,
+  lanAllowedIps: [],
 };
 
 const PERMISSIONS: AiPermission[] = ['deny', 'ask', 'allow'];
+
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const IPV6_RE = /^[0-9a-f:]+$/i;
+
+// Normalise une adresse IP (IPv4, IPv6, ou IPv4 mappée IPv6 `::ffff:192.168.1.45`).
+// Renvoie null si la chaîne n'est pas une adresse IP valide.
+export function normalizeIpAddress(raw: string | undefined | null): string | null {
+  if (typeof raw !== 'string') return null;
+  let s = raw.trim().toLowerCase();
+  if (!s) return null;
+  if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1);
+  // Supprime l'identifiant de zone IPv6 éventuel (ex. fe80::1%eth0).
+  const zoneIdx = s.indexOf('%');
+  if (zoneIdx !== -1) s = s.slice(0, zoneIdx);
+  if (s.startsWith('::ffff:')) {
+    const mapped = s.slice(7);
+    if (IPV4_RE.test(mapped)) s = mapped;
+  }
+  const v4 = IPV4_RE.exec(s);
+  if (v4) {
+    const octets = [Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4])];
+    if (octets.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return null;
+    return octets.join('.');
+  }
+  if (s.includes(':') && IPV6_RE.test(s) && s.split(':').length >= 3) {
+    return s;
+  }
+  return null;
+}
+
+export function normalizeAllowedIps(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const norm = normalizeIpAddress(item);
+    if (norm && !seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  }
+  return out;
+}
+
+export function normalizeAllowedVaultIds(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const id = item.trim();
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+export function isLoopbackIp(raw: string | undefined | null): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === 'localhost') return true;
+  const norm = normalizeIpAddress(trimmed);
+  return norm === '127.0.0.1' || norm === '::1';
+}
+
+export function shouldBindLan(settings: AiGatewaySettings): boolean {
+  return (
+    settings.enabled === true &&
+    typeof settings.tokenHash === 'string' &&
+    /^[0-9a-f]{64}$/.test(settings.tokenHash) &&
+    settings.lanEnabled === true &&
+    Array.isArray(settings.lanAllowedIps) &&
+    settings.lanAllowedIps.length > 0
+  );
+}
+
+export function isIpAllowedForLan(remoteIp: string | undefined | null, settings: AiGatewaySettings): boolean {
+  if (isLoopbackIp(remoteIp)) return true;
+  if (!shouldBindLan(settings)) return false;
+  const norm = normalizeIpAddress(remoteIp);
+  if (!norm) return false;
+  return (settings.lanAllowedIps ?? []).some((allowed) => normalizeIpAddress(allowed) === norm);
+}
+
+export function isVaultAllowedForAi(
+  vaultId: string,
+  activeVaultId: string | null,
+  settings: AiGatewaySettings,
+): boolean {
+  if (!vaultId) return false;
+  if (settings.allowedVaultIds === undefined) {
+    return !!activeVaultId && vaultId === activeVaultId;
+  }
+  return settings.allowedVaultIds.includes(vaultId);
+}
 
 // Lecture tolérante du réglage stocké (valeurs inconnues → défaut).
 export function normalizeAiGateway(raw: unknown): AiGatewaySettings {
@@ -91,7 +201,11 @@ export function normalizeAiGateway(raw: unknown): AiGatewaySettings {
     enabled: r.enabled === true,
     permissions,
     allowedFolders: normalizeLockedPaths(r.allowedFolders),
+    lanEnabled: r.lanEnabled === true,
+    lanAllowedIps: normalizeAllowedIps(r.lanAllowedIps),
   };
+  const allowedVaultIds = normalizeAllowedVaultIds(r.allowedVaultIds);
+  if (allowedVaultIds !== undefined) out.allowedVaultIds = allowedVaultIds;
   if (typeof r.tokenHash === 'string' && /^[0-9a-f]{64}$/.test(r.tokenHash)) {
     out.tokenHash = r.tokenHash;
     if (typeof r.tokenHint === 'string') out.tokenHint = r.tokenHint.slice(-4);
@@ -206,6 +320,7 @@ export type AiJournalEntry = {
   decision: AiPermission;
   reason: string;
   client?: string;
+  vault?: string;
 };
 
 export function parseAiJournal(text: string | null | undefined): AiJournalEntry[] {

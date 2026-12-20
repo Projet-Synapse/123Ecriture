@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, Text, TextInput, View } from 'react-native';
 
 import { lockingPath, normalizeLockedPaths } from '../../lib/ai/aiLock';
 import {
@@ -7,29 +7,34 @@ import {
   AI_JOURNAL_PATH,
   AI_PERMISSION_LABELS,
   generateAiToken,
+  isVaultAllowedForAi,
   normalizeAiGateway,
+  normalizeIpAddress,
   parseAiJournal,
+  shouldBindLan,
   type AiGatewaySettings,
   type AiJournalEntry,
   type AiPermission,
 } from '../../lib/ai/aiPolicy';
+import type { AiPendingWriteRequest } from '../../lib/ai/aiWriteQueue';
+import { executeRendererWrite, rendererWriteQueue } from '../../lib/ai/ellieVault';
 import { sha256HexOfText } from '../../lib/sync/nativeSha256';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { SettingsToggle } from './SettingsToggle';
 import { settingsStyles as s } from './settingsStyles';
 import { VaultPicker, type Choice } from './TemplatesSection';
 
-// ✒️ 123ECRITURE — components/settings/AiSection.tsx — 🤖 IA : verrouillage
+// ✒️ 123ECRITURE — components/settings/AiSection.tsx — 🤖 IA : passerelle multi-coffres & verrous
 //////////////////////////////////////////////////////////////////////////////
 //
-// Section « 🤖 IA / Passerelle ». Partie 1 (v0.4.100) : la liste des
-// dossiers et fichiers VERROUILLÉS pour l'IA (lib/ai/aiLock.ts) —
-// ajouter, retirer. Même réglage que le clic droit « 🔒 Verrouiller pour
-// l'IA » de l'explorateur ; stocké dans les préférences, répliquées dans
-// le coffre (.123ecriture/preferences.json) donc synchronisées.
-//
-// Invariant : un élément verrouillé est TOUJOURS exclu de ce que l'IA
-// peut voir ou toucher, quelles que soient les autres autorisations.
+// Section « 🤖 IA / Passerelle » :
+//   • Verrouillage par dossier / fichier (lib/ai/aiLock.ts).
+//   • Activation de la passerelle IA + autorisation coffre par coffre.
+//   • Permissions fines par action (Interdit / Demander / Toujours autoriser).
+//   • File d'attente de confirmation des écritures (Accepter / Refuser).
+//   • Jeton Bearer (SHA-256) + pont réseau local sécurisé (ex. Murphy :
+//     IP autorisées + URL à copier).
+//   • Journal local des actions de l'IA.
 //
 //////////////////////////////////////////////////////////////////////////////
 
@@ -65,11 +70,102 @@ function useVaultEntries(): Choice[] | null {
   return entries;
 }
 
+function useRegisteredVaults(): { vaults: VaultRegistryEntry[]; activeId: string | null } {
+  const [vaults, setVaults] = useState<VaultRegistryEntry[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const bridge = typeof window !== 'undefined' ? window.vaults : undefined;
+    if (!bridge?.list) return;
+    const load = async () => {
+      try {
+        const [list, active] = await Promise.all([bridge.list(), bridge.getActive()]);
+        if (!cancelled) {
+          setVaults(Array.isArray(list) ? list : []);
+          setActiveId(active ?? null);
+        }
+      } catch {
+        if (!cancelled) {
+          setVaults([]);
+          setActiveId(null);
+        }
+      }
+    };
+    void load();
+    const unsub = bridge.onChanged?.((list) => {
+      if (!cancelled && Array.isArray(list)) setVaults(list);
+    });
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, []);
+  return { vaults, activeId };
+}
+
+function usePendingWrites(): {
+  pending: AiPendingWriteRequest[];
+  feedback: string | null;
+  approve: (id: string) => Promise<void>;
+  reject: (id: string) => Promise<void>;
+} {
+  const [pending, setPending] = useState<AiPendingWriteRequest[]>(() => (typeof window !== 'undefined' && window.aiGateway ? [] : rendererWriteQueue.listPending()));
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const bridge = typeof window !== 'undefined' ? window.aiGateway : undefined;
+    if (bridge) {
+      bridge
+        .listPending()
+        .then((items) => !cancelled && setPending(items))
+        .catch(() => !cancelled && setPending([]));
+      const unsub = bridge.onPendingChanged((items) => {
+        if (!cancelled) setPending(items);
+      });
+      return () => {
+        cancelled = true;
+        unsub();
+      };
+    }
+    const unsub = rendererWriteQueue.subscribe((items) => {
+      if (!cancelled) setPending(items);
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, []);
+
+  const approve = async (id: string) => {
+    const bridge = typeof window !== 'undefined' ? window.aiGateway : undefined;
+    if (bridge) {
+      const res = await bridge.approve(id);
+      setFeedback(res.ok ? `✅ ${res.message}` : `⛔ ${res.message}`);
+      return;
+    }
+    const res = await rendererWriteQueue.approve(id, (req) => executeRendererWrite(req.operation));
+    setFeedback(res.ok ? `✅ ${res.message}` : `⛔ ${res.message}`);
+  };
+
+  const reject = async (id: string) => {
+    const bridge = typeof window !== 'undefined' ? window.aiGateway : undefined;
+    if (bridge) {
+      const res = await bridge.reject(id);
+      setFeedback(res.ok ? `✕ ${res.message}` : `⛔ ${res.message}`);
+      return;
+    }
+    const res = rendererWriteQueue.reject(id);
+    setFeedback(res.ok ? `✕ ${res.message}` : `⛔ ${res.message}`);
+  };
+
+  return { pending, feedback, approve, reject };
+}
+
 export function AiLockSection() {
   const { preferences, theme, setAiLockedPaths } = usePreferences();
   const locked = useMemo(() => normalizeLockedPaths(preferences.aiLockedPaths), [preferences.aiLockedPaths]);
   const entries = useVaultEntries();
-  // Déjà couverts (directement ou par un dossier parent) : pas proposés.
   const addable = useMemo(() => (entries ?? []).filter((e) => !lockingPath(e.value, locked)), [entries, locked]);
   const known = useMemo(() => new Set((entries ?? []).map((e) => e.value.toLowerCase())), [entries]);
 
@@ -115,7 +211,7 @@ export function AiLockSection() {
   );
 }
 
-//////// Passerelle : activation, autorisations, dossiers, jeton, journal ////////
+//////// Passerelle : coffres, permissions, confirmations, LAN, jeton, journal ////////
 
 function TriState({ value, onChange }: { value: AiPermission; onChange: (v: AiPermission) => void }) {
   const { theme } = usePreferences();
@@ -166,11 +262,20 @@ function useAiJournal(): { entries: AiJournalEntry[]; reload: () => void; clear:
   return { entries, reload: () => setTick((t) => t + 1), clear };
 }
 
+const WRITE_ACTION_LABELS: Record<AiPendingWriteRequest['action'], string> = {
+  create: 'Créer',
+  edit: 'Modifier',
+  move: 'Déplacer / renommer',
+  delete: 'Supprimer (corbeille)',
+};
+
 export function AiGatewaySection() {
   const { preferences, theme, setAiGateway } = usePreferences();
   const gateway = useMemo(() => normalizeAiGateway(preferences.aiGateway), [preferences.aiGateway]);
   const save = (patch: Partial<AiGatewaySettings>) => void setAiGateway({ ...gateway, ...patch });
   const entries = useVaultEntries();
+  const { vaults, activeId } = useRegisteredVaults();
+  const pendingWrites = usePendingWrites();
   const folderChoices = useMemo(
     () =>
       (entries ?? []).filter(
@@ -178,12 +283,34 @@ export function AiGatewaySection() {
       ),
     [entries, gateway.allowedFolders],
   );
-  // Jeton affiché UNE seule fois, juste après sa création (seule son
-  // empreinte est enregistrée).
+
   const [freshToken, setFreshToken] = useState<string | null>(null);
   const [tokenError, setTokenError] = useState<string | null>(null);
+  const [ipInput, setIpInput] = useState('');
+  const [ipError, setIpError] = useState<string | null>(null);
+  const [gatewayUrls, setGatewayUrls] = useState<string[]>(['http://127.0.0.1:37123/mcp']);
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+
   const journal = useAiJournal();
   const isDesktop = typeof window !== 'undefined' && !!window.preferences;
+  const lanActive = shouldBindLan(gateway);
+
+  useEffect(() => {
+    let cancelled = false;
+    const bridge = typeof window !== 'undefined' ? window.aiGateway : undefined;
+    if (!bridge?.status) return;
+    bridge
+      .status()
+      .then((st) => {
+        if (!cancelled && Array.isArray(st.localUrls) && st.localUrls.length > 0) {
+          setGatewayUrls(st.localUrls);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [gateway.enabled, gateway.lanEnabled, gateway.lanAllowedIps, gateway.tokenHash]);
 
   const createToken = () => {
     const token = generateAiToken();
@@ -199,6 +326,41 @@ export function AiGatewaySection() {
     setFreshToken(null);
     save({ tokenHash: undefined, tokenHint: undefined, tokenCreatedAt: undefined });
   };
+
+  const toggleVaultAllowed = (vaultId: string) => {
+    const currentAllowed = vaults
+      .filter((v) => isVaultAllowedForAi(v.id, activeId, gateway))
+      .map((v) => v.id);
+    const next = currentAllowed.includes(vaultId)
+      ? currentAllowed.filter((id) => id !== vaultId)
+      : [...currentAllowed, vaultId];
+    save({ allowedVaultIds: next });
+  };
+
+  const addLanIp = () => {
+    const norm = normalizeIpAddress(ipInput);
+    if (!norm) {
+      setIpError('Adresse IP invalide (ex. 192.168.1.45).');
+      return;
+    }
+    const existing = gateway.lanAllowedIps ?? [];
+    if (existing.includes(norm)) {
+      setIpError('Cette adresse IP est déjà dans la liste.');
+      return;
+    }
+    setIpError(null);
+    setIpInput('');
+    save({ lanAllowedIps: [...existing, norm] });
+  };
+
+  const copyText = (value: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(value);
+      setCopiedUrl(value);
+      setTimeout(() => setCopiedUrl((cur) => (cur === value ? null : cur)), 2000);
+    }
+  };
+
   const button = (label: string, onPress: () => void, a11y?: string) => (
     <Pressable
       onPress={onPress}
@@ -212,13 +374,13 @@ export function AiGatewaySection() {
 
   return (
     <View style={[s.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-      <Text style={[s.cardTitle, { color: theme.text }]}>🤖 Passerelle IA</Text>
+      <Text style={[s.cardTitle, { color: theme.text }]}>🤖 Passerelle IA (multi-coffres)</Text>
       <Text style={[s.hint, { color: theme.textMuted }]}>
-        Permet à une IA locale (le Qwen de ton PC, via Ollama) d’accéder à ton coffre, selon les règles ci-dessous.
-        Les éléments verrouillés restent toujours inaccessibles.
+        Permet à ton Assistant intégré et aux IA configurées (ex. Murphy via MCP) d’accéder aux coffres autorisés
+        ci-dessous. Les éléments verrouillés restent toujours inaccessibles.
         {isDesktop
-          ? ' Serveur MCP en lecture seule : http://127.0.0.1:37123/mcp (ce PC uniquement, jeton obligatoire, actif tant que l’app est ouverte). Mode d’emploi : docs/passerelle-ia.md.'
-          : ' La passerelle tourne sur l’app PC ; ces réglages sont partagés par la synchronisation.'}
+          ? ' Serveur MCP actif tant que l’app PC est ouverte (jeton obligatoire).'
+          : ' La passerelle réseau tourne sur l’app PC ; ces réglages sont partagés par la synchronisation.'}
       </Text>
       <SettingsToggle
         label="Activer la passerelle IA"
@@ -226,6 +388,68 @@ export function AiGatewaySection() {
         onChange={(enabled) => save({ enabled })}
         theme={theme}
       />
+
+      {/* Autorisation coffre par coffre */}
+      <Text style={[s.label, { color: theme.textMuted }]}>Coffres autorisés pour l’IA</Text>
+      <Text style={[s.hint, { color: theme.textMuted }]}>
+        Autorise tes coffres un par un. L’IA ne voit et n’accède qu’aux coffres cochés (sans changer ton coffre actif).
+      </Text>
+      {vaults.length === 0 ? (
+        <Text style={[s.hint, { color: theme.textMuted }]}>
+          {isDesktop ? 'Aucun coffre enregistré.' : 'Sur mobile, seul le coffre ouvert est géré localement.'}
+        </Text>
+      ) : (
+        vaults.map((v) => {
+          const allowed = isVaultAllowedForAi(v.id, activeId, gateway);
+          return (
+            <SettingsToggle
+              key={v.id}
+              label={`${v.name}${v.id === activeId ? ' (actif)' : ''}`}
+              value={allowed}
+              onChange={() => toggleVaultAllowed(v.id)}
+              theme={theme}
+            />
+          );
+        })
+      )}
+
+      {/* File de confirmation des écritures */}
+      <Text style={[s.label, { color: theme.textMuted }]}>
+        Demandes d’écriture en attente ({pendingWrites.pending.length})
+      </Text>
+      {pendingWrites.feedback && (
+        <Text style={[s.hint, { color: theme.text }]}>{pendingWrites.feedback}</Text>
+      )}
+      {pendingWrites.pending.length === 0 ? (
+        <Text style={[s.hint, { color: theme.textMuted }]}>
+          Aucune modification en attente. Lorsque les écritures sont sur « Demander », elles apparaissent ici pour validation.
+        </Text>
+      ) : (
+        pendingWrites.pending.map((req) => (
+          <View
+            key={req.id}
+            style={{
+              borderWidth: 1,
+              borderColor: theme.accent,
+              borderRadius: 8,
+              padding: 10,
+              gap: 6,
+            }}
+          >
+            <Text style={{ color: theme.text, fontWeight: '600', fontSize: 13 }}>
+              ⏳ {WRITE_ACTION_LABELS[req.action]} · {req.vaultName} · {req.operation.path}
+            </Text>
+            {req.client ? (
+              <Text style={{ color: theme.textMuted, fontSize: 11 }}>Demandé par : {req.client}</Text>
+            ) : null}
+            <Text style={{ color: theme.text, fontFamily: 'monospace', fontSize: 12 }}>{req.preview}</Text>
+            <View style={[s.row, { gap: 8 }]}>
+              {button('✅ Accepter', () => void pendingWrites.approve(req.id), `Accepter ${req.operation.path}`)}
+              {button('✕ Refuser', () => void pendingWrites.reject(req.id), `Refuser ${req.operation.path}`)}
+            </View>
+          </View>
+        ))
+      )}
 
       <Text style={[s.label, { color: theme.textMuted }]}>Autorisations</Text>
       {AI_ACTIONS.map((a) => (
@@ -238,7 +462,7 @@ export function AiGatewaySection() {
         </View>
       ))}
 
-      <Text style={[s.label, { color: theme.textMuted }]}>Dossiers autorisés</Text>
+      <Text style={[s.label, { color: theme.textMuted }]}>Dossiers autorisés (coffre actif)</Text>
       <Text style={[s.hint, { color: theme.textMuted }]}>
         {gateway.allowedFolders.length === 0
           ? 'Aucun : tout le coffre (sauf le verrouillé). Ajoute un dossier pour limiter l’IA à ces dossiers.'
@@ -263,11 +487,89 @@ export function AiGatewaySection() {
         />
       </View>
 
+      {/* Pont réseau local sécurisé (Murphy) */}
+      <Text style={[s.label, { color: theme.textMuted }]}>Réseau local sécurisé (ex. Murphy)</Text>
+      <SettingsToggle
+        label="Autoriser l’accès réseau local (ex. Murphy)"
+        value={gateway.lanEnabled === true}
+        onChange={(lanEnabled) => save({ lanEnabled })}
+        theme={theme}
+      />
+      <Text style={[s.hint, { color: theme.textMuted }]}>
+        Désactivé par défaut (écoute uniquement sur 127.0.0.1). Pour ouvrir le pont sur le réseau local, un jeton actif
+        ET au moins une adresse IP autorisée (ex. 192.168.1.45) sont obligatoires. 127.0.0.1 et ::1 restent toujours autorisées.
+      </Text>
+      {gateway.lanEnabled && !gateway.tokenHash && (
+        <Text style={[s.hint, { color: theme.danger }]}>
+          ⚠️ Génère un jeton d’accès ci-dessous pour activer l’écoute réseau local.
+        </Text>
+      )}
+      {gateway.lanEnabled && (gateway.lanAllowedIps?.length ?? 0) === 0 && (
+        <Text style={[s.hint, { color: theme.danger }]}>
+          ⚠️ Ajoute au moins une adresse IP autorisée (ex. 192.168.1.45) pour ouvrir l’accès réseau local.
+        </Text>
+      )}
+      {(gateway.lanAllowedIps ?? []).map((ip) => (
+        <View key={ip} style={[s.row, { alignItems: 'center' }]}>
+          <Text style={{ color: theme.text, flex: 1, fontFamily: 'monospace', fontSize: 13 }}>🌐 {ip}</Text>
+          {button(
+            '✕ Retirer',
+            () => save({ lanAllowedIps: (gateway.lanAllowedIps ?? []).filter((x) => x !== ip) }),
+            `Retirer ${ip}`,
+          )}
+        </View>
+      ))}
+      <View style={[s.row, { alignItems: 'center', gap: 8 }]}>
+        <TextInput
+          value={ipInput}
+          onChangeText={(t) => {
+            setIpInput(t);
+            if (ipError) setIpError(null);
+          }}
+          placeholder="Ajouter une IP (ex. 192.168.1.45)"
+          placeholderTextColor={theme.textMuted}
+          autoCapitalize="none"
+          autoCorrect={false}
+          style={{
+            flex: 1,
+            borderWidth: 1,
+            borderColor: theme.border,
+            borderRadius: 6,
+            paddingHorizontal: 10,
+            paddingVertical: 6,
+            color: theme.text,
+            fontSize: 13,
+          }}
+        />
+        {button('+ Ajouter IP', addLanIp)}
+      </View>
+      {ipError && <Text style={[s.hint, { color: theme.danger }]}>{ipError}</Text>}
+
+      {isDesktop && (
+        <View style={{ gap: 4, borderWidth: 1, borderColor: theme.border, borderRadius: 8, padding: 8 }}>
+          <Text style={[s.hint, { color: theme.textMuted }]}>
+            {lanActive
+              ? 'URL(s) MCP à copier dans Open WebUI / Murphy (Header Authorization: Bearer <jeton>) :'
+              : 'URL MCP locale (ce PC uniquement) :'}
+          </Text>
+          {gatewayUrls.map((url) => (
+            <View key={url} style={[s.row, { alignItems: 'center', gap: 8 }]}>
+              <Text selectable style={{ color: theme.text, fontFamily: 'monospace', fontSize: 12, flex: 1 }}>
+                {url}
+              </Text>
+              {typeof navigator !== 'undefined' && navigator.clipboard
+                ? button(copiedUrl === url ? '✅ Copié' : '📋 Copier', () => copyText(url), `Copier ${url}`)
+                : null}
+            </View>
+          ))}
+        </View>
+      )}
+
       <Text style={[s.label, { color: theme.textMuted }]}>Jeton d’accès</Text>
       <Text style={[s.hint, { color: theme.textMuted }]}>
         {gateway.tokenHash
           ? `Jeton actif (…${gateway.tokenHint ?? ''}${gateway.tokenCreatedAt ? `, créé le ${new Date(gateway.tokenCreatedAt).toLocaleString('fr-FR')}` : ''}). Le révoquer coupe immédiatement l’accès.`
-          : 'Aucun jeton : aucune IA ne peut se connecter.'}
+          : 'Aucun jeton : aucune IA externe ne peut se connecter.'}
       </Text>
       {freshToken && (
         <View style={{ gap: 4, borderWidth: 1, borderColor: theme.accent, borderRadius: 8, padding: 8 }}>
@@ -278,7 +580,7 @@ export function AiGatewaySection() {
             {freshToken}
           </Text>
           {typeof navigator !== 'undefined' && navigator.clipboard
-            ? button('📋 Copier', () => void navigator.clipboard.writeText(freshToken))
+            ? button('📋 Copier', () => copyText(freshToken))
             : null}
         </View>
       )}
@@ -295,6 +597,7 @@ export function AiGatewaySection() {
       {journal.entries.slice(0, 100).map((e, i) => (
         <Text key={`${e.at}-${i}`} style={{ color: theme.text, fontSize: 12 }} numberOfLines={2}>
           {e.decision === 'allow' ? '✅' : e.decision === 'ask' ? '❓' : '⛔'} {new Date(e.at).toLocaleString('fr-FR')} ·{' '}
+          {e.vault ? `[${e.vault}] · ` : ''}
           {e.action} · {e.path || '/'}
           {e.decision !== 'allow' ? ` — ${e.reason}` : ''}
         </Text>

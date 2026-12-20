@@ -58,7 +58,7 @@ const text = (run: Awaited<ReturnType<typeof runVaultAiToolDetailed>>) => run.re
 describe('list_files en arborescence (depth)', () => {
   it('liste les enfants directs avec leurs chemins complets (depth 1)', async () => {
     const { deps } = vault({ ellie: true });
-    const run = await runVaultAiToolDetailed('list_files', { folder: 'L’homme volant/Worldbuilding' }, deps);
+    const run = await runVaultAiToolDetailed('list_files', { folder: 'L’homme volant/Worldbuilding', depth: 1 }, deps);
     const t = text(run);
     expect(t).toContain('📂 L’homme volant/Worldbuilding — 3 éléments (1 dossier, 2 notes)');
     expect(t).toContain('📁 L’homme volant/Worldbuilding/Lieux/ (2 fichiers)');
@@ -81,14 +81,14 @@ describe('list_files en arborescence (depth)', () => {
 
   it('plafonne l’arborescence et le dit', async () => {
     const files: Record<string, string> = {};
-    for (let i = 0; i < 100; i += 1) files[`Gros/n${String(i).padStart(3, '0')}.md`] = 'x';
+    for (let i = 0; i < ELLIE_TOOL_LIST_MAX + 20; i += 1) files[`Gros/n${String(i).padStart(3, '0')}.md`] = 'x';
     const { deps } = vault({ files, ellie: true });
     const run = await runVaultAiToolDetailed('list_files', { folder: 'Gros' }, deps);
     expect(text(run)).toContain('… (+20 éléments non listés');
     expect(text(run).split('\n').length).toBeLessThanOrEqual(ELLIE_TOOL_LIST_MAX + 2);
     expect(run.trace.truncated).toBe(true);
     expect(run.trace.entries?.length).toBeLessThanOrEqual(60);
-    expect(run.trace.total).toBe(100);
+    expect(run.trace.total).toBe(ELLIE_TOOL_LIST_MAX + 20);
   });
 
   it('compte ce qui est masqué (verrous, hors dossiers autorisés) sans le montrer', async () => {
@@ -359,7 +359,7 @@ describe('boucles : le même appel n’est jamais relancé', () => {
     ]);
     const result = await runTurn(http, deps);
     const total = sent.at(-1)!.body.messages.filter((m) => m.role === 'tool').reduce((n, m) => n + m.content.length, 0);
-    expect(total).toBeLessThan(13_000);
+    expect(total).toBeLessThan(50_000);
     expect(result.process?.steps[1].truncated).toBe(true); // tronqué pour le contexte : le dire
     expect(sent.at(-1)?.body.tools).toBeUndefined();
     expect(sent.at(-1)?.body.messages.at(-1)?.content).toMatch(/contexte du modèle est plein/);
@@ -445,7 +445,7 @@ describe('démarche : chemins exacts, listes dépliables, refus', () => {
       () => say('Fin.'),
     ]);
     const steps = (await runTurn(http, deps)).process?.steps ?? [];
-    expect(steps[0].label).toBe('📄 Lecture : A/Long.md (8 000 caractères, tronqué)');
+    expect(steps[0].label).toBe('📄 Lecture : A/Long.md (32 000 caractères, tronqué)');
     expect(steps[0].truncated).toBe(true);
     expect(steps[1].label).toContain('A/Court.md (2 caractères, complet)');
     expect(steps[1].detail).toBe('Chemin corrigé (demandé : a/court)');
@@ -459,7 +459,7 @@ describe('démarche : chemins exacts, listes dépliables, refus', () => {
     await runTurn(http, deps, { onProcess: (p) => seen.push(p) });
     const running = seen.find((p) => p.steps[0]?.status === 'running');
     expect(running?.steps[0]).toMatchObject({ label: '📂 Liste du dossier : L’homme volant', path: 'L’homme volant', folder: true });
-    expect(seen.at(-1)?.steps[0].label).toContain('→ 2 éléments');
+    expect(seen.at(-1)?.steps[0].label).toContain('→ 5 éléments');
   });
 
   it('plafonne les listes enregistrées', () => {

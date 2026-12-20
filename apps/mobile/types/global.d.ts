@@ -655,6 +655,9 @@ declare global {
       enabled: boolean;
       permissions: Record<'read' | 'search' | 'create' | 'edit' | 'move' | 'delete' | 'template' | 'format', 'deny' | 'ask' | 'allow'>;
       allowedFolders: string[];
+      allowedVaultIds?: string[];
+      lanEnabled?: boolean;
+      lanAllowedIps?: string[];
       tokenHash?: string;
       tokenHint?: string;
       tokenCreatedAt?: string;
@@ -867,7 +870,30 @@ declare global {
     onChanged: (callback: (lists: TaskList[]) => void) => () => void;
   }
 
+  interface AiGatewayStatus {
+    listening: boolean;
+    host: string;
+    port: number;
+    lanActive: boolean;
+    localUrls: string[];
+    pendingCount: number;
+  }
+
+  interface AiGatewayBridge {
+    status: () => Promise<AiGatewayStatus>;
+    listPending: () => Promise<import('../lib/ai/aiWriteQueue').AiPendingWriteRequest[]>;
+    approve: (id: string) => Promise<{ ok: boolean; message: string }>;
+    reject: (id: string) => Promise<{ ok: boolean; message: string }>;
+    onPendingChanged: (callback: (pending: import('../lib/ai/aiWriteQueue').AiPendingWriteRequest[]) => void) => () => void;
+    callTool: (
+      name: string,
+      args: Record<string, unknown>,
+      client?: string,
+    ) => Promise<import('../lib/ai/mcpCore').McpToolRun>;
+  }
+
   interface Window {
+    aiGateway?: AiGatewayBridge;
     vault?: VaultBridge;
     vaults?: VaultsBridge;
     updater?: UpdaterBridge;

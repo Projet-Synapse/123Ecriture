@@ -46,7 +46,7 @@ import { resolveSkills } from './ellieSkills';
 import { foldLoose, normalizeFolderArg } from './vaultQuery';
 import { isWebSearchEnabled, formatWebResults, runWebSearch, webSearchProviderLabel } from './ellieWebSearch';
 import type { AiChatSettings } from './ellieSettings';
-import { MCP_MAX_READ_BYTES, MCP_TOOLS, runVaultAiToolDetailed, type McpDeps, type McpTrace } from './mcpCore';
+import { MCP_INDEX_TOOLS, MCP_MAX_READ_BYTES, MCP_TOOLS, MCP_VAULT_LIST_TOOL, MCP_WRITE_TOOLS, runVaultAiToolDetailed, type McpDeps, type McpTrace } from './mcpCore';
 
 // Appels d'outils (réellement exécutés) au plus par réponse, puis réponse
 // finale sans outil. 8 : assez pour lister un dossier, descendre dans deux
@@ -60,7 +60,7 @@ export const ELLIE_MAX_REPEATS = 3;
 // défaut que 4 096 jetons de contexte sur un GPU < 24 Go : au-delà, il jette
 // SILENCIEUSEMENT le début de la conversation (consignes, question) et le modèle
 // se met à tourner en rond (voir docs/ellie.md).
-export const ELLIE_TOOL_BUDGET_CHARS = 12_000;
+export const ELLIE_TOOL_BUDGET_CHARS = 48_000;
 const ELLIE_MIN_RESULT_CHARS = 1_500;
 const ELLIE_REPEAT_ECHO_CHARS = 2_000;
 export const ELLIE_NOTE_MAX_CHARS = MCP_MAX_READ_BYTES;
@@ -117,6 +117,31 @@ function activeExtraTools(env?: Pick<EllieToolEnv, 'settings' | 'vault'>): Ellie
 
 // Tâches, calendrier, vue graphique : sources d'Ellie (ellieSources.ts).
 for (const tool of SOURCE_TOOLS) registerEllieTool(tool);
+
+// Outils multi-coffres, métadonnées et écritures de la passerelle unifiée.
+const runGatewayExtra = (name: string) => async (args: Record<string, unknown>, env: EllieToolEnv): Promise<EllieToolOutcome> => {
+  const run = await runVaultAiToolDetailed(name, args, env.vault);
+  return { text: run.result.content.map((c) => c.text).join('\n'), isError: Boolean(run.result.isError), trace: run.trace };
+};
+registerEllieTool({
+  def: { name: MCP_VAULT_LIST_TOOL.name, description: MCP_VAULT_LIST_TOOL.description, inputSchema: MCP_VAULT_LIST_TOOL.inputSchema },
+  enabled: (env) => Boolean(env.vault.callGatewayTool || env.vault.listVaults || env.vault.resolveVault),
+  run: runGatewayExtra(MCP_VAULT_LIST_TOOL.name),
+});
+for (const schema of [MCP_INDEX_TOOLS.listProperties, MCP_INDEX_TOOLS.listOccurrences]) {
+  registerEllieTool({
+    def: { name: schema.name, description: schema.description, inputSchema: schema.inputSchema },
+    enabled: (env) => Boolean(env.vault.callGatewayTool || env.vault.index),
+    run: runGatewayExtra(schema.name),
+  });
+}
+for (const schema of MCP_WRITE_TOOLS) {
+  registerEllieTool({
+    def: { name: schema.name, description: schema.description, inputSchema: schema.inputSchema },
+    enabled: (env) => Boolean(env.vault.callGatewayTool || env.vault.write || env.vault.queueWrite),
+    run: runGatewayExtra(schema.name),
+  });
+}
 
 export const WEB_SEARCH_TOOL: EllieToolDef = {
   name: 'web_search',

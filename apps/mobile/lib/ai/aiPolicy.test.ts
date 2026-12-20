@@ -9,7 +9,11 @@ import {
   isVisibleToAi,
   normalizeAiGateway,
   parseAiJournal,
+  isIpAllowedForLan,
+  isVaultAllowedForAi,
+  normalizeIpAddress,
   sameTokenHash,
+  shouldBindLan,
   type AiGatewaySettings,
 } from './aiPolicy';
 
@@ -21,10 +25,13 @@ describe('decideAiAction', () => {
     expect(decideAiAction(DEFAULT_AI_GATEWAY, [], { action: 'read', path: 'a.md' }).decision).toBe('deny');
   });
 
-  it('lecture seule par défaut', () => {
+  it('lecture autorisée et écritures avec confirmation (ask) par défaut', () => {
     expect(decideAiAction(on, [], { action: 'read', path: 'a.md' }).decision).toBe('allow');
     expect(decideAiAction(on, [], { action: 'search', path: '' }).decision).toBe('allow');
-    expect(decideAiAction(on, [], { action: 'edit', path: 'a.md' }).decision).toBe('deny');
+    expect(decideAiAction(on, [], { action: 'create', path: 'a.md' }).decision).toBe('ask');
+    expect(decideAiAction(on, [], { action: 'edit', path: 'a.md' }).decision).toBe('ask');
+    expect(decideAiAction(on, [], { action: 'move', path: 'a.md', destPath: 'b.md' }).decision).toBe('ask');
+    expect(decideAiAction(on, [], { action: 'delete', path: 'a.md' }).decision).toBe('ask');
   });
 
   it('verrouillé : toujours refusé, même tout autorisé, source ou destination', () => {
@@ -86,5 +93,45 @@ describe('réglage, jeton, journal', () => {
     expect(j).toHaveLength(AI_JOURNAL_MAX);
     expect(j[0].at).toBe(String(AI_JOURNAL_MAX + 4));
     expect(parseAiJournal(JSON.stringify(j.slice(0, 2)))).toHaveLength(2);
+  });
+});
+
+describe('multi-coffres et sécurité LAN (aiPolicy)', () => {
+  const validHash = 'a'.repeat(64);
+
+  it('autorisation coffre par coffre', () => {
+    expect(isVaultAllowedForAi('v1', 'v1', on)).toBe(true);
+    expect(isVaultAllowedForAi('v2', 'v1', on)).toBe(false);
+    const explicit: AiGatewaySettings = { ...on, allowedVaultIds: ['v2'] };
+    expect(isVaultAllowedForAi('v1', 'v1', explicit)).toBe(false);
+    expect(isVaultAllowedForAi('v2', 'v1', explicit)).toBe(true);
+    const none: AiGatewaySettings = { ...on, allowedVaultIds: [] };
+    expect(isVaultAllowedForAi('v1', 'v1', none)).toBe(false);
+  });
+
+  it('normalise les IP IPv4, IPv6 et ::ffff:IPv4', () => {
+    expect(normalizeIpAddress('192.168.1.45')).toBe('192.168.1.45');
+    expect(normalizeIpAddress('::ffff:192.168.1.45')).toBe('192.168.1.45');
+    expect(normalizeIpAddress('::1')).toBe('::1');
+    expect(normalizeIpAddress('999.1.1.1')).toBeNull();
+    expect(normalizeIpAddress('not-an-ip')).toBeNull();
+  });
+
+  it('refuse le LAN sans jeton ou sans IP autorisée, accepte Murphy (192.168.1.45) avec jeton', () => {
+    const noToken: AiGatewaySettings = { ...on, lanEnabled: true, lanAllowedIps: ['192.168.1.45'] };
+    expect(shouldBindLan(noToken)).toBe(false);
+    expect(isIpAllowedForLan('192.168.1.45', noToken)).toBe(false);
+    expect(isIpAllowedForLan('127.0.0.1', noToken)).toBe(true);
+
+    const noIps: AiGatewaySettings = { ...on, tokenHash: validHash, lanEnabled: true, lanAllowedIps: [] };
+    expect(shouldBindLan(noIps)).toBe(false);
+    expect(isIpAllowedForLan('192.168.1.45', noIps)).toBe(false);
+
+    const lanOk: AiGatewaySettings = { ...on, tokenHash: validHash, lanEnabled: true, lanAllowedIps: ['192.168.1.45'] };
+    expect(shouldBindLan(lanOk)).toBe(true);
+    expect(isIpAllowedForLan('192.168.1.45', lanOk)).toBe(true);
+    expect(isIpAllowedForLan('::ffff:192.168.1.45', lanOk)).toBe(true);
+    expect(isIpAllowedForLan('192.168.1.99', lanOk)).toBe(false);
+    expect(isIpAllowedForLan('::1', lanOk)).toBe(true);
   });
 });
