@@ -76,6 +76,14 @@ import {
   getChildrenAt,
   getParentRelPath,
 } from '../../lib/notes/vaultTree';
+import {
+  AUTO_EXPAND_DELAY_MS,
+  buildNodeMap,
+  computeAutoScrollDelta,
+  isSameDragInsertion,
+  resolveDragInsertion,
+  type DragInsertion,
+} from '../../lib/explorer/dragDrop';
 import { countCharacters, countWords } from '../../lib/editor/wordCount';
 import { useSyncStatus } from '../../lib/sync/SyncStatusContext';
 import { useVaults } from '../../lib/sync/VaultsContext';
@@ -601,10 +609,7 @@ export function NotesScreen({
   // deux frères (réordonner), 'inside' = ligne entière teintée (dossier
   // ciblé, déplacer dedans).
   const [draggingRelPath, setDraggingRelPath] = useState<string | null>(null);
-  const [dragOverInsertion, setDragOverInsertion] = useState<{
-    relPath: string;
-    edge: 'above' | 'below' | 'inside';
-  } | null>(null);
+  const [dragOverInsertion, setDragOverInsertion] = useState<DragInsertion | null>(null);
   const draggingRelPathRef = useRef<string | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Renommage / déplacement en cours (lib/notes/saveGuard.ts) : aucune
@@ -766,6 +771,7 @@ export function NotesScreen({
     [applyOpenTabs, remapAiLocksAfterPathChange],
   );
   const listAreaRef = useRef<View>(null);
+  const explorerScrollRef = useRef<ScrollView>(null);
   // "Fichier ouvert par défaut" (voir l'effet dédié plus bas) : ne doit
   // s'exécuter qu'UNE fois par coffre activé, pas à chaque re-render — une
   // ref plutôt qu'un state, puisque ce n'est qu'un verrou interne, pas
@@ -2377,16 +2383,30 @@ export function NotesScreen({
   }, [vaultPath, tree, contextMenuBridge, showContextMenuFor]);
 
 
+  // Index O(1) des nœuds de l'arbre (relPath → VaultTreeNode) pour éviter tout
+  // parcours complet de l'arbre à chaque événement `dragover`.
+  const treeNodeMap = useMemo(() => buildNodeMap(tree), [tree]);
+  const treeNodeMapRef = useRef(treeNodeMap);
+  const collapsedPathsRef = useRef(collapsedPaths);
+  const toggleCollapseRef = useRef(toggleCollapse);
+  const performMoveRef = useRef(performMove);
+  const fileSortModeRef = useRef(preferences.fileSortMode);
+  useEffect(() => {
+    treeNodeMapRef.current = treeNodeMap;
+    collapsedPathsRef.current = collapsedPaths;
+    toggleCollapseRef.current = toggleCollapse;
+    performMoveRef.current = performMove;
+    fileSortModeRef.current = preferences.fileSortMode;
+  }, [treeNodeMap, collapsedPaths, toggleCollapse, performMove, preferences.fileSortMode]);
+
   // Glisser pour RÉORDONNER OU DÉPLACER DANS UN DOSSIER (curseur), même
   // mécanisme de délégation que le clic droit ci-dessus : un seul jeu
-  // d'écouteurs DOM (dragstart/dragover/drop/dragend) sur le conteneur de
-  // la liste plutôt qu'un handler par ligne — chaque ligne porte juste
-  // `draggable` (voir VaultTreeView.tsx) et son `data-relpath`.
-  // `draggingRelPathRef` (pas seulement le state) sert de source de vérité
-  // à la logique : cet effet ne se re-crée qu'au changement de
-  // `tree`/`vault`/`performMove`, donc les closures ci-dessous figeraient
-  // une valeur périmée du state si elles le lisaient directement — la ref,
-  // elle, reste toujours à jour.
+  // d'écouteurs DOM (dragstart/dragover/dragleave/drop/dragend) sur le
+  // conteneur de la liste plutôt qu'un handler par ligne — chaque ligne porte
+  // juste `draggable` (voir VaultTreeView.tsx) et son `data-relpath`.
+  // Les données dynamiques (arbre, index O(1), dossiers repliés, handlers)
+  // sont lues par ref : l'effet ne détache/réattache jamais ses écouteurs en
+  // plein glissement (notamment lors d'un auto-dépli de dossier).
   useEffect(() => {
     // Glisser-déposer DOM = desktop/web uniquement — sur natif, les refs RN
     // ne sont pas des HTMLElement (crash au premier coffre actif). Le
@@ -2395,40 +2415,139 @@ export function NotesScreen({
     const container = listAreaRef.current as unknown as HTMLElement | null;
     if (!container || !vault) return;
 
-    // Résout la zone survolée. Trois cas :
-    // - Tiers central d'un DOSSIER (n'importe lequel, pas seulement un
-    //   frère) → 'inside', déplacer DEDANS (vault:move) — sauf le dossier
-    //   glissé lui-même ou un de ses propres descendants (mêmes règles que
-    //   vault:move, qui les revérifie de toute façon côté main process ;
-    //   ceci n'est qu'un indice visuel côté renderer, `isPathAffected` fait
-    //   déjà exactement ce test ailleurs dans ce fichier).
-    // - Tiers haut/bas d'une ligne FRÈRE (même dossier parent) → 'above'/
-    //   'below', réordonnancement classique (vault:reorder) — inchangé.
-    // - Sinon → null (dépôt refusé, curseur par défaut du navigateur).
-    const resolveInsertion = (
-      event: DragEvent,
-      draggedRelPath: string,
-    ): { relPath: string; edge: 'above' | 'below' | 'inside' } | null => {
+    let lastInsertion: DragInsertion | null = null;
+    let autoExpandTimer: ReturnType<typeof setTimeout> | null = null;
+    let autoExpandTarget: string | null = null;
+    let autoScrollRafId: number | null = null;
+    let autoScrollDelta = 0;
+
+    const getScrollContainer = (): HTMLElement | null => {
+      const ref = explorerScrollRef.current as unknown as
+        | { getScrollableNode?: () => HTMLElement | null }
+        | HTMLElement
+        | null;
+      if (ref && typeof (ref as { getScrollableNode?: unknown }).getScrollableNode === 'function') {
+        const node = (ref as { getScrollableNode: () => HTMLElement | null }).getScrollableNode();
+        if (node) return node;
+      }
+      if (ref && typeof (ref as HTMLElement).getBoundingClientRect === 'function') {
+        return ref as HTMLElement;
+      }
+      return container;
+    };
+
+    // Garde par ref : aucun setState (et aucun re-rendu) tant que la cible
+    // d'insertion (relPath + edge) est identique.
+    const updateDragOverInsertion = (next: DragInsertion | null) => {
+      if (isSameDragInsertion(lastInsertion, next)) return;
+      lastInsertion = next;
+      setDragOverInsertion(next);
+    };
+
+    const clearAutoExpand = () => {
+      if (autoExpandTimer !== null) {
+        clearTimeout(autoExpandTimer);
+        autoExpandTimer = null;
+      }
+      autoExpandTarget = null;
+    };
+
+    const syncAutoExpand = (insertion: DragInsertion | null) => {
+      const folderPath =
+        insertion &&
+        insertion.edge === 'inside' &&
+        insertion.relPath !== '' &&
+        treeNodeMapRef.current.get(insertion.relPath)?.type === 'folder' &&
+        collapsedPathsRef.current.has(insertion.relPath)
+          ? insertion.relPath
+          : null;
+
+      if (!folderPath) {
+        clearAutoExpand();
+        return;
+      }
+      if (autoExpandTarget === folderPath) return;
+      clearAutoExpand();
+      autoExpandTarget = folderPath;
+      autoExpandTimer = setTimeout(() => {
+        autoExpandTimer = null;
+        autoExpandTarget = null;
+        if (draggingRelPathRef.current && collapsedPathsRef.current.has(folderPath)) {
+          toggleCollapseRef.current(folderPath);
+        }
+      }, AUTO_EXPAND_DELAY_MS);
+    };
+
+    const stopAutoScroll = () => {
+      autoScrollDelta = 0;
+      if (autoScrollRafId !== null) {
+        cancelAnimationFrame(autoScrollRafId);
+        autoScrollRafId = null;
+      }
+    };
+
+    const runAutoScrollFrame = () => {
+      autoScrollRafId = null;
+      if (!draggingRelPathRef.current || autoScrollDelta === 0) {
+        autoScrollDelta = 0;
+        return;
+      }
+      const scrollEl = getScrollContainer();
+      if (!scrollEl) {
+        autoScrollDelta = 0;
+        return;
+      }
+      const prevTop = scrollEl.scrollTop;
+      scrollEl.scrollTop += autoScrollDelta;
+      if (scrollEl.scrollTop === prevTop) {
+        autoScrollDelta = 0;
+        return;
+      }
+      autoScrollRafId = requestAnimationFrame(runAutoScrollFrame);
+    };
+
+    const updateAutoScroll = (clientY: number) => {
+      const scrollEl = getScrollContainer();
+      if (!scrollEl) {
+        stopAutoScroll();
+        return;
+      }
+      const rect = scrollEl.getBoundingClientRect();
+      const delta = computeAutoScrollDelta({
+        clientY,
+        containerTop: rect.top,
+        containerBottom: rect.bottom,
+      });
+      if (delta === 0) {
+        stopAutoScroll();
+        return;
+      }
+      autoScrollDelta = delta;
+      if (autoScrollRafId === null) {
+        autoScrollRafId = requestAnimationFrame(runAutoScrollFrame);
+      }
+    };
+
+    const resetDragFeedback = () => {
+      clearAutoExpand();
+      stopAutoScroll();
+      updateDragOverInsertion(null);
+    };
+
+    const resolveInsertion = (event: DragEvent, draggedRelPath: string): DragInsertion | null => {
       const target = event.target as HTMLElement | null;
       const rowEl = target?.closest ? (target.closest('[data-relpath]') as HTMLElement | null) : null;
       const hoveredRelPath = rowEl?.getAttribute('data-relpath') ?? null;
-      if (!rowEl || !hoveredRelPath || hoveredRelPath === draggedRelPath) return null;
+      if (!rowEl || !hoveredRelPath) return null;
 
       const rect = rowEl.getBoundingClientRect();
-      const relativeY = event.clientY - rect.top;
-
-      const hoveredNode = findNodeByPath(tree, hoveredRelPath);
-      const isMiddleThird = relativeY > rect.height / 3 && relativeY < (rect.height * 2) / 3;
-      if (hoveredNode?.type === 'folder' && isMiddleThird && !isPathAffected(hoveredRelPath, draggedRelPath)) {
-        return { relPath: hoveredRelPath, edge: 'inside' };
-      }
-
-      const draggedParent = getParentRelPath(draggedRelPath);
-      const hoveredParent = getParentRelPath(hoveredRelPath);
-      if (draggedParent !== hoveredParent) return null;
-
-      const edge = relativeY < rect.height / 2 ? 'above' : 'below';
-      return { relPath: hoveredRelPath, edge };
+      return resolveDragInsertion({
+        draggedRelPath,
+        hoveredRelPath,
+        relativeY: event.clientY - rect.top,
+        rowHeight: rect.height,
+        nodeMap: treeNodeMapRef.current,
+      });
     };
 
     const handleDragStart = (event: DragEvent) => {
@@ -2441,6 +2560,7 @@ export function NotesScreen({
       }
       event.dataTransfer?.setData('text/plain', relPath);
       if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+      resetDragFeedback();
       draggingRelPathRef.current = relPath;
       setDraggingRelPath(relPath);
     };
@@ -2448,9 +2568,11 @@ export function NotesScreen({
     const handleDragOver = (event: DragEvent) => {
       const draggedRelPath = draggingRelPathRef.current;
       if (!draggedRelPath) return;
+      updateAutoScroll(event.clientY);
       const insertion = resolveInsertion(event, draggedRelPath);
       if (!insertion) {
-        setDragOverInsertion(null);
+        clearAutoExpand();
+        updateDragOverInsertion(null);
         return;
       }
       // Nécessaire pour autoriser le drop (comportement par défaut du
@@ -2458,7 +2580,15 @@ export function NotesScreen({
       // Seulement quand la cible est valide : sinon le curseur "refusé" du
       // navigateur sert lui-même d'indication.
       event.preventDefault();
-      setDragOverInsertion(insertion);
+      updateDragOverInsertion(insertion);
+      syncAutoExpand(insertion);
+    };
+
+    const handleDragLeave = (event: DragEvent) => {
+      if (!draggingRelPathRef.current) return;
+      const related = event.relatedTarget as Node | null;
+      if (related && container.contains(related)) return;
+      resetDragFeedback();
     };
 
     const handleDrop = (event: DragEvent) => {
@@ -2470,26 +2600,33 @@ export function NotesScreen({
       const insertion = draggedRelPath ? resolveInsertion(event, draggedRelPath) : null;
       draggingRelPathRef.current = null;
       setDraggingRelPath(null);
-      setDragOverInsertion(null);
+      resetDragFeedback();
       if (!draggedRelPath || !insertion) return;
       event.preventDefault();
 
-      const draggedNode = findNodeByPath(tree, draggedRelPath);
-      const targetNode = findNodeByPath(tree, insertion.relPath);
-      if (!draggedNode || !targetNode) return;
+      const nodeMap = treeNodeMapRef.current;
+      const draggedNode = nodeMap.get(draggedRelPath);
+      if (!draggedNode) return;
 
       if (insertion.edge === 'inside') {
-        // Déplacer DANS le dossier ciblé — même opération que "Déplacer
-        // vers…" (performMove, déjà géré : met à jour la note active si
-        // affectée, rafraîchit l'arborescence). Ne dépend pas de l'ordre de
-        // tri (contrairement au réordonnancement ci-dessous) : pas de
-        // bascule vers le mode "Manuel" ici.
-        void performMove(draggedNode, targetNode.relPath);
+        // Déplacer DANS le dossier ciblé (ou la racine si relPath === '') —
+        // même opération que "Déplacer vers…" (performMove). Ne dépend pas de
+        // l'ordre de tri : pas de bascule vers le mode "Manuel" ici.
+        if (insertion.relPath === '') {
+          void performMoveRef.current(draggedNode, undefined);
+          return;
+        }
+        const targetNode = nodeMap.get(insertion.relPath);
+        if (!targetNode || targetNode.type !== 'folder') return;
+        void performMoveRef.current(draggedNode, targetNode.relPath);
         return;
       }
 
+      const targetNode = nodeMap.get(insertion.relPath);
+      if (!targetNode) return;
+
       const parentRelPath = getParentRelPath(draggedRelPath);
-      const siblingNames = getChildrenAt(tree, parentRelPath).map((n) => n.name);
+      const siblingNames = getChildrenAt(treeRef.current, parentRelPath).map((n) => n.name);
       const withoutDragged = siblingNames.filter((name) => name !== draggedNode.name);
       const targetIndex = withoutDragged.indexOf(targetNode.name);
       const insertAt = targetIndex === -1 ? withoutDragged.length : targetIndex + (insertion.edge === 'below' ? 1 : 0);
@@ -2499,18 +2636,9 @@ export function NotesScreen({
         ...withoutDragged.slice(insertAt),
       ];
 
-      // Un réordonnancement manuel n'a d'effet visible qu'en mode "Manuel"
-      // (voir walkTree dans apps/desktop/electron/vault.ts, qui ignore
-      // l'ordre enregistré dans les deux autres modes) — plutôt que
-      // d'exiger que l'utilisatrice bascule ce réglage AVANT de pouvoir
-      // glisser quoi que ce soit, on bascule ICI, seulement quand un
-      // glisser aboutit vraiment. ATTENDU (pas fire-and-forget) AVANT
-      // `vault.reorder` : `preferences.set` écrit `fileSortMode` sur le
-      // DISQUE de façon asynchrone, et `vault:reorder` relit ce même
-      // fichier à CHAQUE appel côté main process pour décider s'il
-      // applique l'ordre glissé-déposé — l'attente garantit que
-      // `vault:reorder` lit déjà le mode "Manuel".
-      if (preferences.fileSortMode !== 'manual') {
+      // Un réordonnancement manuel n'a d'effet visible qu'en mode "Manuel" —
+      // bascule automatique attendue AVANT vault.reorder.
+      if (fileSortModeRef.current !== 'manual') {
         try {
           await setFileSortMode('manual');
         } catch (error) {
@@ -2528,26 +2656,24 @@ export function NotesScreen({
     const handleDragEnd = () => {
       draggingRelPathRef.current = null;
       setDraggingRelPath(null);
-      setDragOverInsertion(null);
+      resetDragFeedback();
     };
 
     container.addEventListener('dragstart', handleDragStart);
     container.addEventListener('dragover', handleDragOver);
+    container.addEventListener('dragleave', handleDragLeave);
     container.addEventListener('drop', handleDrop);
     container.addEventListener('dragend', handleDragEnd);
     return () => {
+      clearAutoExpand();
+      stopAutoScroll();
       container.removeEventListener('dragstart', handleDragStart);
       container.removeEventListener('dragover', handleDragOver);
+      container.removeEventListener('dragleave', handleDragLeave);
       container.removeEventListener('drop', handleDrop);
       container.removeEventListener('dragend', handleDragEnd);
     };
-    // `preferences.fileSortMode`/`setFileSortMode` volontairement absents
-    // des deps : cet effet ne doit se recréer (et redélégeur ses
-    // écouteurs) que si `vault`/`tree` changent, pas à chaque bascule de
-    // réglage — `handleDrop` lit `preferences.fileSortMode` au moment du
-    // DÉPÔT réel, pas besoin que l'effet lui-même en dépende.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vault, tree, performMove, setTree]);
+  }, [vault, setTree, setFileSortMode]);
 
   // Pose l'attribut HTML `draggable` réel sur chaque ligne — react-native-
   // web 0.21 ne transmet PAS les props inconnues comme `draggable` jusqu'au
@@ -2570,7 +2696,7 @@ export function NotesScreen({
       const relPath = row.getAttribute('data-relpath');
       row.draggable = relPath !== renamingRelPath;
     });
-  }, [tree, renamingRelPath]);
+  }, [tree, renamingRelPath, collapsedPaths]);
 
 //////// 6. Sauvegarde, formatage, liens et pièces jointes /////////////////
 
@@ -3750,7 +3876,7 @@ export function NotesScreen({
         )}
 
         {!searchOpen && (explorerViewMode === 'files' ? (
-          <ScrollView>
+          <ScrollView ref={explorerScrollRef}>
             <VaultTreeView
               onOpenFolder={openFolder}
               activeFolderRelPath={previewFolderRelPath}
