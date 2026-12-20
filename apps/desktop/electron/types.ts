@@ -291,6 +291,9 @@ export interface Preferences {
     enabled: boolean;
     permissions: Record<'read' | 'search' | 'create' | 'edit' | 'move' | 'delete' | 'template' | 'format', 'deny' | 'ask' | 'allow'>;
     allowedFolders: string[];
+    allowedVaultIds?: string[];
+    lanEnabled?: boolean;
+    lanAllowedIps?: string[];
     tokenHash?: string;
     tokenHint?: string;
     tokenCreatedAt?: string;
