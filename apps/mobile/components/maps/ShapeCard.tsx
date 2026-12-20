@@ -21,6 +21,7 @@ type Props = {
   shape: Shape;
   color: string;
   noteTitle: string | null;
+  noteDescription?: string | null;
   editing: boolean;
   onPatch: (patch: Partial<MapZone & MapPath & MapRoom>) => void;
   // Pièces : ouvrir le [[lien]] du nom, redimensionner (± une case).
@@ -33,7 +34,7 @@ type Props = {
   onClose: () => void;
 };
 
-export function ShapeCard({ theme, kind, shape, color, noteTitle, editing, onPatch, onLinkNote, onOpenNote, onToggleEdit, onDelete, onClose, onOpenLink, onResize }: Props) {
+export function ShapeCard({ theme, kind, shape, color, noteTitle, noteDescription, editing, onPatch, onLinkNote, onOpenNote, onToggleEdit, onDelete, onClose, onOpenLink, onResize }: Props) {
   const [name, setName] = useState(shape.name ?? '');
   const btn = [styles.btn, { borderColor: theme.border }];
   const opt = (sel: boolean) => [styles.btn, { borderColor: sel ? theme.accent : theme.border, backgroundColor: sel ? theme.accent + '33' : 'transparent' }];
@@ -53,7 +54,13 @@ export function ShapeCard({ theme, kind, shape, color, noteTitle, editing, onPat
         <TextInput value={name} onChangeText={setName} onBlur={commitName} onSubmitEditing={commitName} placeholder={room ? 'Nom (ou [[Note]])' : 'Nom ' + what} placeholderTextColor={theme.textMuted} accessibilityLabel={'Nom ' + what} style={[styles.input, { color: theme.text, borderColor: theme.border }]} />
       </View>
       {room ? (
-        <Text style={{ color: theme.textMuted, fontSize: 11 }}>Écris le nom entre [[crochets]] pour en faire un lien : un appui sur le nom ouvre la note (créée si besoin). Glisse la pièce pour la déplacer.</Text>
+        noteDescription ? (
+          <View style={[styles.descBox, { borderLeftColor: theme.accent, backgroundColor: theme.accent + '14' }]} accessibilityLabel="Aperçu de la description de la note liée">
+            <Text style={{ color: theme.text, fontSize: 12 }} numberOfLines={3}>{noteDescription}</Text>
+          </View>
+        ) : (
+          <Text style={{ color: theme.textMuted, fontSize: 11 }}>Écris le nom entre [[crochets]] pour en faire un lien : un appui sur le nom ouvre la note (créée si besoin). Glisse la pièce pour la déplacer.</Text>
+        )
       ) : (
         <Text style={{ color: theme.textMuted, fontSize: 12 }}>{noteTitle ? '📝 ' + noteTitle : 'Aucune note liée'}</Text>
       )}
@@ -129,4 +136,5 @@ const styles = StyleSheet.create({
   btn: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4 },
   swatch: { width: 22, height: 22, borderRadius: 11, borderWidth: 2 },
   input: { flex: 1, borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4, fontSize: 13 },
+  descBox: { borderLeftWidth: 2, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 5 },
 });

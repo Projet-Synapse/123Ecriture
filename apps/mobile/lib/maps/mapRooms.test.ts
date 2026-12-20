@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseRoomName, rectFromCorners, roomFontSize, snapMove, snapPoint, visualCenter } from './mapPlan';
+import { parseRoomName, polyArea, rectFromCorners, ROOM_SHAPES, roomFontSize, roomShapeFromCorners, snapMove, snapPoint, snapRoomToNeighbors, visualCenter } from './mapPlan';
 import { normalizeRoom, pointInPoly } from './mapShapes';
 import { addShape, mergeMapsWithoutBase, normalizeMapsFile, serializeMapsFile, shapesOf, type MapsFile } from './mapsFile';
 
@@ -54,5 +54,58 @@ describe('pièces', () => {
     const b = addShape(base, 'm', 'rooms', { id: 'r2', points: [[0.5, 0.5], [0.6, 0.5], [0.6, 0.6]] }, T);
     const merged = normalizeMapsFile(JSON.parse(mergeMapsWithoutBase(serializeMapsFile(a), serializeMapsFile(b), 'local')!));
     expect(shapesOf(merged.maps[0], 'rooms').map((r) => r.id).sort()).toEqual(['r1', 'r2']);
+  });
+
+  it('formes de pièces : géométries valides, normalisables et centre visuel intérieur', () => {
+    const dragShapes = ROOM_SHAPES.filter((s) => s.drag);
+    expect(dragShapes.length).toBeGreaterThanOrEqual(6);
+    for (const spec of dragShapes) {
+      if (spec.id === 'polygon') continue;
+      const pts = roomShapeFromCorners([0.2, 0.3], [0.6, 0.7], spec.id);
+      const rev = roomShapeFromCorners([0.6, 0.7], [0.2, 0.3], spec.id);
+      expect(pts).toEqual(rev);
+      expect(pts.length).toBeGreaterThanOrEqual(3);
+      expect(polyArea(pts)).toBeGreaterThan(0.01);
+      const norm = normalizeRoom({ id: 'room-' + spec.id, points: pts });
+      expect(norm).not.toBeNull();
+      expect(norm!.points).toHaveLength(pts.length);
+      const vc = visualCenter(pts);
+      expect(pointInPoly(vc.x, vc.y, pts)).toBe(true);
+    }
+  });
+
+  it('aimantation post-tracé : collage bord-à-bord horizontal/vertical, alignement et coin', () => {
+    const a: [number, number][] = [[100, 100], [200, 100], [200, 200], [100, 200]];
+    // À droite avec léger décalage Y → collage bord gauche sur bord droit + alignement haut
+    const right: [number, number][] = [[214, 106], [314, 106], [314, 206], [214, 206]];
+    expect(snapRoomToNeighbors(right, [a], 30)).toEqual([[200, 100], [300, 100], [300, 200], [200, 200]]);
+
+    // En dessous avec léger décalage X → collage haut sur bas + alignement gauche
+    const below: [number, number][] = [[108, 218], [208, 218], [208, 318], [108, 318]];
+    expect(snapRoomToNeighbors(below, [a], 30)).toEqual([[100, 200], [200, 200], [200, 300], [100, 300]]);
+
+    // Coin entre deux pièces voisines (X indépendant de Y)
+    const topRight: [number, number][] = [[200, 0], [300, 0], [300, 100], [200, 100]];
+    const corner: [number, number][] = [[212, 110], [312, 110], [312, 190], [212, 190]];
+    expect(snapRoomToNeighbors(corner, [a, topRight], 30)).toEqual([[200, 100], [300, 100], [300, 180], [200, 180]]);
+
+    // Léger recouvrement involontaire → repoussé proprement bord-à-bord
+    const slightOverlap: [number, number][] = [[194, 100], [294, 100], [294, 200], [194, 200]];
+    expect(snapRoomToNeighbors(slightOverlap, [a], 30)).toEqual([[200, 100], [300, 100], [300, 200], [200, 200]]);
+
+    // Trop loin → aucune aimantation
+    const far: [number, number][] = [[350, 350], [450, 350], [450, 450], [350, 450]];
+    expect(snapRoomToNeighbors(far, [a], 30)).toEqual(far);
+
+    // Déjà collée sur un bord (delta = 0) : reste collée au lieu d'être tirée vers un voisin plus loin
+    const c: [number, number][] = [[315, 100], [415, 100], [415, 200], [315, 200]];
+    const flushLeft: [number, number][] = [[200, 105], [300, 105], [300, 205], [200, 205]];
+    expect(snapRoomToNeighbors(flushLeft, [a, c], 30)).toEqual([[200, 100], [300, 100], [300, 200], [200, 200]]);
+
+    // Bornes du plan respectées (ne sort pas du cadre)
+    const nearEdge: [number, number][] = [[0, 100], [100, 100], [100, 200], [0, 200]];
+    const leftOfEdge: [number, number][] = [[5, 100], [105, 100], [105, 200], [5, 200]];
+    const snapped = snapRoomToNeighbors(leftOfEdge, [nearEdge], 30, { width: 1000, height: 1000 });
+    expect(Math.min(...snapped.map((p) => p[0]))).toBeGreaterThanOrEqual(0);
   });
 });

@@ -2,6 +2,7 @@ import { memo, useMemo } from 'react';
 import { StyleSheet } from 'react-native';
 import Svg, { G, Path, Text as SvgText } from 'react-native-svg';
 
+import type { RoomShape } from '../../lib/maps/mapPlan';
 import { toSvgPath, type Pt, type ShapeKind } from '../../lib/maps/mapShapes';
 import type { MapView as View2D } from '../../lib/maps/mapViewport';
 
@@ -23,7 +24,7 @@ export type ShapeDisplay = { kind: ShapeKind; id: string; points: Pt[]; name: st
 
 // Ouvertures en unités du plan (déjà placées sur leur mur, openingGeom).
 export type OpeningDisplay = { id: string; a: Pt; b: Pt; swing: string | null; type: 'door' | 'opening' | 'window'; wallWidth: number; n: Pt };
-type Props = { openings?: OpeningDisplay[]; background?: string; selectedOpening?: string | null; shapes: ShapeDisplay[]; v: View2D; w: number; h: number; imgW: number; imgH: number; selected: string | null; draft: { kind: ShapeKind; points: Pt[]; rect?: boolean } | null; accent: string; textColor?: string };
+type Props = { openings?: OpeningDisplay[]; background?: string; selectedOpening?: string | null; shapes: ShapeDisplay[]; v: View2D; w: number; h: number; imgW: number; imgH: number; selected: string | null; draft: { kind: ShapeKind; points: Pt[]; rect?: boolean; roomShape?: RoomShape } | null; accent: string; textColor?: string };
 
 const dashArray = (d: ShapeDisplay['dash'], wd: number) => (d === 'dash' ? [wd * 3, wd * 2].join(' ') : d === 'dot' ? [Math.max(1, wd * 0.2), wd * 1.8].join(' ') : undefined);
 
