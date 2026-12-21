@@ -63,10 +63,33 @@ function findFolder(nodes: VaultTreeNode[], relPath: string): VaultFolderNode | 
 
 //////// 2. FolderPreview — la grille de cartes filtrable //////////////////////////////////
 
+// Cache d'aperçus par (relPath, modifiedAt) : éviter de relire jusqu'à 30 notes
+// à chaque refreshTree() / reprise de focus lorsque rien n'a changé.
+const PREVIEW_CACHE_MAX = 400;
+const previewCache = new Map<string, { modifiedAt: number; text: string }>();
+
+function rememberPreview(relPath: string, modifiedAt: number, text: string): void {
+  previewCache.delete(relPath);
+  previewCache.set(relPath, { modifiedAt, text });
+  if (previewCache.size > PREVIEW_CACHE_MAX) {
+    const oldest = previewCache.keys().next().value;
+    if (oldest !== undefined) previewCache.delete(oldest);
+  }
+}
+
 export function FolderPreview({ folderRelPath, tree, theme, onOpenNote, onOpenFolder }: Props) {
   const folder = useMemo(() => findFolder(tree, folderRelPath), [tree, folderRelPath]);
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const [recherche, setRecherche] = useState('');
+
+  const previewTargets = useMemo(
+    () => (folder?.children ?? []).filter((n): n is VaultNoteNode => n.type === 'note').slice(0, 30),
+    [folder],
+  );
+  const previewTargetsKey = useMemo(
+    () => previewTargets.map((n) => `${n.relPath}:${n.modifiedAt}`).join('\u0000'),
+    [previewTargets],
+  );
 
   useEffect(() => {
     if (!folder) return;
@@ -74,15 +97,32 @@ export function FolderPreview({ folderRelPath, tree, theme, onOpenNote, onOpenFo
     const load = async () => {
       if (typeof window === 'undefined' || !window.vault?.readNote) return;
       const out: Record<string, string> = {};
-      for (const note of (folder.children ?? []).filter((n) => n.type === 'note').slice(0, 30)) {
-        try {
-          const raw = await window.vault.readNote(note.relPath);
-          // Enlever le frontmatter pour l'aperçu
-          const sansFront = raw.replace(/^---[\s\S]*?---\s*/, '');
-          out[note.relPath] = sansFront.trim().slice(0, 140);
-        } catch {
-          out[note.relPath] = '';
+      const toRead: VaultNoteNode[] = [];
+      for (const note of previewTargets) {
+        const hit = previewCache.get(note.relPath);
+        if (hit && hit.modifiedAt === note.modifiedAt) {
+          out[note.relPath] = hit.text;
+        } else {
+          toRead.push(note);
         }
+      }
+      if (toRead.length > 0) {
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < toRead.length && !cancelled) {
+            const note = toRead[cursor++];
+            try {
+              const vault = window.vault; if (!vault?.readNote) return; const raw = await vault.readNote(note.relPath);
+              const sansFront = raw.replace(/^---[\s\S]*?---\s*/, '');
+              const text = sansFront.trim().slice(0, 140);
+              out[note.relPath] = text;
+              rememberPreview(note.relPath, note.modifiedAt, text);
+            } catch {
+              out[note.relPath] = '';
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(6, toRead.length) }, worker));
       }
       if (!cancelled) setPreviews(out);
     };
@@ -90,7 +130,8 @@ export function FolderPreview({ folderRelPath, tree, theme, onOpenNote, onOpenFo
     return () => {
       cancelled = true;
     };
-  }, [folder?.relPath, folder]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- previewTargetsKey suit (relPath, modifiedAt)
+  }, [folder?.relPath, previewTargetsKey]);
 
   if (!folder) {
     return (

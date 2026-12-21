@@ -64,13 +64,13 @@ import {
 } from '../../mobile/lib/ai/mcpCore';
 import {
   buildLinkIndex,
-  extractWikiLinks,
   mostConnected,
   neighborhood,
   orphanNotes,
 } from '../../mobile/lib/graph/linkIndex';
 import { createWikilinkResolver } from '../../mobile/lib/notes/wikilinkResolution';
 import { parseFrontmatter } from '../../mobile/lib/properties/frontmatter';
+import { cachedNoteLinks, invalidateCachedNote, loadCachedNote, mapNotesBatched } from './noteCache';
 import { runContentSearch } from './searchEngine';
 import type { VaultRegistryEntry } from './types';
 
@@ -239,6 +239,7 @@ export function createVaultGateway(host: VaultGatewayHost) {
       }
       await fs.promises.mkdir(path.dirname(full), { recursive: true });
       await fs.promises.writeFile(full, op.content, 'utf-8');
+      invalidateCachedNote(full);
       return;
     }
     if (op.kind === 'edit') {
@@ -256,6 +257,7 @@ export function createVaultGateway(host: VaultGatewayHost) {
             ? `${op.content}${op.content.endsWith('\n') || !existing ? '' : '\n'}${existing}`
             : op.content;
       await fs.promises.writeFile(full, next, 'utf-8');
+      invalidateCachedNote(full);
       return;
     }
     if (op.kind === 'move') {
@@ -390,22 +392,20 @@ export function createVaultGateway(host: VaultGatewayHost) {
           if (args.includeValues === true) {
             const visibleNotes = await loadVisibleNotePaths(settings, locked);
             const valueMap = new Map<string, Set<string>>();
-            for (const rel of visibleNotes.slice(0, 500)) {
-              try {
-                const raw = await fs.promises.readFile(resolveInVaultSafe(vault.path, rel), 'utf-8');
-                const parsed = parseFrontmatter(raw);
-                for (const [k, v] of Object.entries(parsed.data)) {
-                  if (v === null || v === undefined) continue;
-                  const set = valueMap.get(k) ?? new Set<string>();
-                  if (Array.isArray(v)) {
-                    for (const item of v) if (item !== null && item !== undefined) set.add(String(item));
-                  } else {
-                    set.add(String(v));
-                  }
-                  valueMap.set(k, set);
+            const slice = visibleNotes.slice(0, 500);
+            const loaded = await mapNotesBatched(slice, (rel) => loadCachedNote(resolveInVaultSafe(vault.path, rel)));
+            for (const note of loaded) {
+              if (!note) continue;
+              const data = note.data ?? parseFrontmatter(note.raw).data;
+              for (const [k, v] of Object.entries(data)) {
+                if (v === null || v === undefined) continue;
+                const set = valueMap.get(k) ?? new Set<string>();
+                if (Array.isArray(v)) {
+                  for (const item of v) if (item !== null && item !== undefined) set.add(String(item));
+                } else {
+                  set.add(String(v));
                 }
-              } catch {
-                // Ignore note illisible.
+                valueMap.set(k, set);
               }
             }
             if (valueMap.size > 0) {
@@ -429,19 +429,17 @@ export function createVaultGateway(host: VaultGatewayHost) {
             const visibleNotes = await loadVisibleNotePaths(settings, locked);
             const needle = word.toLowerCase();
             const matched: string[] = [];
-            for (const rel of visibleNotes) {
-              try {
-                const content = await fs.promises.readFile(resolveInVaultSafe(vault.path, rel), 'utf-8');
-                const idx = content.toLowerCase().indexOf(needle);
-                if (idx >= 0) {
-                  const start = Math.max(0, idx - 50);
-                  const end = Math.min(content.length, idx + word.length + 50);
-                  const snippet = content.slice(start, end).replace(/\s+/g, ' ').trim();
-                  matched.push(`- ${rel} : …${snippet}…`);
-                  if (matched.length >= 50) break;
-                }
-              } catch {
-                // Ignore note illisible.
+            const loaded = await mapNotesBatched(visibleNotes, (rel) => loadCachedNote(resolveInVaultSafe(vault.path, rel)));
+            for (let i = 0; i < visibleNotes.length && matched.length < 50; i++) {
+              const note = loaded[i];
+              if (!note) continue;
+              const content = note.raw;
+              const idx = content.toLowerCase().indexOf(needle);
+              if (idx >= 0) {
+                const start = Math.max(0, idx - 50);
+                const end = Math.min(content.length, idx + word.length + 50);
+                const snippet = content.slice(start, end).replace(/\s+/g, ' ').trim();
+                matched.push(`- ${visibleNotes[i]} : …${snippet}…`);
               }
             }
             return matched.length > 0
@@ -462,13 +460,10 @@ export function createVaultGateway(host: VaultGatewayHost) {
             name: path.basename(relPath).replace(/\.(md|mdx)$/i, ''),
           }));
           const rawLinks = new Map<string, string[]>();
-          for (const relPath of visibleNotes) {
-            try {
-              const content = await fs.promises.readFile(resolveInVaultSafe(vault.path, relPath), 'utf-8');
-              rawLinks.set(relPath, extractWikiLinks(content));
-            } catch {
-              rawLinks.set(relPath, []);
-            }
+          const loaded = await mapNotesBatched(visibleNotes, (relPath) => loadCachedNote(resolveInVaultSafe(vault.path, relPath)));
+          for (let i = 0; i < visibleNotes.length; i++) {
+            const note = loaded[i];
+            rawLinks.set(visibleNotes[i], note ? cachedNoteLinks(note) : []);
           }
           const index = buildLinkIndex(notes, rawLinks);
           const mode = typeof args.mode === 'string' ? args.mode : 'top';

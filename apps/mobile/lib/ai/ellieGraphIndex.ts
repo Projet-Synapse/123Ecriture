@@ -32,6 +32,8 @@ import {
   type GraphGroupEntry,
 } from '../graph/graphGroups';
 import { buildLinkIndex, extractWikiLinks, type LinkIndex } from '../graph/linkIndex';
+import { groupsNeedRawText } from '../graph/localGraphIndex';
+import type { LinkIndexSnapshot } from '../linkIndex/vaultLinkIndex';
 
 export const GRAPH_TOOL_MAX_NOTES = 3000;
 export const GRAPH_INDEX_TTL_MS = 120_000;
@@ -83,6 +85,7 @@ export async function loadEllieGraph(options: {
   tree: readonly VaultTreeNode[];
   readNote: (relPath: string) => Promise<string>;
   groups?: readonly GraphGroup[];
+  linkSnapshot?: Pick<LinkIndexSnapshot, 'vaultKey' | 'entries'>;
   now?: () => number;
   maxNotes?: number;
 }): Promise<EllieGraph> {
@@ -101,7 +104,35 @@ export async function loadEllieGraph(options: {
   const previous = cache.notes;
   const next = new Map<string, CachedNote>();
   const toRead: VaultNoteNode[] = [];
+  const linkSnap =
+    options.linkSnapshot &&
+    options.linkSnapshot.vaultKey === options.vaultKey &&
+    !groupsNeedRawText(groups)
+      ? options.linkSnapshot
+      : null;
+
   for (const node of notes) {
+    if (linkSnap) {
+      const indexed = linkSnap.entries.get(node.relPath);
+      if (indexed && (indexed.modifiedAt === node.modifiedAt || indexed.modifiedAt === -1)) {
+        const entry: GraphGroupEntry = {
+          relPath: node.relPath,
+          name: baseNameOf(node.name),
+          fileName: node.relPath.slice(node.relPath.lastIndexOf('/') + 1),
+          kind: node.kind,
+        };
+        const facets = { tags: indexed.tags, props: indexed.props, data: indexed.data, frontmatterKeys: indexed.fmKeys };
+        const modifiedAt = Number.isFinite(node.modifiedAt) ? node.modifiedAt : startedAt;
+        next.set(node.relPath, {
+          modifiedAt,
+          readAt: startedAt,
+          mtimeUnreliable: Math.abs(modifiedAt - startedAt) < 5000,
+          links: indexed.links.map((l) => l.target),
+          group: compiled.length > 0 ? classifyGraphEntry(entry, undefined, compiled, facets) : -1,
+        });
+        continue;
+      }
+    }
     const hit = previous.get(node.relPath);
     const fresh = hit && (hit.mtimeUnreliable ? startedAt - hit.readAt < GRAPH_INDEX_TTL_MS : hit.modifiedAt === node.modifiedAt);
     if (hit && fresh) next.set(node.relPath, hit);

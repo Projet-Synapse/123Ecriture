@@ -304,6 +304,26 @@ export function queryNeedsContent(ast: QueryNode | null): boolean {
   }
 }
 
+// Vrai uniquement si la requête exige le texte brut du corps (content / line /
+// section). Les filtres path:, file:, tag: et [propriété] peuvent être évalués
+// directement depuis vaultLinkIndex sans relire le fichier sur disque.
+export function queryNeedsRawText(ast: QueryNode | null): boolean {
+  if (!ast) return false;
+  switch (ast.type) {
+    case 'and':
+    case 'or':
+      return ast.children.some(queryNeedsRawText);
+    case 'not':
+      return queryNeedsRawText(ast.child);
+    case 'group':
+      return true;
+    case 'property':
+      return false;
+    case 'term':
+      return ast.field === 'content' || ast.field === 'line' || ast.field === 'section';
+  }
+}
+
 export function queryNeedles(ast: QueryNode | null): string[] {
   if (!ast) return [];
   const out: string[] = [];

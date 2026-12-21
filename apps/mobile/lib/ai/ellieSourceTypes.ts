@@ -7,6 +7,7 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import type { GraphGroup } from '../graph/graphGroups';
+import type { LinkIndexSnapshot } from '../linkIndex/vaultLinkIndex';
 
 export type EllieSourceDeps = {
   // Texte d'un fichier interne du coffre (`.123ecriture/…`) ; rejette s'il est absent.
@@ -15,6 +16,8 @@ export type EllieSourceDeps = {
   readNote: (relPath: string) => Promise<string>;
   // Groupes de couleur de la vue graphique (préférences).
   graphGroups?: () => GraphGroup[];
+  // Instantané de l'index des liens en mémoire (évite de relire le coffre).
+  linkSnapshot?: () => Pick<LinkIndexSnapshot, 'vaultKey' | 'entries'>;
   // Identifiant du coffre actif (le cache du graphe ne sert qu'à lui).
   vaultKey?: () => Promise<string>;
   now?: () => Date;

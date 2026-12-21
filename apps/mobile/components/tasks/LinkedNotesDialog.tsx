@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { getSharedVaultTree } from '../../lib/notes/useVaultTree';
 import { flattenNotes } from '../../lib/notes/vaultTree';
 import { addNoteLink, linkedNotesOf, orphanLinkedNotes, removeNoteLink, suggestNotes } from '../../lib/tasks/taskNoteLinks';
 import { errorMessage } from '../../lib/errorMessage';
@@ -36,7 +37,7 @@ export function LinkedNotesDialog({ theme, list, onChanged, onClose }: Props) {
     let cancelled = false;
     void (async () => {
       try {
-        const tree = (await window.vault?.listTree()) ?? [];
+        const tree = await getSharedVaultTree();
         if (!cancelled) setNotes(flattenNotes(tree));
       } catch (e) {
         if (!cancelled) {

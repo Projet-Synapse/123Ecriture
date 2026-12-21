@@ -202,6 +202,7 @@ export async function runSourceTool(name: string, args: Record<string, unknown>,
         tree: filterVisibleTree(fullTree, visible),
         readNote: (p) => (visible(p) ? deps.readNote(p) : Promise.reject(new Error('refusé'))),
         groups: deps.graphGroups?.() ?? [],
+        linkSnapshot: deps.linkSnapshot?.(),
         now: () => (deps.now ?? (() => new Date()))().getTime(),
       });
       result = runGraphTool(name, args, graph);

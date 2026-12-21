@@ -31,7 +31,7 @@ import {
   type LocalGraphData,
   type LocalGraphNode,
 } from '../../lib/graph/localGraph';
-import { groupsNeedContent, loadLocalGraphData, localGraphDataFromIndex, refreshFromContent } from '../../lib/graph/localGraphIndex';
+import { groupsNeedRawText, loadLocalGraphData, localGraphDataFromIndex, refreshFromContent } from '../../lib/graph/localGraphIndex';
 import { useVaultLinkIndex } from '../../lib/linkIndex';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import type { Theme } from '../../theme';
@@ -136,7 +136,7 @@ function LocalGraphBody({ theme, vaultKey, tree, activePath, activeContent, onOp
   // lecture de fichier, disponible dès le cache — sauf si un groupe de
   // couleur interroge le contenu des notes (lecture comme avant).
   const linkIndex = useVaultLinkIndex();
-  const indexMode = !groupsNeedContent(groups);
+  const indexMode = !groupsNeedRawText(groups);
   const indexData = useMemo(
     () => (indexMode && linkIndex.files.length > 0 ? localGraphDataFromIndex(linkIndex, groups) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `groups` suivi par son texte

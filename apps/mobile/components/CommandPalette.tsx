@@ -9,6 +9,7 @@ import {
 } from '../lib/notes/searchResults';
 import { nameHitToResult, rangesToSegments, searchNames } from '../lib/search/nameSearch';
 import { useDebouncedValue, useNameIndex } from '../lib/search/useNameIndex';
+import { getSharedVaultTree } from '../lib/notes/useVaultTree';
 import { useScrollIntoView } from '../lib/ui/useScrollIntoView';
 import type { Section } from '../navigation';
 import { usePreferences } from '../preferences/PreferencesContext';
@@ -182,8 +183,7 @@ export function CommandPalette({
     const vault = typeof window !== 'undefined' ? window.vault : undefined;
     if (!vault?.listTree) return;
     let cancelled = false;
-    void vault
-      .listTree()
+    void getSharedVaultTree()
       .then((loaded) => {
         if (!cancelled) setTree(loaded);
       })

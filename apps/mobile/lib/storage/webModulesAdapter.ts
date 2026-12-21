@@ -34,12 +34,43 @@ import { remapLinkedNotes, sanitizeLinkedNotes, withLinkedNotes } from '../tasks
 import { parseFrontmatter } from '../properties/frontmatter';
 import { createPropertyScanMerger } from '../properties/propertyScanMerge';
 import { normalizePropertyFormula } from '../properties/formulas/vaultFormulas';
+import { vaultLinkIndex } from '../linkIndex';
+import { MAX_PROPS_JSON } from '../linkIndex/noteLinks';
+import { decodeWordSet, hasAllHashes, termHashes } from '../mentions/wordIndex';
 import { type FsaDirectoryHandleLike, listNoteRelPaths, readFileText, writeFileText } from './webFs';
 
 import { getActiveConfigDir, webVaultRegistry } from './webVaultRegistry';
 import { applyOccurrencePatch, createOccurrenceRecord, normalizeOccurrenceRecords } from '../occurrences/occurrenceModel';
 
 //////// 1. Helpers JSON et résolution du coffre actif ////////////////////////////////
+
+const WEB_SCAN_CONCURRENCY = 8;
+
+async function runWebBounded<T>(items: readonly T[], fn: (item: T) => Promise<void>): Promise<void> {
+  if (items.length === 0) return;
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < items.length) {
+      const item = items[cursor++];
+      await fn(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(WEB_SCAN_CONCURRENCY, items.length)) }, worker));
+}
+
+function getIndexedFrontmatterSafe(relPath: string): Record<string, unknown> | undefined {
+  const entry = vaultLinkIndex.getSnapshot().entries.get(relPath);
+  if (!entry) return undefined;
+  if (entry.fmKeys !== undefined || entry.size < MAX_PROPS_JSON) return entry.data;
+  return undefined;
+}
+
+function mightContainIndexedWord(relPath: string, needles: readonly number[]): boolean {
+  if (needles.length === 0) return true;
+  const entry = vaultLinkIndex.getSnapshot().entries.get(relPath);
+  if (typeof entry?.words !== 'string' || entry.words.length === 0) return true;
+  return hasAllHashes(decodeWordSet(entry.words), needles);
+}
 
 async function readJson<T>(configDir: FsaDirectoryHandleLike, fileName: string): Promise<T | null> {
   try {
@@ -553,15 +584,21 @@ async function migrateRenamedProperty(
   const { migrateFrontmatterKey } = await import('../properties/frontmatterMigration');
   const summary: PropertyRenameMigrationSummary = { migratedCount: 0, skippedCount: 0, errorCount: 0 };
 
-  for (const relPath of await listNoteRelPaths(root, ['.mdx', '.md'])) {
+  const oldLower = oldName.toLowerCase();
+  const candidates = (await listNoteRelPaths(root, ['.mdx', '.md'])).filter((relPath) => {
+    const indexed = getIndexedFrontmatterSafe(relPath);
+    if (indexed === undefined) return true;
+    return Object.keys(indexed).some((k) => k.toLowerCase() === oldLower);
+  });
+  await runWebBounded(candidates, async (relPath) => {
     try {
       const content = await readFileText(root, relPath);
       const result = migrateFrontmatterKey(content, oldName, newName);
       if (result.skipped) {
         summary.skippedCount += 1;
-        continue;
+        return;
       }
-      if (!result.changed) continue;
+      if (!result.changed) return;
       await writeFileText(root, relPath, result.content);
       summary.migratedCount += 1;
     } catch (error) {
@@ -570,7 +607,7 @@ async function migrateRenamedProperty(
       console.error(`[properties-web] échec de la migration du frontmatter pour "${relPath}" :`, error);
       summary.errorCount += 1;
     }
-  }
+  });
   return summary;
 }
 
@@ -675,14 +712,25 @@ export const webPropertiesAdapter = {
       newId: randomUUID,
     });
 
+    const unindexed: string[] = [];
     for (const relPath of await listNoteRelPaths(root, ['.mdx', '.md'])) {
-      let content: string;
-      try {
-        content = await readFileText(root, relPath);
-      } catch {
-        continue; // Note illisible entre le listage et la lecture — ignorée.
-      }
-      merger.absorbNoteFrontmatter(parseFrontmatter(content).data);
+      const indexed = getIndexedFrontmatterSafe(relPath);
+      if (indexed !== undefined) merger.absorbNoteFrontmatter(indexed);
+      else unindexed.push(relPath);
+    }
+    const loaded = new Array<Record<string, unknown> | null>(unindexed.length).fill(null);
+    await runWebBounded(
+      unindexed.map((relPath, idx) => ({ relPath, idx })),
+      async ({ relPath, idx }) => {
+        try {
+          loaded[idx] = parseFrontmatter(await readFileText(root, relPath)).data;
+        } catch {
+          // Note illisible entre le listage et la lecture — ignorée.
+        }
+      },
+    );
+    for (const data of loaded) {
+      if (data) merger.absorbNoteFrontmatter(data);
     }
 
     const updatedProperties =
@@ -714,14 +762,18 @@ async function renameOccurrenceEverywhere(
   oldWord: string,
   newWord: string,
 ): Promise<void> {
-  const pattern = new RegExp(`\\{\\{\\s*${escapeRegExp(oldWord)}\\s*\\}\\}`, 'g');
-  for (const relPath of await listNoteRelPaths(root, ['.mdx'])) {
+  const needles = termHashes(oldWord);
+  const candidates = (await listNoteRelPaths(root, ['.mdx'])).filter((relPath) =>
+    mightContainIndexedWord(relPath, needles),
+  );
+  await runWebBounded(candidates, async (relPath) => {
     const content = await readFileText(root, relPath);
+    const pattern = new RegExp(`\\{\\{\\s*${escapeRegExp(oldWord)}\\s*\\}\\}`, 'g');
+    if (!pattern.test(content)) return;
     pattern.lastIndex = 0;
-    if (!pattern.test(content)) continue;
     const updated = content.replace(pattern, `{{${newWord}}}`);
     if (updated !== content) await writeFileText(root, relPath, updated);
-  }
+  });
 }
 
 export const webOccurrencesAdapter = {
@@ -762,12 +814,23 @@ export const webOccurrencesAdapter = {
   findNotes: async (word: string): Promise<string[]> => {
     const root = await webVaultRegistry.getActiveHandle();
     if (!root) return [];
-    const pattern = new RegExp(`\\{\\{\\s*${escapeRegExp(word ?? '')}\\s*\\}\\}`);
-    const matches: string[] = [];
-    for (const relPath of await listNoteRelPaths(root, ['.mdx'])) {
-      const content = await readFileText(root, relPath);
-      if (pattern.test(content)) matches.push(relPath);
-    }
-    return matches;
+    const target = word ?? '';
+    const needles = termHashes(target);
+    const candidates = (await listNoteRelPaths(root, ['.mdx'])).filter((relPath) =>
+      mightContainIndexedWord(relPath, needles),
+    );
+    const matched = new Array<boolean>(candidates.length).fill(false);
+    await runWebBounded(
+      candidates.map((relPath, idx) => ({ relPath, idx })),
+      async ({ relPath, idx }) => {
+        try {
+          const pattern = new RegExp(`\\{\\{\\s*${escapeRegExp(target)}\\s*\\}\\}`);
+          if (pattern.test(await readFileText(root, relPath))) matched[idx] = true;
+        } catch {
+          // Note illisible : ignorée.
+        }
+      },
+    );
+    return candidates.filter((_, idx) => matched[idx]);
   },
 } satisfies OccurrencesBridge;

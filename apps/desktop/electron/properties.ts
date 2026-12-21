@@ -8,6 +8,7 @@ import fsSync from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 
+import { invalidateCachedNote, loadCachedNote, mapNotesBatched } from './noteCache';
 import * as vaults from './ponts-desktop/vaults';
 import type { PropertyDefinition, PropertyPatch, PropertyRenameMigrationSummary, PropertyType } from './types';
 // Fonction pure de migration de clé de frontmatter — voir
@@ -164,16 +165,21 @@ async function migrateRenamedPropertyInVault(
   const summary: PropertyRenameMigrationSummary = { migratedCount: 0, skippedCount: 0, errorCount: 0 };
   const files = await walkNoteFiles(vaultPath);
 
-  for (const fullPath of files) {
+  await mapNotesBatched(files, async (fullPath) => {
     try {
-      const content = await fs.readFile(fullPath, 'utf8');
-      const result = migrateFrontmatterKey(content, oldName, newName);
+      const cached = await loadCachedNote(fullPath);
+      if (!cached) {
+        summary.errorCount += 1;
+        return;
+      }
+      const result = migrateFrontmatterKey(cached.raw, oldName, newName);
       if (result.skipped) {
         summary.skippedCount += 1;
-        continue;
+        return;
       }
-      if (!result.changed) continue;
+      if (!result.changed) return;
       await fs.writeFile(fullPath, result.content, 'utf8');
+      invalidateCachedNote(fullPath);
       summary.migratedCount += 1;
     } catch (err) {
       // Log-et-continue : une note en échec ne doit jamais interrompre la
@@ -181,7 +187,7 @@ async function migrateRenamedPropertyInVault(
       console.error(`[properties] échec de la migration du frontmatter pour "${fullPath}" :`, err);
       summary.errorCount += 1;
     }
-  }
+  });
 
   return summary;
 }
@@ -292,14 +298,11 @@ export function registerPropertiesHandlers(): void {
       { newId: () => crypto.randomUUID() },
     );
 
-    for (const fullPath of await walkNoteFiles(vaultPath)) {
-      let content: string;
-      try {
-        content = await fs.readFile(fullPath, 'utf8');
-      } catch {
-        continue; // Note illisible entre le listage et la lecture — ignorée.
-      }
-      merger.absorbNoteFrontmatter(parseFrontmatter(content).data);
+    const noteFiles = await walkNoteFiles(vaultPath);
+    const loaded = await mapNotesBatched(noteFiles, (fullPath) => loadCachedNote(fullPath));
+    for (const note of loaded) {
+      if (!note) continue;
+      merger.absorbNoteFrontmatter(note.data ?? parseFrontmatter(note.raw).data);
     }
 
     const updatedProperties = merger.toCreate.length > 0

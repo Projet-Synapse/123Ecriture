@@ -50,13 +50,24 @@ export function TemplatePropagation({ theme, supertags, tag, template }: { theme
     setBusy(true);
     setMessage(null);
     try {
-      const found: Plan[] = [];
+      const targets: string[] = [];
       for (const [relPath, entry] of index.entries) {
-        if (!entry.tags.some((t) => names.has(foldTag(t)))) continue;
-        const p = propagateNote(await vault.readNote(relPath), template);
-        if (p && (p.changed || p.conflicts.length > 0)) found.push({ relPath, content: p.content, added: p.added, moved: p.moved, conflicts: p.conflicts, from: p.linkedVersion });
+        if (entry.tags.some((t) => names.has(foldTag(t)))) targets.push(relPath);
       }
-      setPlans(found);
+      const results = new Array<Plan | null>(targets.length).fill(null);
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < targets.length) {
+          const idx = cursor++;
+          const relPath = targets[idx];
+          const p = propagateNote(await vault.readNote(relPath), template);
+          if (p && (p.changed || p.conflicts.length > 0)) {
+            results[idx] = { relPath, content: p.content, added: p.added, moved: p.moved, conflicts: p.conflicts, from: p.linkedVersion };
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(8, Math.max(1, targets.length)) }, worker));
+      setPlans(results.filter((item): item is Plan => item !== null));
     } catch (e) {
       setMessage('Analyse impossible : ' + errorMessage(e));
     } finally {

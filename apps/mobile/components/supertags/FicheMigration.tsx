@@ -67,12 +67,18 @@ export function FicheMigration({ theme, supertags }: { theme: Theme; supertags: 
     setMessage(null);
     setConfirm(false);
     try {
-      const found: Plan[] = [];
-      for (const c of candidates) {
-        const res = migrateFieldsToBlock(await vault.readNote(c.relPath), c.names);
-        if (res) found.push({ relPath: c.relPath, moved: res.moved });
-      }
-      setPlans(found);
+      const results = new Array<Plan | null>(candidates.length).fill(null);
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < candidates.length) {
+          const idx = cursor++;
+          const c = candidates[idx];
+          const res = migrateFieldsToBlock(await vault.readNote(c.relPath), c.names);
+          if (res) results[idx] = { relPath: c.relPath, moved: res.moved };
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(8, Math.max(1, candidates.length)) }, worker));
+      setPlans(results.filter((item): item is Plan => item !== null));
     } catch (e) {
       setMessage('Analyse impossible : ' + errorMessage(e));
     } finally {

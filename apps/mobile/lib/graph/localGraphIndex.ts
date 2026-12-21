@@ -261,6 +261,10 @@ export function groupsNeedContent(groups?: readonly GraphGroup[]): boolean {
   return groupsOf(groups).compiled.some((q) => q?.needsContent);
 }
 
+export function groupsNeedRawText(groups?: readonly GraphGroup[]): boolean {
+  return groupsOf(groups).compiled.some((q) => q?.needsRawText);
+}
+
 export function localGraphDataFromIndex(
   snapshot: { files: readonly { relPath: string; name: string; kind: VaultEntryKind; modifiedAt: number }[]; entries: ReadonlyMap<string, { links: { target: string }[]; embeds: string[]; tags: string[]; data: Record<string, unknown> }> },
   groups?: readonly GraphGroup[],
@@ -285,7 +289,7 @@ export function localGraphDataFromIndex(
       links: entry ? entry.links.map((l) => l.target) : [],
       embeds: entry?.embeds ?? [],
       tags: entry?.tags ?? [],
-      group: compiled.length > 0 ? classifyGraphEntry(groupEntry, undefined, compiled) : -1,
+      group: compiled.length > 0 ? classifyGraphEntry(groupEntry, undefined, compiled, entry ? { tags: entry.tags, data: entry.data } : undefined) : -1,
       shape: entry ? shapeFromProperties(entry.data) : null,
     });
   }

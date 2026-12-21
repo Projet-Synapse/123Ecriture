@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 
+import { getSharedVaultTree } from '../../lib/notes/useVaultTree';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { SettingsToggle } from './SettingsToggle';
 import { settingsStyles as s } from './settingsStyles';
@@ -68,7 +69,7 @@ function DefaultOpenFilePicker() {
     const load = async () => {
       if (typeof window === 'undefined' || !window.vault?.listTree) return;
       try {
-        const tree = await window.vault.listTree();
+        const tree = await getSharedVaultTree();
         const notes: { relPath: string; nom: string }[] = [];
         const walk = (nodes: VaultTreeNode[], prefix: string) => {
           for (const n of nodes) {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { listTemplateNotes, normalizeTemplateRules, type TemplateRule } from '../../lib/notes/templates';
+import { getSharedVaultTree } from '../../lib/notes/useVaultTree';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { settingsStyles as s } from './settingsStyles';
 import { softWrapPath, splitVaultChoiceLabel } from './vaultChoiceLabel';
@@ -59,7 +60,7 @@ function useVaultChoices(templatesFolder: string | undefined): { notes: Choice[]
         return;
       }
       try {
-        const tree = await window.vault.listTree();
+        const tree = await getSharedVaultTree();
         if (cancelled) return;
         const templates = new Set(listTemplateNotes(tree, templatesFolder).map((n) => n.relPath));
         const notes: Choice[] = [];

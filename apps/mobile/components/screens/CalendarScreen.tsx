@@ -10,6 +10,7 @@ import {
   shiftIsoDate,
   WEEKDAY_LABELS,
 } from '../../lib/calendar/calendarDates';
+import { getSharedVaultTree } from '../../lib/notes/useVaultTree';
 import { useVaults } from '../../lib/sync/VaultsContext';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
@@ -125,10 +126,10 @@ export function CalendarScreen({
 
   const refresh = useCallback(async () => {
     if (!vault || !calendarBridge) return;
-    const [freshTree, freshEvents] = await Promise.all([vault.listTree(), calendarBridge.listEvents()]);
+    const [freshTree, freshEvents] = await Promise.all([getSharedVaultTree(vaultPath), calendarBridge.listEvents()]);
     setTree(freshTree);
     setEvents(freshEvents);
-  }, [vault, calendarBridge]);
+  }, [vault, vaultPath, calendarBridge]);
 
   useEffect(() => {
     if (!vault || !vaultPath || !calendarBridge) return;
