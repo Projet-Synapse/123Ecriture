@@ -1,7 +1,7 @@
 // ✒️ 123ECRITURE — lib/search/yieldToEventLoop.ts — rendre la main entre deux tranches de calcul
 //////////////////////////////////////////////////////////////////////////////
 //
-// Les recherches longues (contenu des notes, outil search d'Ellie) travaillent
+// Les recherches longues (contenu des notes, outil search de l’Assistant) travaillent
 // par TRANCHES de quelques millisecondes (voir `createSlicer`) et rendent la
 // main à la boucle d'évènements entre deux tranches : la saisie, le défilement
 // et le rendu restent fluides, et une recherche obsolète peut être annulée.

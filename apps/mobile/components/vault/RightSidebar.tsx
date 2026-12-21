@@ -8,7 +8,7 @@ import type { Theme } from '../../theme';
 //
 // Panneau persistant à droite de l'éditeur Notes (voir NotesScreen.tsx,
 // bouton de repli dans l'en-tête) : un rail de boutons en haut choisit quel
-// contenu afficher en dessous (Propriétés / Occurrences / Plan / Ellie).
+// contenu afficher en dessous (Propriétés / Occurrences / Plan / Assistant).
 //
 // Invariants du fichier :
 //   • Composant purement présentationnel : NotesScreen possède l'état
@@ -23,7 +23,7 @@ import type { Theme } from '../../theme';
 //
 //////////////////////////////////////////////////////////////////////////////
 
-export type SidebarTab = 'properties' | 'supertags' | 'occurrences' | 'outline' | 'ellie';
+export type SidebarTab = 'properties' | 'supertags' | 'occurrences' | 'outline' | 'assistant';
 
 type SidebarTabConfig = { id: SidebarTab; icon: string; label: string };
 
@@ -32,7 +32,7 @@ const TABS: SidebarTabConfig[] = [
   { id: 'supertags', icon: '＃', label: 'Supertags' },
   { id: 'occurrences', icon: '🔤', label: 'Occurrences' },
   { id: 'outline', icon: '📑', label: 'Plan' },
-  { id: 'ellie', icon: '💬', label: 'Assistant' },
+  { id: 'assistant', icon: '💬', label: 'Assistant' },
 ];
 
 type Props = {

@@ -3,14 +3,14 @@
 //
 // Calcule les compteurs, filtres, résumés factuels et fusion multi-coffres
 // du journal d'activité de la passerelle IA (MCP LAN + Assistant intégré),
-// ainsi que le résumé vérifié des outils exécutés sur une réponse d'Ellie.
+// ainsi que le résumé vérifié des outils exécutés sur une réponse de l’Assistant.
 //
 // Module PUR (aucun import Node / React / RN) — testé dans aiActivity.test.ts.
 //
 //////////////////////////////////////////////////////////////////////////////
 
 import { AI_JOURNAL_MAX, type AiJournalEntry, type AiJournalSource } from './aiPolicy';
-export type EllieStepLike = {
+export type AiStepLike = {
   id: string;
   label: string;
   detail?: string;
@@ -147,7 +147,7 @@ export type AssistantToolActivityItem = {
   id: string;
   label: string;
   detail?: string;
-  status: EllieStepLike['status'];
+  status: AiStepLike['status'];
 };
 
 export type AssistantToolActivitySummary = {
@@ -160,7 +160,7 @@ export type AssistantToolActivitySummary = {
 };
 
 // Résume les outils réellement exécutés pendant un tour de l'assistant intégré.
-export function summarizeAssistantTools(steps: readonly EllieStepLike[] | undefined): AssistantToolActivitySummary {
+export function summarizeAssistantTools(steps: readonly AiStepLike[] | undefined): AssistantToolActivitySummary {
   const realSteps = (steps ?? []).filter((s) => !s.repeated && s.status !== 'running');
   let verifiedCount = 0;
   let deniedCount = 0;

@@ -1,5 +1,5 @@
 import { installedAppVersion } from '../updaterAndroid';
-import { reloadEllieSetup } from '../ai/ellieSetupState';
+import { reloadAiSetup } from '../ai/aiSetupState';
 import { reloadSupertags } from '../supertags';
 import { reloadMaps } from '../maps';
 import { checkAppUpdate, hydrateSyncSettings, loadSyncSettings, subscribeSyncSettings, type SyncSettings } from './syncSettings';
@@ -332,7 +332,7 @@ export function SyncStatusProvider({ children }: { children: ReactNode }) {
         reloadVaultPreferences();
         reloadSupertags();
         reloadMaps();
-        reloadEllieSetup();
+        reloadAiSetup();
       }
       // v0.4.29 : annoncer aux autres appareils du compte qu'un cycle a
       // change le cloud — ils lanceront un cycle ~3 s plus tard au lieu

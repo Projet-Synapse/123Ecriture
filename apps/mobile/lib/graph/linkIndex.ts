@@ -4,8 +4,8 @@
 // Le graphe du coffre (liens sortants, rétroliens, voisins, notes les plus
 // connectées, orphelines) sous forme de fonctions PURES, sans écran ni
 // lecture de fichier : on leur donne la liste des notes et, pour chacune,
-// les cibles `[[...]]` qu'elle contient. Sert aux outils graphe d'Ellie
-// (lib/ai/ellieSourceGraph.ts) ; la vue graphique (GraphView.tsx) réutilise
+// les cibles `[[...]]` qu'elle contient. Sert aux outils graphe de l’Assistant
+// (lib/ai/aiSourceGraph.ts) ; la vue graphique (GraphView.tsx) réutilise
 // `extractWikiLinks` d'ici, pour qu'une même syntaxe soit lue partout.
 //
 // Invariants du fichier :

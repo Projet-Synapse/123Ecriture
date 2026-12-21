@@ -268,7 +268,7 @@ export async function fillGroupMatchCache(
 }
 
 // Rang du premier groupe qui reconnaît UNE note (−1 = aucun), pour qui n'a
-// pas toutes les notes en mémoire (outils graphe d'Ellie : on lit les notes
+// pas toutes les notes en mémoire (outils graphe de l’Assistant : on lit les notes
 // une à une et on ne garde pas leur contenu). Même parseur, même moteur
 // que computeGroupMatches : le résultat est identique. `compiled` vient de
 // compileGroupQuery (une fois par requête). `content` absent : un critère

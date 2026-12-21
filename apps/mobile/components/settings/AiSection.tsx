@@ -10,6 +10,7 @@ import {
   isVaultAllowedForAi,
   normalizeAiGateway,
   normalizeIpAddress,
+  removeAlwaysAllowedFile,
   parseAiJournal,
   shouldBindLan,
   type AiGatewaySettings,
@@ -29,7 +30,7 @@ import {
   type AiActivityFilter,
 } from '../../lib/ai/aiActivity';
 import { appendAiJournal } from '../../lib/ai/aiPolicy';
-import { executeRendererWrite, rendererWriteQueue, subscribeEllieJournal } from '../../lib/ai/ellieVault';
+import { executeRendererWrite, rendererWriteQueue, subscribeAiJournal } from '../../lib/ai/aiVault';
 import { getSharedVaultTree } from '../../lib/notes/useVaultTree';
 import { sha256HexOfText } from '../../lib/sync/nativeSha256';
 import { usePreferences } from '../../preferences/PreferencesContext';
@@ -291,7 +292,7 @@ function useAiJournal(): { entries: AiJournalEntry[]; reload: () => void; clear:
       );
     } else {
       unsubs.push(
-        subscribeEllieJournal((entry) => {
+        subscribeAiJournal((entry) => {
           setEntries((prev) => appendAiJournal(prev, entry));
         }),
       );
@@ -394,14 +395,40 @@ export function AiGatewaySection() {
   };
 
   const toggleVaultAllowed = (vaultId: string) => {
-    const currentAllowed = vaults
-      .filter((v) => isVaultAllowedForAi(v.id, activeId, gateway))
-      .map((v) => v.id);
-    const next = currentAllowed.includes(vaultId)
-      ? currentAllowed.filter((id) => id !== vaultId)
-      : [...currentAllowed, vaultId];
-    save({ allowedVaultIds: next });
+    const wasAllowed = isVaultAllowedForAi(vaultId, activeId, gateway);
+    const prevAllowed = gateway.allowedVaultIds ?? [];
+    const prevExcluded = gateway.excludedVaultIds ?? [];
+    if (wasAllowed) {
+      const nextAllowed = prevAllowed.filter((id) => id !== vaultId);
+      const nextExcluded = vaultId === activeId
+        ? [...new Set([...prevExcluded, vaultId])]
+        : prevExcluded;
+      save({
+        allowedVaultIds: nextAllowed,
+        excludedVaultIds: nextExcluded.length > 0 ? nextExcluded : undefined,
+      });
+    } else {
+      const nextExcluded = prevExcluded.filter((id) => id !== vaultId);
+      const nextAllowed = vaultId === activeId
+        ? prevAllowed
+        : [...new Set([...prevAllowed, vaultId])];
+      save({
+        allowedVaultIds: nextAllowed,
+        excludedVaultIds: nextExcluded.length > 0 ? nextExcluded : undefined,
+      });
+    }
   };
+
+  const alwaysAllowedEntries = useMemo(() => {
+    const map = gateway.alwaysAllowedFiles ?? {};
+    const out: { vaultId: string; vaultLabel: string; path: string }[] = [];
+    for (const [vId, paths] of Object.entries(map)) {
+      const found = vaults.find((v) => v.id === vId);
+      const vaultLabel = found?.name ?? (vId === 'default' ? 'Coffre actif' : vId);
+      for (const p of paths) out.push({ vaultId: vId, vaultLabel, path: p });
+    }
+    return out;
+  }, [gateway.alwaysAllowedFiles, vaults]);
 
   const addLanIp = () => {
     const norm = normalizeIpAddress(ipInput);
@@ -458,7 +485,7 @@ export function AiGatewaySection() {
       {/* Autorisation coffre par coffre */}
       <Text style={[s.label, { color: theme.textMuted }]}>Coffres autorisés pour l’IA</Text>
       <Text style={[s.hint, { color: theme.textMuted }]}>
-        Autorise tes coffres un par un. L’IA ne voit et n’accède qu’aux coffres cochés (sans changer ton coffre actif).
+        Ton coffre actif est accessible par défaut à l’IA. Tu peux cocher d’autres coffres ou retirer le coffre actif si besoin.
       </Text>
       {vaults.length === 0 ? (
         <Text style={[s.hint, { color: theme.textMuted }]}>
@@ -477,6 +504,32 @@ export function AiGatewaySection() {
             />
           );
         })
+      )}
+
+      {alwaysAllowedEntries.length > 0 && (
+        <>
+          <Text style={[s.label, { color: theme.textMuted }]}>
+            Fichiers toujours autorisés ({alwaysAllowedEntries.length})
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {alwaysAllowedEntries.map((item) => (
+              <View key={`${item.vaultId}::${item.path}`} style={{ flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4, borderColor: theme.border, backgroundColor: theme.background }}>
+                <Text style={{ color: theme.text, fontSize: 12 }}>
+                  ✅ {item.vaultLabel} / {item.path}
+                </Text>
+                <Pressable
+                  onPress={() => void setAiGateway(removeAlwaysAllowedFile(gateway, item.vaultId, item.path))}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Révoquer l’autorisation permanente pour ${item.path}`}
+                  hitSlop={8}
+                  style={{ marginLeft: 6 }}
+                >
+                  <Text style={{ color: theme.textMuted }}>✕</Text>
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        </>
       )}
 
       {/* File de confirmation des écritures */}

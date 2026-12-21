@@ -3,7 +3,7 @@
 //
 // Couche unifiée multi-coffres (vaultGateway) utilisée par :
 //   • le serveur MCP (local / réseau local sécurisé, electron/aiGateway.ts) ;
-//   • l'Assistant intégré (Ellie, via IPC ai-gateway:call-tool).
+//   • l'Assistant intégré (Assistant, via IPC ai-gateway:call-tool).
 //
 // Aucun import Electron ici : testable directement en isolation dans Vitest
 // sur de vrais coffres temporaires.
@@ -55,13 +55,14 @@ import {
   runListTasks,
   TASK_LISTS_FILE,
   TASKS_FILE,
-} from '../../mobile/lib/ai/ellieSourceTasks';
+} from '../../mobile/lib/ai/aiSourceTasks';
 import {
   runVaultAiToolDetailed,
   type McpDeps,
   type McpResolvedVault,
   type McpSearchHit,
   type McpToolRun,
+  type McpToolRunOptions,
   type McpVaultSummary,
 } from '../../mobile/lib/ai/mcpCore';
 import {
@@ -234,9 +235,14 @@ export function createVaultGateway(host: VaultGatewayHost) {
     const vaultPrefs = readVaultPreferencesFile(vault.path);
     const locked = vaultPrefs ? normalizeLockedPaths(vaultPrefs.aiLockedPaths) : [];
     const vaultGw = vaultPrefs?.aiGateway ? normalizeAiGateway(vaultPrefs.aiGateway) : null;
+    const mergedAlwaysAllowed: Record<string, string[]> = {
+      ...(global.settings.alwaysAllowedFiles ?? {}),
+      ...(vaultGw?.alwaysAllowedFiles ?? {}),
+    };
     const settings: AiGatewaySettings = {
       ...global.settings,
       allowedFolders: vaultGw ? vaultGw.allowedFolders : global.activeVault?.id === vault.id ? global.settings.allowedFolders : [],
+      ...(Object.keys(mergedAlwaysAllowed).length > 0 ? { alwaysAllowedFiles: mergedAlwaysAllowed } : {}),
     };
     return { settings, locked };
   }
@@ -605,8 +611,19 @@ export function createVaultGateway(host: VaultGatewayHost) {
     };
   }
 
-  async function callTool(name: string, args: Record<string, unknown>, client?: string, source: AiJournalSource = 'assistant'): Promise<McpToolRun> {
-    return runVaultAiToolDetailed(name, args, createMcpDeps(client, source));
+  async function callTool(
+    name: string,
+    args: Record<string, unknown>,
+    client?: string,
+    source: AiJournalSource = 'assistant',
+    options?: McpToolRunOptions,
+  ): Promise<McpToolRun> {
+    return runVaultAiToolDetailed(name, args, createMcpDeps(client, source), options);
+  }
+
+  function logAssistantEntry(entry: AiJournalEntry): void {
+    const { activeVault } = loadGlobalSettings();
+    if (activeVault) appendVaultJournal(activeVault.path, { source: 'assistant', ...entry });
   }
 
   async function approvePending(id: string): Promise<{ ok: boolean; message: string }> {
@@ -769,6 +786,7 @@ export function createVaultGateway(host: VaultGatewayHost) {
     listAuthorizedVaults,
     createMcpDeps,
     callTool,
+    logAssistantEntry,
     writeQueue,
     listPending: (): AiPendingWriteRequest[] => writeQueue.listPending(),
     approvePending,

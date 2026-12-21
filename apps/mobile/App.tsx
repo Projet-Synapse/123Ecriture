@@ -5,7 +5,7 @@ import type { Theme } from './theme';
 
 import { AppShell, type NotesActions } from './components/AppShell';
 import { CalendarScreen } from './components/screens/CalendarScreen';
-import { EllieScreen } from './components/screens/EllieScreen';
+import { AiScreen } from './components/screens/AiScreen';
 import { GraphView } from './components/editors/GraphView';
 import { TimelineScreen } from './components/timeline/TimelineScreen';
 import { MapsScreen } from './components/maps/MapsScreen';
@@ -182,7 +182,7 @@ function Root() {
   const clearPendingOpenWikilink = useCallback(() => setPendingOpenWikilink(null), []);
 
   // Dossier à révéler dans l'explorateur (clic sur un chemin de la démarche
-  // d'Ellie) : même mécanique que pendingOpenRelPath, pour les dossiers.
+  // de l’Assistant) : même mécanique que pendingOpenRelPath, pour les dossiers.
   const [pendingOpenFolderRelPath, setPendingOpenFolderRelPath] = useState<string | null>(null);
   const requestOpenFolder = useCallback((relPath: string) => {
     setPendingOpenFolderRelPath(relPath);
@@ -332,8 +332,8 @@ function Root() {
         onOpenedPendingNewEvent={clearPendingNewEvent}
       />
     );
-  } else if (activeId === 'ellie') {
-    content = <EllieScreen onRequestOpenNote={requestOpenNote} onRequestOpenFolder={requestOpenFolder} onOpenSettings={() => setActiveId('settings')} />;
+  } else if (activeId === 'assistant') {
+    content = <AiScreen onRequestOpenNote={requestOpenNote} onRequestOpenFolder={requestOpenFolder} onOpenSettings={() => setActiveId('settings')} />;
   } else if (activeId === 'settings') {
     content = <SettingsScreen />;
   }

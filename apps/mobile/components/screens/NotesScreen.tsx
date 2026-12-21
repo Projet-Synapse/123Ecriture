@@ -32,18 +32,18 @@ import { applyAutoVaultFormulas, applyAutoVaultFormulasToContent } from '../../l
 import { applyPathChange, isPathAffected, mergeRestoredOpenTabs, remapPath, tabScrollOffset, visibleOpenTabs } from '../../lib/notes/openTabs';
 import { aiLockMenuItem, normalizeLockedPaths } from '../../lib/ai/aiLock';
 import { normalizeAiGateway } from '../../lib/ai/aiPolicy';
-import { runEllieTurn } from '../../lib/ai/ellieChat';
-import { resolveEllieHttp } from '../../lib/ai/ellieClient';
-import { assistantSubject, normalizeAiChat } from '../../lib/ai/ellieSettings';
+import { runAiTurn } from '../../lib/ai/aiChat';
+import { resolveAiHttp } from '../../lib/ai/aiClient';
+import { assistantSubject, normalizeAiChat } from '../../lib/ai/aiSettings';
 import {
-  canRequestEllieAnalysis,
-  ELLIE_ANALYZE_PROMPT,
-  ellieAnalysisToasts,
-  parseEllieAnalysis,
-  queueEllieSuggestion,
-} from '../../lib/ai/ellieSuggestions';
-import { setEllieOpenNote } from '../../lib/ai/ellieCurrentNote';
-import { createRendererEllieVault } from '../../lib/ai/ellieVault';
+  canRequestAiAnalysis,
+  AI_ANALYZE_PROMPT,
+  aiAnalysisToasts,
+  parseAiAnalysis,
+  queueAiSuggestion,
+} from '../../lib/ai/aiSuggestions';
+import { setAiOpenNote } from '../../lib/ai/aiCurrentNote';
+import { createRendererAiVault } from '../../lib/ai/aiVault';
 import { convertNoteFormat, formatConversionBetween, willConvertFormat } from '../../lib/notes/renameTarget';
 import { linkRewriteKind, renamedPath, rewriteCanvasLinks, rewriteNoteLinks } from '../../lib/notes/linkRewrite';
 import { notify, setToastActionHandler } from '../../lib/notify/notify';
@@ -126,8 +126,8 @@ import { ResizeHandle } from '../ResizeHandle';
 import { ExplorerPager, type ExplorerPagerHandle } from '../explorer/ExplorerPager';
 import { ExplorerToggleButton } from '../explorer/ExplorerToggleButton';
 import { RightSidebar, type SidebarTab } from '../vault/RightSidebar';
-import { EllieAmpouleButton } from '../vault/EllieAmpouleButton';
-import { ElliePanel } from '../vault/ElliePanel';
+import { AiAmpouleButton } from '../vault/AiAmpouleButton';
+import { AiPanel } from '../vault/AiPanel';
 import { OutlinePanel } from '../vault/OutlinePanel';
 import { LocalGraphPanel } from '../vault/LocalGraphPanel';
 import { SupertagsPanel } from '../supertags/SupertagsPanel';
@@ -244,7 +244,7 @@ type Props = {
   pendingOpenWikilink?: string | null;
   onOpenedPendingWikilink?: () => void;
   // Dossier à révéler dans l'explorateur, demandé par un AUTRE écran (clic sur
-  // un chemin de la démarche d'Ellie, page Ellie) — même mécanique que
+  // un chemin de la démarche de l’Assistant, page Assistant) — même mécanique que
   // `pendingOpenRelPath`. `onOpenedPendingFolder` remet le champ à null.
   pendingOpenFolderRelPath?: string | null;
   onOpenedPendingFolder?: () => void;
@@ -552,7 +552,7 @@ export function NotesScreen({
   // côté du contenu quel qu'il soit.
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('properties');
-  const [ellieSheetOpen, setEllieSheetOpen] = useState(false);
+  const [aiSheetOpen, setAiSheetOpen] = useState(false);
   // Redimensionnement/repli au curseur des 2 barres latérales internes à
   // cet écran (voir lib/useResizablePanel.ts, components/ResizeHandle.tsx —
   // la 3e, la nav générale, est gérée par AppShell.tsx). Le panneau droit
@@ -1127,13 +1127,13 @@ export function NotesScreen({
   // leurs pastilles, pas à chaque frappe.
   const notePathList = useMemo(() => flattenNotes(tree).map((note) => note.relPath), [tree]);
   const activeNoteRelPath = activeNote?.relPath ?? null;
-  // La page Ellie (section de la barre latérale) ne voit pas cet écran :
+  // La page Assistant (section de la barre latérale) ne voit pas cet écran :
   // on lui publie la note ouverte (notes texte uniquement — jamais un
   // canvas/graphique, où « Insérer dans la note » corromprait le fichier).
   const activeNoteName = activeNote?.name ?? null;
   const activeNoteIsText = activeNoteRelPath ? /\.mdx?$/i.test(activeNoteRelPath) : false;
   useEffect(() => {
-    setEllieOpenNote(activeNoteRelPath && activeNoteName !== null && activeNoteIsText ? { relPath: activeNoteRelPath, name: activeNoteName } : null);
+    setAiOpenNote(activeNoteRelPath && activeNoteName !== null && activeNoteIsText ? { relPath: activeNoteRelPath, name: activeNoteName } : null);
   }, [activeNoteRelPath, activeNoteName, activeNoteIsText]);
   const isWikilinkResolved = useMemo(
     () => createWikilinkResolver(flattenNotes(tree), activeNoteRelPath).isResolved,
@@ -3294,7 +3294,7 @@ export function NotesScreen({
     }),
     [renduEdited, applyRendus],
   );
-  const ellieGuide = useMemo(() => {
+  const aiGuide = useMemo(() => {
     if (!guideTagsKey) return '';
     try {
       return supertagGuide(supertagsForGuide.supertags, guideTagsKey.split(NOTE_TAGS_SEPARATOR));
@@ -3351,9 +3351,9 @@ export function NotesScreen({
     view.focus();
   };
 
-  // Insertion d'une proposition d'Ellie au curseur — uniquement sur clic
+  // Insertion d'une proposition de l’Assistant au curseur — uniquement sur clic
   // (« Insérer dans la note »). Même chemin que l'insertion d'un modèle.
-  const insertEllieText = (text: string) => {
+  const insertAiText = (text: string) => {
     const view = viewRef.current;
     if (!view) {
       if (nativeEditorCommandRef.current) {
@@ -3372,29 +3372,29 @@ export function NotesScreen({
     view.focus();
   };
 
-  const openElliePanel = useCallback(() => {
-    if (isNativeLayout) setEllieSheetOpen(true);
+  const openAiPanel = useCallback(() => {
+    if (isNativeLayout) setAiSheetOpen(true);
     else {
-      setSidebarTab('ellie');
+      setSidebarTab('assistant');
       setSidebarOpen(true);
     }
   }, [isNativeLayout]);
 
   const analysisAbortRef = useRef<AbortController | null>(null);
   const [analyzingNote, setAnalyzingNote] = useState(false);
-  const ellieAccess = canRequestEllieAnalysis(
+  const aiAccess = canRequestAiAnalysis(
     normalizeAiGateway(preferences.aiGateway),
     aiLockedPaths,
     activeNote?.relPath,
   );
 
-  const requestEllieAnalysis = async () => {
+  const requestAiAnalysis = async () => {
     if (analyzingNote) {
       analysisAbortRef.current?.abort();
       return;
     }
-    if (ellieAccess.ok === false) {
-      notify({ type: 'warning', message: ellieAccess.reason });
+    if (aiAccess.ok === false) {
+      notify({ type: 'warning', message: aiAccess.reason });
       return;
     }
     if (!activeNote) return;
@@ -3404,15 +3404,15 @@ export function NotesScreen({
     analysisAbortRef.current = ctrl;
     setAnalyzingNote(true);
     try {
-      const vaultAi = createRendererEllieVault(async () => ({ settings: gateway, locked: aiLockedPaths }), chat.name);
-      const result = await runEllieTurn({
+      const vaultAi = createRendererAiVault(async () => ({ settings: gateway, locked: aiLockedPaths }), chat.name);
+      const result = await runAiTurn({
         settings: chat,
         gateway,
         history: [],
-        userText: ELLIE_ANALYZE_PROMPT,
+        userText: AI_ANALYZE_PROMPT,
         includeNote: true,
         note: { relPath: activeNote.relPath, name: activeNote.name, content: bodyOnly },
-        http: resolveEllieHttp(),
+        http: resolveAiHttp(),
         vault: vaultAi,
         signal: ctrl.signal,
         // L'ampoule analyse la note ouverte : pas d'outils, de web ni de
@@ -3421,7 +3421,7 @@ export function NotesScreen({
         allowExtras: false,
       });
       if (ctrl.signal.aborted) return;
-      const toasts = ellieAnalysisToasts(parseEllieAnalysis(result.content));
+      const toasts = aiAnalysisToasts(parseAiAnalysis(result.content));
       if (toasts.length === 0) {
         notify({ type: 'info', message: `${assistantSubject(chat.name)} n’a pas proposé d’amélioration.` });
         return;
@@ -3429,10 +3429,10 @@ export function NotesScreen({
       toasts.forEach((toast, i) => {
         notify({
           type: 'info',
-          key: `ellie-suggestion:${Date.now()}:${i}`,
+          key: `assistant-suggestion:${Date.now()}:${i}`,
           message: toast.message,
           duration: 0,
-          action: { kind: 'ellie-suggestion', body: toast.body },
+          action: { kind: 'assistant-suggestion', body: toast.body },
         });
       });
     } catch (err) {
@@ -3446,12 +3446,12 @@ export function NotesScreen({
 
   useEffect(() => {
     setToastActionHandler((action) => {
-      if (action.kind !== 'ellie-suggestion') return;
-      queueEllieSuggestion(action.body);
-      openElliePanel();
+      if (action.kind !== 'assistant-suggestion') return;
+      queueAiSuggestion(action.body);
+      openAiPanel();
     });
     return () => setToastActionHandler(null);
-  }, [openElliePanel]);
+  }, [openAiPanel]);
 
   // Clic sur un [[lien interne]] (voir NoteRenderer.tsx) — résout par NOM
   // de note (comme Obsidian, insensible à la casse) ou par chemin quand le
@@ -4246,7 +4246,7 @@ export function NotesScreen({
                 />
               )}
               {/* Groupe de droite de l'en-tête : statut de sauvegarde,
-                  ampoule Ellie 💡, menu ⋯ des actions de la note, 💬 Ellie,
+                  ampoule Assistant 💡, menu ⋯ des actions de la note, 💬 Assistant,
                   panneau latéral — regroupés pour que space-between ne
                   disperse pas les éléments (le titre reste seul à gauche). */}
               <View style={styles.editorHeaderRight}>
@@ -4255,12 +4255,12 @@ export function NotesScreen({
                   {status === 'saved' && 'Enregistré'}
                   {status === 'error' && '⚠️ Échec de la sauvegarde'}
                 </Text>
-                <EllieAmpouleButton
+                <AiAmpouleButton
                   theme={theme}
-                  disabled={ellieAccess.ok === false}
+                  disabled={aiAccess.ok === false}
                   analyzing={analyzingNote}
-                  disabledReason={ellieAccess.ok === false ? ellieAccess.reason : undefined}
-                  onPress={() => void requestEllieAnalysis()}
+                  disabledReason={aiAccess.ok === false ? aiAccess.reason : undefined}
+                  onPress={() => void requestAiAnalysis()}
                 />
                 <NoteTasksButton
                   theme={theme}
@@ -4277,16 +4277,16 @@ export function NotesScreen({
                 </Pressable>
                 <Pressable
                   onPress={() => {
-                    if (isNativeLayout) setEllieSheetOpen(true);
+                    if (isNativeLayout) setAiSheetOpen(true);
                     else {
-                      setSidebarTab('ellie');
+                      setSidebarTab('assistant');
                       setSidebarOpen(true);
                     }
                   }}
                   style={styles.sidebarToggle}
                   accessibilityLabel="Parler avec l'Assistant"
                 >
-                  <Text style={{ color: ellieSheetOpen || (sidebarOpen && sidebarTab === 'ellie') ? theme.accent : theme.textMuted }}>💬</Text>
+                  <Text style={{ color: aiSheetOpen || (sidebarOpen && sidebarTab === 'assistant') ? theme.accent : theme.textMuted }}>💬</Text>
                 </Pressable>
                 <Pressable
                   onPress={() => setSidebarOpen((open) => !open)}
@@ -4782,11 +4782,11 @@ export function NotesScreen({
                           view.focus();
                         }}
                       />
-                    ) : sidebarTab === 'ellie' ? (
-                      <ElliePanel
+                    ) : sidebarTab === 'assistant' ? (
+                      <AiPanel
                         theme={theme}
-                        currentNote={activeNote ? { relPath: activeNote.relPath, name: activeNote.name, content: bodyOnly, guide: ellieGuide || undefined } : null}
-                        onInsertIntoNote={insertEllieText}
+                        currentNote={activeNote ? { relPath: activeNote.relPath, name: activeNote.name, content: bodyOnly, guide: aiGuide || undefined } : null}
+                        onInsertIntoNote={insertAiText}
                         onOpenWikilink={(target) => void handleOpenWikilink(target)}
                         onOpenPath={(path, isFolder) => (isFolder ? revealFolder(path) : openNoteByRelPath(path))}
                       />
@@ -4807,21 +4807,21 @@ export function NotesScreen({
                 </>
               )}
               {isNativeLayout && (
-                <Modal visible={ellieSheetOpen} animationType="slide" onRequestClose={() => setEllieSheetOpen(false)}>
+                <Modal visible={aiSheetOpen} animationType="slide" onRequestClose={() => setAiSheetOpen(false)}>
                   <View style={{ flex: 1, backgroundColor: theme.background }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: theme.border }}>
                       <Text style={{ color: theme.text, fontWeight: '700' }}>Assistant</Text>
-                      <Pressable onPress={() => setEllieSheetOpen(false)} accessibilityLabel="Fermer l'Assistant" style={styles.sidebarToggle}>
+                      <Pressable onPress={() => setAiSheetOpen(false)} accessibilityLabel="Fermer l'Assistant" style={styles.sidebarToggle}>
                         <Text style={{ color: theme.textMuted }}>Fermer</Text>
                       </Pressable>
                     </View>
-                    <ElliePanel
+                    <AiPanel
                       theme={theme}
-                      currentNote={activeNote ? { relPath: activeNote.relPath, name: activeNote.name, content: bodyOnly, guide: ellieGuide || undefined } : null}
-                      onInsertIntoNote={insertEllieText}
+                      currentNote={activeNote ? { relPath: activeNote.relPath, name: activeNote.name, content: bodyOnly, guide: aiGuide || undefined } : null}
+                      onInsertIntoNote={insertAiText}
                       onOpenWikilink={(target) => void handleOpenWikilink(target)}
                       onOpenPath={(path, isFolder) => {
-                        setEllieSheetOpen(false);
+                        setAiSheetOpen(false);
                         if (isFolder) revealFolder(path);
                         else openNoteByRelPath(path);
                       }}

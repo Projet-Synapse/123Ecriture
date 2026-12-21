@@ -35,7 +35,7 @@ export const SECTIONS: Section[] = [
   // pas ; Assistant passe à Alt+9 et Paramètres à Alt+0 (voir
   // sectionIndexFromKey).
   { id: 'supertags', label: 'Supertags', icon: '＃' },
-  { id: 'ellie', label: 'Assistant', icon: '💬' },
+  { id: 'assistant', label: 'Assistant', icon: '💬' },
   { id: 'settings', label: 'Paramètres', icon: '⚙️' },
 ];
 

@@ -95,7 +95,7 @@ describe('serveur MCP (lecture seule)', () => {
   });
 });
 
-describe('options d’Ellie (recherche riche, plafonds)', () => {
+describe('options de l’Assistant (recherche riche, plafonds)', () => {
   it('passe par la recherche riche mais refiltre chaque résultat (verrous, dossiers autorisés)', async () => {
     const { d, journal } = deps();
     d.search = async () => [

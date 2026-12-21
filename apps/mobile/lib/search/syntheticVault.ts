@@ -71,7 +71,7 @@ export function generateSyntheticVault(count: number, seed = 123): SyntheticNote
 //////// Coffre en mémoire (source de recherche) ///////////////////////////////
 
 // Arborescence + contenu en mémoire d'un coffre synthétique, au format
-// attendu par searchVault/createEllieVaultSearch. `reads` compte les lectures
+// attendu par searchVault/createAiVaultSearch. `reads` compte les lectures
 // de notes (cache, annulation) ; `files`/`mtimes` permettent de « modifier »
 // une note.
 export function buildSyntheticSource(count: number, seed: number, opts?: { delayMs?: number }) {

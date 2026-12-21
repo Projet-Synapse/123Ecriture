@@ -4,7 +4,7 @@ import { scrollTargetForTab, tabBarOverflowHints } from './tabBarScroll';
 
 // Largeurs approximatives des 7 onglets actuels (icône + libellé
 // 11 px + paddingHorizontal 8, voir AppShell.tsx `navItemNarrow`) :
-// Notes, Graphique, Tables, Tâches, Calendrier, Ellie, Paramètres.
+// Notes, Graphique, Tables, Tâches, Calendrier, Assistant, Paramètres.
 const TAB_WIDTHS = [52, 74, 54, 56, 84, 44, 88];
 
 function layoutTabs(widths: number[]) {
@@ -37,16 +37,16 @@ describe('scrollTargetForTab', () => {
     expect(settings.x + settings.width).toBeLessThanOrEqual(target! + 360);
   });
 
-  it('sur 320 dp (plus étroit), Paramètres et Ellie restent atteignables', () => {
+  it('sur 320 dp (plus étroit), Paramètres et Assistant restent atteignables', () => {
     const tabs = layoutTabs(TAB_WIDTHS);
     const settings = tabs[tabs.length - 1];
-    const ellie = tabs[tabs.length - 2];
+    const assistant = tabs[tabs.length - 2];
     const settingsTarget = scrollTargetForTab(settings, 0, 320);
-    const ellieTarget = scrollTargetForTab(ellie, 0, 320);
+    const aiTarget = scrollTargetForTab(assistant, 0, 320);
     expect(settingsTarget).not.toBeNull();
-    expect(ellieTarget).not.toBeNull();
+    expect(aiTarget).not.toBeNull();
     expect(settings.x + settings.width).toBeLessThanOrEqual(settingsTarget! + 320);
-    expect(ellie.x + ellie.width).toBeLessThanOrEqual(ellieTarget! + 320);
+    expect(assistant.x + assistant.width).toBeLessThanOrEqual(aiTarget! + 320);
   });
 
   it('remonte vers la gauche quand l’onglet est à gauche du viewport', () => {

@@ -23,7 +23,7 @@ import {
   type AiGatewaySettings,
   type AiJournalEntry,
 } from './aiPolicy';
-import type { EllieStep } from './ellieProcess';
+import type { AiStep } from './aiProcess';
 
 const tempDirs: string[] = [];
 
@@ -119,7 +119,7 @@ describe('aiActivity — compteurs, filtres, fusion et résumé assistant', () =
     expect(none.total).toBe(0);
     expect(none.badgeText).toContain('Aucun outil appelé');
 
-    const steps: EllieStep[] = [
+    const steps: AiStep[] = [
       { id: 's1', kind: 'vault_list', label: '📁 Liste : WORLDBUILDING', detail: '14 éléments', status: 'done' },
       { id: 's2', kind: 'vault_read', label: '📄 Lecture : Monde/A.md', detail: '1 240 car.', status: 'done' },
       { id: 's3', kind: 'vault_read', label: '📄 Lecture : Monde/A.md', status: 'done', repeated: true },
@@ -129,7 +129,7 @@ describe('aiActivity — compteurs, filtres, fusion et résumé assistant', () =
     expect(ok.badgeText).toBe('✅ 2 outils vérifiés');
     expect(ok.items).toHaveLength(2);
 
-    const deniedStep: EllieStep = { id: 's4', kind: 'vault_read', label: '📄 Privé.md', detail: 'Verrouillé', status: 'denied' };
+    const deniedStep: AiStep = { id: 's4', kind: 'vault_read', label: '📄 Privé.md', detail: 'Verrouillé', status: 'denied' };
     const mixed = summarizeAssistantTools([...steps, deniedStep]);
     expect(mixed.badgeText).toBe('✅ 2 outils vérifiés · 1 refus/erreur');
   });
@@ -169,11 +169,11 @@ describe('passerelle multi-coffres — preuves enrichies, temps réel, effacemen
 
     try {
       // 1. Appels assistant intégré (source = 'assistant')
-      await gateway.callTool('list_vaults', {}, 'Ellie');
-      await gateway.callTool('list_files', { vault: 'WORLDBUILDING' }, 'Ellie');
-      await gateway.callTool('read_file', { vault: 'WORLDBUILDING', path: 'Lore/Dragon.md' }, 'Ellie');
-      await gateway.callTool('search', { vault: 'WORLDBUILDING', query: 'dragon' }, 'Ellie');
-      await gateway.callTool('create_file', { vault: 'WORLDBUILDING', path: 'Lore/New.md', content: 'Contenu test' }, 'Ellie');
+      await gateway.callTool('list_vaults', {}, 'Assistant');
+      await gateway.callTool('list_files', { vault: 'WORLDBUILDING' }, 'Assistant');
+      await gateway.callTool('read_file', { vault: 'WORLDBUILDING', path: 'Lore/Dragon.md' }, 'Assistant');
+      await gateway.callTool('search', { vault: 'WORLDBUILDING', query: 'dragon' }, 'Assistant');
+      await gateway.callTool('create_file', { vault: 'WORLDBUILDING', path: 'Lore/New.md', content: 'Contenu test' }, 'Assistant');
 
       // 2. Appel écriture en mode ask puis approbation
       const editRun = await gateway.callTool('edit_file', { vault: 'WORLDBUILDING', path: 'Lore/New.md', content: 'Suite', mode: 'append' }, 'Murphy', 'mcp');

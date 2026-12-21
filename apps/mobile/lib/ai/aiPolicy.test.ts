@@ -7,7 +7,10 @@ import {
   DEFAULT_AI_GATEWAY,
   generateAiToken,
   isVisibleToAi,
+  addAlwaysAllowedFile,
+  isFileAlwaysAllowed,
   normalizeAiGateway,
+  removeAlwaysAllowedFile,
   parseAiJournal,
   isIpAllowedForLan,
   isVaultAllowedForAi,
@@ -21,8 +24,9 @@ const on: AiGatewaySettings = { ...DEFAULT_AI_GATEWAY, enabled: true };
 const locked = ['Privé', 'Journal/Santé.md'];
 
 describe('decideAiAction', () => {
-  it('désactivée par défaut : tout est refusé', () => {
-    expect(decideAiAction(DEFAULT_AI_GATEWAY, [], { action: 'read', path: 'a.md' }).decision).toBe('deny');
+  it('activée par défaut sur le coffre actif, et refuse tout si explicitement désactivée', () => {
+    expect(decideAiAction(DEFAULT_AI_GATEWAY, [], { action: 'read', path: 'a.md' }).decision).toBe('allow');
+    expect(decideAiAction({ ...DEFAULT_AI_GATEWAY, enabled: false }, [], { action: 'read', path: 'a.md' }).decision).toBe('deny');
   });
 
   it('lecture autorisée et écritures avec confirmation (ask) par défaut', () => {
@@ -69,7 +73,8 @@ describe('decideAiAction', () => {
 describe('réglage, jeton, journal', () => {
   it('normalisation tolérante', () => {
     const n = normalizeAiGateway({ enabled: 'oui', permissions: { edit: 'allow', read: 'n’importe' }, tokenHash: 'abc' });
-    expect(n.enabled).toBe(false);
+    expect(n.enabled).toBe(true);
+    expect(normalizeAiGateway({ enabled: false }).enabled).toBe(false);
     expect(n.permissions.edit).toBe('allow');
     expect(n.permissions.read).toBe('allow');
     expect(n.tokenHash).toBeUndefined();
@@ -99,14 +104,25 @@ describe('réglage, jeton, journal', () => {
 describe('multi-coffres et sécurité LAN (aiPolicy)', () => {
   const validHash = 'a'.repeat(64);
 
-  it('autorisation coffre par coffre', () => {
+  it('autorisation coffre par coffre (coffre actif inclus par défaut sauf exclusion explicite)', () => {
     expect(isVaultAllowedForAi('v1', 'v1', on)).toBe(true);
     expect(isVaultAllowedForAi('v2', 'v1', on)).toBe(false);
-    const explicit: AiGatewaySettings = { ...on, allowedVaultIds: ['v2'] };
-    expect(isVaultAllowedForAi('v1', 'v1', explicit)).toBe(false);
-    expect(isVaultAllowedForAi('v2', 'v1', explicit)).toBe(true);
-    const none: AiGatewaySettings = { ...on, allowedVaultIds: [] };
-    expect(isVaultAllowedForAi('v1', 'v1', none)).toBe(false);
+    const withOther: AiGatewaySettings = { ...on, allowedVaultIds: ['v2'] };
+    expect(isVaultAllowedForAi('v1', 'v1', withOther)).toBe(true);
+    expect(isVaultAllowedForAi('v2', 'v1', withOther)).toBe(true);
+    const excluded: AiGatewaySettings = { ...on, excludedVaultIds: ['v1'] };
+    expect(isVaultAllowedForAi('v1', 'v1', excluded)).toBe(false);
+  });
+
+  it('fichiers toujours autorisés par coffre (sans jamais contourner un verrou)', () => {
+    const s1 = addAlwaysAllowedFile(on, 'v1', 'Projets/Plan.md');
+    expect(isFileAlwaysAllowed('Projets/Plan.md', s1, 'v1')).toBe(true);
+    expect(isFileAlwaysAllowed('Projets/Plan.md', s1, 'v2')).toBe(false);
+    expect(decideAiAction(s1, [], { action: 'edit', path: 'Projets/Plan.md' }, 'v1').decision).toBe('allow');
+    expect(decideAiAction(s1, [], { action: 'edit', path: 'Projets/Autre.md' }, 'v1').decision).toBe('ask');
+    expect(decideAiAction(s1, ['Projets/Plan.md'], { action: 'edit', path: 'Projets/Plan.md' }, 'v1').decision).toBe('deny');
+    const s2 = removeAlwaysAllowedFile(s1, 'v1', 'Projets/Plan.md');
+    expect(decideAiAction(s2, [], { action: 'edit', path: 'Projets/Plan.md' }, 'v1').decision).toBe('ask');
   });
 
   it('normalise les IP IPv4, IPv6 et ::ffff:IPv4', () => {

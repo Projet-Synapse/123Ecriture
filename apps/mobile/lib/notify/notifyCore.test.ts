@@ -100,15 +100,15 @@ describe('createNotifyStore', () => {
     expect(s.getToasts().map((t) => t.message)).toEqual(['E', 'm1', 'm2', 'm3']);
   });
 
-  it('conserve une action de clic (suggestion Ellie)', () => {
+  it('conserve une action de clic (suggestion Assistant)', () => {
     const s = createNotifyStore(fakeClock().clock);
     s.notify({
       type: 'info',
       message: 'Clarifier le titre',
       duration: 0,
-      action: { kind: 'ellie-suggestion', body: 'Clarifier le titre de la note.' },
+      action: { kind: 'assistant-suggestion', body: 'Clarifier le titre de la note.' },
     });
-    expect(s.getToasts()[0].action).toEqual({ kind: 'ellie-suggestion', body: 'Clarifier le titre de la note.' });
+    expect(s.getToasts()[0].action).toEqual({ kind: 'assistant-suggestion', body: 'Clarifier le titre de la note.' });
   });
 
   it('message vide ignoré ; abonnement notifié', () => {

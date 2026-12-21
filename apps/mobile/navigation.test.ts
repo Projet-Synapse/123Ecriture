@@ -3,10 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { SECTIONS, sectionIndexFromKey, sectionShortcutKey } from './navigation';
 
 describe('SECTIONS', () => {
-  it('contient la page Ellie, avant Paramètres (les raccourcis Alt+1..5 restent stables)', () => {
+  it('contient la page Assistant, avant Paramètres (les raccourcis Alt+1..5 restent stables)', () => {
     const ids = SECTIONS.map((s) => s.id);
-    expect(ids).toContain('ellie');
-    expect(ids.indexOf('ellie')).toBeLessThan(ids.indexOf('settings'));
+    expect(ids).toContain('assistant');
+    expect(ids.indexOf('assistant')).toBeLessThan(ids.indexOf('settings'));
     expect(ids[ids.length - 1]).toBe('settings');
     expect(ids.slice(0, 5)).toEqual(['notes', 'graph', 'tables', 'tasks', 'calendar']);
   });
@@ -28,7 +28,7 @@ describe('SECTIONS', () => {
     expect(st?.label).toBe('Supertags');
     const ids = SECTIONS.map((x) => x.id);
     expect(ids.indexOf('supertags')).toBe(ids.indexOf('occurrences') + 1);
-    expect(ids.indexOf('supertags')).toBeLessThan(ids.indexOf('ellie'));
+    expect(ids.indexOf('supertags')).toBeLessThan(ids.indexOf('assistant'));
   });
 
   it('contient la section Cartographie, juste après Frise', () => {
@@ -44,7 +44,7 @@ describe('SECTIONS', () => {
     const settingsIndex = ids.indexOf('settings');
     expect(sectionShortcutKey(settingsIndex)).toBe('0');
     expect(sectionIndexFromKey('0')).toBe(settingsIndex);
-    expect(sectionShortcutKey(ids.indexOf('ellie'))).toBeNull();
+    expect(sectionShortcutKey(ids.indexOf('assistant'))).toBeNull();
     expect(sectionShortcutKey(ids.indexOf('supertags'))).toBe('9');
     expect(sectionShortcutKey(ids.indexOf('maps'))).toBe('7');
   });

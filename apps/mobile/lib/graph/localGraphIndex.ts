@@ -7,7 +7,7 @@
 // forme demandée. Ce module les lit (une seule fois par note, mis en cache)
 // et assemble l'index dirigé de lib/graph/linkIndex.ts.
 //
-// Pourquoi pas l'index d'Ellie (lib/ai/ellieGraphIndex.ts) : même principe de
+// Pourquoi pas l'index de l’Assistant (lib/ai/aiGraphIndex.ts) : même principe de
 // lecture et de cache, mais il ne garde ni tags ni pièces jointes, il est
 // filtré par ce que l'IA a le droit de voir (verrous 🔒) et partager son
 // cache le viderait à chaque changement de groupes de l'un ou de l'autre. Les
