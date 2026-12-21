@@ -26,3 +26,25 @@ describe('VaultTreeView — sous-arbres', () => {
     expect(source).toMatch(/onLongPress=\{onNodeLongPress \? \(\) => onNodeLongPress\(node\) : undefined\}/);
   });
 });
+
+describe('VaultTreeView & ExplorerHoverHost — point 6 (survol et curseurs)', () => {
+  const hoverSource = readFileSync(join(__dirname, 'ExplorerHoverHost.tsx'), 'utf8');
+
+  it('transmet isDragging à ExplorerHoverHost depuis VaultTreeViewRoot', () => {
+    expect(source).toMatch(/<ExplorerHoverHost[^>]*isDragging=\{Boolean\(props\.draggingRelPath\)\}/);
+  });
+
+  it('masque la bulle dès dragstart et la bloque jusqu’à dragend/drop', () => {
+    expect(hoverSource).toContain("'dragstart'");
+    expect(hoverSource).toContain("'dragend'");
+    expect(hoverSource).toContain("'drop'");
+    expect(hoverSource).toMatch(/if \(isDraggingRef\.current \|\| domDraggingRef\.current\) return;/);
+  });
+
+  it('applique les curseurs grab et grabbing sur les lignes déplaçables', () => {
+    expect(hoverSource).toContain('cursor: grab;');
+    expect(hoverSource).toContain('cursor: grabbing;');
+    expect(source).toMatch(/rowDraggable:\s*\{[\s\S]*?cursor:\s*'grab'/);
+    expect(source).toMatch(/rowDragging:\s*\{[\s\S]*?cursor:\s*'grabbing'/);
+  });
+});

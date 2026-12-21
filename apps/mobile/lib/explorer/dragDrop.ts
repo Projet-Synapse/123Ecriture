@@ -195,3 +195,233 @@ export function computeAutoScrollDelta({
 
   return 0;
 }
+
+/**
+ * Calcule le nouveau `relPath` d'un nœud déplacé dans `destinationFolderRelPath`
+ * (ou à la racine si omis / vide).
+ */
+export function computeMovedRelPath(
+  sourceRelPath: string,
+  destinationFolderRelPath?: string,
+): string {
+  const baseName = sourceRelPath.slice(sourceRelPath.lastIndexOf('/') + 1);
+  const dest = destinationFolderRelPath?.replace(/^\/+|\/+$/g, '') ?? '';
+  return dest ? `${dest}/${baseName}` : baseName;
+}
+
+/**
+ * Réécrit récursivement le `relPath` d'un nœud (et de tous ses descendants
+ * s'il s'agit d'un dossier) à la suite d'un déplacement.
+ */
+export function rewriteNodePaths(node: VaultTreeNode, newRelPath: string): VaultTreeNode {
+  if (node.type === 'note') {
+    return { ...node, relPath: newRelPath };
+  }
+  const oldPrefix = `${node.relPath}/`;
+  return {
+    ...node,
+    relPath: newRelPath,
+    children: node.children.map((child) => {
+      const childNewPath = child.relPath.startsWith(oldPrefix)
+        ? `${newRelPath}${child.relPath.slice(node.relPath.length)}`
+        : `${newRelPath}/${child.relPath.slice(child.relPath.lastIndexOf('/') + 1)}`;
+      return rewriteNodePaths(child, childNewPath);
+    }),
+  };
+}
+
+function normalizePathKey(relPath: string): string {
+  return relPath.normalize('NFC').toLowerCase();
+}
+
+function insertNodeIntoList(
+  list: readonly VaultTreeNode[],
+  node: VaultTreeNode,
+): VaultTreeNode[] {
+  const isFolder = node.type === 'folder';
+  const result = [...list];
+  let insertAt = result.length;
+  for (let i = 0; i < result.length; i++) {
+    const item = result[i];
+    if (isFolder && item.type !== 'folder') {
+      insertAt = i;
+      break;
+    }
+    if (item.type === node.type && node.name.localeCompare(item.name, undefined, { sensitivity: 'base' }) < 0) {
+      insertAt = i;
+      break;
+    }
+  }
+  result.splice(insertAt, 0, node);
+  return result;
+}
+
+function removeNodeByPath(
+  nodes: readonly VaultTreeNode[],
+  targetRelPath: string,
+): { nodes: VaultTreeNode[]; removed: VaultTreeNode | null } {
+  let removed: VaultTreeNode | null = null;
+  const next: VaultTreeNode[] = [];
+  for (const node of nodes) {
+    if (node.relPath === targetRelPath) {
+      removed = node;
+      continue;
+    }
+    if (node.type === 'folder' && !removed && targetRelPath.startsWith(`${node.relPath}/`)) {
+      const sub = removeNodeByPath(node.children, targetRelPath);
+      if (sub.removed) {
+        removed = sub.removed;
+        next.push({ ...node, children: sub.nodes });
+        continue;
+      }
+    }
+    next.push(node);
+  }
+  return { nodes: next, removed };
+}
+
+function insertNodeAtFolder(
+  nodes: readonly VaultTreeNode[],
+  destinationFolderRelPath: string,
+  nodeToInsert: VaultTreeNode,
+): { nodes: VaultTreeNode[]; inserted: boolean } {
+  if (destinationFolderRelPath === '') {
+    return { nodes: insertNodeIntoList(nodes, nodeToInsert), inserted: true };
+  }
+  let inserted = false;
+  const next = nodes.map((node) => {
+    if (inserted || node.type !== 'folder') return node;
+    if (node.relPath === destinationFolderRelPath) {
+      inserted = true;
+      return { ...node, children: insertNodeIntoList(node.children, nodeToInsert) };
+    }
+    if (destinationFolderRelPath.startsWith(`${node.relPath}/`)) {
+      const sub = insertNodeAtFolder(node.children, destinationFolderRelPath, nodeToInsert);
+      if (sub.inserted) {
+        inserted = true;
+        return { ...node, children: sub.nodes };
+      }
+    }
+    return node;
+  });
+  return { nodes: next, inserted };
+}
+
+function findFolderChildren(
+  nodes: readonly VaultTreeNode[],
+  folderRelPath: string,
+): readonly VaultTreeNode[] | null {
+  if (folderRelPath === '') return nodes;
+  for (const node of nodes) {
+    if (node.type !== 'folder') continue;
+    if (node.relPath === folderRelPath) return node.children;
+    if (folderRelPath.startsWith(`${node.relPath}/`)) {
+      return findFolderChildren(node.children, folderRelPath);
+    }
+  }
+  return null;
+}
+
+export type OptimisticMoveResult = {
+  tree: VaultTreeNode[];
+  movedRelPath: string;
+};
+
+/**
+ * Transformation pure et déterministe de l'arbre pour un déplacement optimiste
+ * immédiat (fichier ou dossier, vers un dossier cible ou la racine).
+ * Retourne `null` si le déplacement est invalide, sans effet (même parent) ou
+ * présente une collision de nom à destination (laissé à `vault.move` pour le
+ * renommage automatique " 2"/" 3").
+ */
+export function applyOptimisticMove(
+  tree: readonly VaultTreeNode[],
+  sourceRelPath: string,
+  destinationFolderRelPath?: string,
+): OptimisticMoveResult | null {
+  if (!sourceRelPath) return null;
+  const dest = destinationFolderRelPath?.replace(/^\/+|\/+$/g, '') ?? '';
+  const currentParent = getParentRelPath(sourceRelPath) ?? '';
+
+  // Déjà dans le dossier cible → no-op.
+  if (currentParent === dest) return null;
+
+  // Impossible de déplacer un dossier dans lui-même ou l'un de ses descendants.
+  if (dest !== '' && isPathAffected(dest, sourceRelPath)) return null;
+
+  // La destination doit exister en tant que dossier (ou être la racine '').
+  const destChildren = findFolderChildren(tree, dest);
+  if (!destChildren) return null;
+
+  const movedRelPath = computeMovedRelPath(sourceRelPath, dest);
+  const movedKey = normalizePathKey(movedRelPath);
+
+  // Collision de nom à destination : on laisse vault.move résoudre le nom
+  // disponible (" 2", " 3", …) afin d'éviter un doublon de clé React.
+  if (destChildren.some((child) => normalizePathKey(child.relPath) === movedKey)) {
+    return null;
+  }
+
+  const { nodes: withoutSource, removed } = removeNodeByPath(tree, sourceRelPath);
+  if (!removed) return null;
+
+  const rewritten = rewriteNodePaths(removed, movedRelPath);
+  const { nodes: withMoved, inserted } = insertNodeAtFolder(withoutSource, dest, rewritten);
+  if (!inserted) return null;
+
+  return { tree: withMoved, movedRelPath };
+}
+
+/**
+ * Transformation pure et déterministe de l'arbre pour un réordonnancement
+ * optimiste immédiat des enfants d'un dossier (ou de la racine si
+ * `parentRelPath` est omis / vide).
+ * Retourne `null` si le dossier cible n'existe pas ou si l'ordre est inchangé.
+ */
+export function applyOptimisticReorder(
+  tree: readonly VaultTreeNode[],
+  parentRelPath: string | undefined,
+  orderedNames: readonly string[],
+): VaultTreeNode[] | null {
+  const parent = parentRelPath?.replace(/^\/+|\/+$/g, '') ?? '';
+
+  const reorderChildren = (children: readonly VaultTreeNode[]): VaultTreeNode[] | null => {
+    const orderMap = new Map<string, number>();
+    orderedNames.forEach((name, idx) => {
+      if (!orderMap.has(name)) orderMap.set(name, idx);
+    });
+    const indexed = children.map((node, originalIndex) => ({
+      node,
+      rank: orderMap.get(node.name) ?? orderedNames.length + originalIndex,
+      originalIndex,
+    }));
+    indexed.sort((a, b) => a.rank - b.rank || a.originalIndex - b.originalIndex);
+    const changed = indexed.some((entry, idx) => entry.originalIndex !== idx);
+    if (!changed) return null;
+    return indexed.map((entry) => entry.node);
+  };
+
+  if (parent === '') {
+    return reorderChildren(tree);
+  }
+
+  let updated = false;
+  const visit = (nodes: readonly VaultTreeNode[]): VaultTreeNode[] =>
+    nodes.map((node) => {
+      if (updated || node.type !== 'folder') return node;
+      if (node.relPath === parent) {
+        const nextChildren = reorderChildren(node.children);
+        if (!nextChildren) return node;
+        updated = true;
+        return { ...node, children: nextChildren };
+      }
+      if (parent.startsWith(`${node.relPath}/`)) {
+        const nextChildren = visit(node.children);
+        if (updated) return { ...node, children: nextChildren };
+      }
+      return node;
+    });
+
+  const nextTree = visit(tree);
+  return updated ? nextTree : null;
+}
