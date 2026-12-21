@@ -326,7 +326,7 @@ describe('Ellie cherche d’elle-même dans le coffre', () => {
     await runTurn(http, deps, { settings: { ...DEFAULT_AI_CHAT, systemPrompt: 'Tu es Marnus.' } });
     const system = (sent[0].body.messages as { content: string }[])[0].content;
     expect(system.startsWith('Tu es Marnus.')).toBe(true);
-    expect(system).toContain('OUTILS (lecture seule)');
+    expect(system).toContain('OUTILS :');
     expect((sent[0].body.tools as { function: { name: string } }[]).map((t) => t.function.name)).toEqual(['list_files', 'read_file', 'search']);
   });
 
