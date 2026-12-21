@@ -1,5 +1,5 @@
 // Non-régression ET performance du moteur de recherche dans le contenu
-// (Android, Ellie, web) : résultats identiques à ceux de la v0.5.5, sans gel.
+// (Android, Assistant, web) : résultats identiques à ceux de la v0.5.5, sans gel.
 import crypto from 'crypto';
 
 import { beforeEach, describe, expect, it } from 'vitest';

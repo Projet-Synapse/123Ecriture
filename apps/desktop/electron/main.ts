@@ -8,7 +8,7 @@ import path from 'path';
 import { pathToFileURL, URL } from 'url';
 
 import { registerAiGatewayHandlers, startAiGatewayWatcher, stopAiGateway } from './aiGateway';
-import { registerEllieHandlers } from './ellieProxy';
+import { registerAiHandlers } from './aiProxy';
 import { registerAuthHandlers, registerAuthProtocol } from './ponts-desktop/auth';
 import { registerCalendarHandlers } from './calendar';
 import { registerContextMenuHandlers } from './contextMenu';
@@ -138,7 +138,7 @@ if (!gotSingleInstanceLock) {
     registerPropertiesHandlers();
     registerOccurrencesHandlers();
     registerSearchHandlers();
-    registerEllieHandlers();
+    registerAiHandlers();
     registerAuthProtocol();
     // Passerelle IA (serveur MCP local, lecture seule) — n'écoute que si
     // elle est activée dans Paramètres → 🤖 IA et qu'un jeton existe.

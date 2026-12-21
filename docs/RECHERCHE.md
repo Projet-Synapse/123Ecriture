@@ -28,9 +28,9 @@ Deux modes dans la recherche de l'explorateur (`components/vault/ExplorerSearch.
 - Annulée dès qu'on change de mode, qu'on retape ou qu'on ferme ; les anciens résultats restent affichés pendant le calcul.
 - Le moteur travaille par tranches de 8 ms et rend la main à la boucle d'évènements entre deux tranches : l'interface reste fluide.
 
-### Ellie
+### Assistant
 
-L'outil `search` d'Ellie garde exactement ses résultats (fixture de référence générée avec l'ancien moteur : 38 requêtes identiques) et ses garde-fous (dossiers verrouillés/autorisés jamais lus). Il passe par le même moteur découpé en tranches, donc il ne fige plus l'interface non plus. Voir `docs/ellie.md`.
+L'outil `search` de l’Assistant garde exactement ses résultats (fixture de référence générée avec l'ancien moteur : 38 requêtes identiques) et ses garde-fous (dossiers verrouillés/autorisés jamais lus). Il passe par le même moteur découpé en tranches, donc il ne fige plus l'interface non plus. Voir `docs/assistant-ia.md`.
 
 ## Causes du gel (v0.5.5)
 
@@ -77,7 +77,7 @@ node scripts/bench-recherche-electron.mjs --mode content --query dragon --count 
 node scripts/bench-recherche-electron.mjs --app /chemin/vers/autre/racine
 ```
 
-Les tests de performance (vitest, `lib/search/*.test.ts`, `lib/ai/ellieRecherchePerf.test.ts`) vérifient en continu : équivalence avec l'ancien moteur, absence de blocage de la boucle d'évènements (> 250 ms), annulation, plafond, cache, Ellie.
+Les tests de performance (vitest, `lib/search/*.test.ts`, `lib/ai/aiRecherchePerf.test.ts`) vérifient en continu : équivalence avec l'ancien moteur, absence de blocage de la boucle d'évènements (> 250 ms), annulation, plafond, cache, Assistant.
 
 ## Limites
 

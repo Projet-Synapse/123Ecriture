@@ -84,9 +84,9 @@ traités comme le même chemin (un verrou protège les deux ; une autorisation a
   la console de l'app).
 
 
-## Chat Ellie (dans l’app)
+## Chat Assistant (dans l’app)
 
-Pour parler avec Qwen *dans* 123Écriture (panneau 💬 Ellie), voir
-`docs/ellie.md`. Les mêmes verrous, autorisations, dossiers autorisés et
+Pour parler avec Qwen *dans* 123Écriture (panneau 💬 Assistant), voir
+`docs/assistant-ia.md`. Les mêmes verrous, autorisations, dossiers autorisés et
 le même journal s’appliquent. Le chat est inerte tant que « Activer la
 passerelle IA » n’est pas coché.

@@ -4,7 +4,7 @@
 // Cœur du serveur MCP (protocole JSON-RPC 2.0 : initialize, tools/list,
 // tools/call, ping) et des outils de la passerelle unifiée multi-coffres
 // partagés entre :
-//   • l'Assistant intégré (Ellie) ;
+//   • l'Assistant intégré (Assistant) ;
 //   • le serveur MCP local / réseau local sécurisé (electron/aiGateway.ts).
 //
 // Invariants du fichier :
@@ -34,8 +34,8 @@ import {
   type AiJournalSource,
 } from './aiPolicy';
 import { formatNumberFr } from './aiActivity';
-import type { AiEditMode, AiPendingWriteRequest, AiWriteOperation } from './aiWriteQueue';
-import type { EllieSourceDeps } from './ellieSourceTypes';
+import { buildWritePreview, type AiEditMode, type AiPendingWriteRequest, type AiWriteOperation } from './aiWriteQueue';
+import type { AiSourceDeps } from './aiSourceTypes';
 import {
   foldLoose,
   formatOverview,
@@ -106,8 +106,8 @@ export type McpDeps = {
   maxListed?: number;
   // Profondeur par défaut de list_files quand `depth` n'est pas donné.
   listDepthDefault?: number;
-  // Tâches, calendrier, vue graphique côté renderer (Ellie).
-  sources?: EllieSourceDeps;
+  // Tâches, calendrier, vue graphique côté renderer (Assistant).
+  sources?: AiSourceDeps;
   // Multi-coffres : liste des coffres autorisés + résolution par id/nom.
   listVaults?: () => Promise<McpVaultSummary[]>;
   resolveVault?: (vaultArg?: string) => Promise<McpResolvedVault | { error: string }>;
@@ -119,8 +119,30 @@ export type McpDeps = {
   ) => Promise<AiPendingWriteRequest>;
   // Outils d'index multi-coffres (tâches, calendrier, propriétés, occurrences, graphe).
   index?: McpVaultIndexOps;
+  // Confirmation inline dans la réponse de l'Assistant (Oui / Toujours / Non).
+  inlineConfirm?: boolean;
+  confirmed?: boolean;
   // Délégation directe vers le processus principal Desktop (passerelle unifiée).
-  callGatewayTool?: (name: string, args: Record<string, unknown>) => Promise<McpToolRun>;
+  callGatewayTool?: (name: string, args: Record<string, unknown>, options?: McpToolRunOptions) => Promise<McpToolRun>;
+};
+
+export type AiInlineConfirmChoice = 'allow_once' | 'allow_always' | 'deny';
+
+export type AiInlineConfirmRequest = {
+  id: string;
+  action: AiAction;
+  tool: string;
+  vaultId: string;
+  vaultName: string;
+  path: string;
+  destPath?: string;
+  preview: string;
+  reason: string;
+};
+
+export type McpToolRunOptions = {
+  inlineConfirm?: boolean;
+  confirmed?: boolean;
 };
 
 export type McpSearchHit = { relPath: string; snippet?: string; relaxed?: boolean };
@@ -344,7 +366,7 @@ function snippetAround(content: string, index: number, length: number): string {
   return `${start > 0 ? '…' : ''}${content.slice(start, end).replace(/\s+/g, ' ').trim()}${end < content.length ? '…' : ''}`;
 }
 
-//////// Trace d'un appel (pour la « démarche » d'Ellie) /////////////////////
+//////// Trace d'un appel (pour la « démarche » de l’Assistant) /////////////////////
 
 export type McpTraceEntry = { path: string; folder?: boolean; info?: string };
 export type McpDenialKind = 'locked' | 'outside' | 'permission' | 'disabled' | 'other';
@@ -365,6 +387,7 @@ export type McpTrace = {
   relaxed?: boolean;
   notFound?: boolean;
   pendingId?: string;
+  confirmationNeeded?: AiInlineConfirmRequest;
   denied?: { kind: McpDenialKind; reason: string };
 };
 export type McpToolRun = { result: ToolResult; trace: McpTrace };
@@ -384,9 +407,14 @@ export async function runVaultAiTool(name: string, args: Record<string, unknown>
   return (await runVaultAiToolDetailed(name, args, deps)).result;
 }
 
-export async function runVaultAiToolDetailed(name: string, args: Record<string, unknown>, deps: McpDeps): Promise<McpToolRun> {
+export async function runVaultAiToolDetailed(
+  name: string,
+  args: Record<string, unknown>,
+  deps: McpDeps,
+  options?: McpToolRunOptions,
+): Promise<McpToolRun> {
   if (deps.callGatewayTool) {
-    return deps.callGatewayTool(name, args);
+    return deps.callGatewayTool(name, args, options);
   }
   const startedAt = Date.now();
   const elapsedMs = () => Math.max(0, Date.now() - startedAt);
@@ -560,7 +588,7 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
       action,
       path: reqPath,
       ...(destPath !== undefined ? { destPath } : {}),
-    });
+    }, targetVaultId);
 
     if (d.decision === 'deny') {
       log(action, destPath ? `${reqPath} → ${destPath}` : reqPath, 'deny', d.reason);
@@ -578,7 +606,26 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
             ? { kind: 'move', path: reqPath, destPath: destPath ?? '' }
             : { kind: 'delete', path: reqPath };
 
-    if (d.decision === 'ask') {
+    const useInline = Boolean(options?.inlineConfirm ?? activeDeps.inlineConfirm);
+    const isConfirmed = Boolean(options?.confirmed ?? activeDeps.confirmed);
+    if (d.decision === 'ask' && !(useInline && isConfirmed)) {
+      if (useInline) {
+        const confirmReq: AiInlineConfirmRequest = {
+          id: `cf_${Date.now().toString(36)}_${Math.floor(Math.random() * 1e6).toString(36)}`,
+          action,
+          tool: name,
+          vaultId: targetVaultId,
+          vaultName: targetVaultName ?? 'Coffre actif',
+          path: reqPath,
+          ...(destPath ? { destPath } : {}),
+          preview: buildWritePreview(operation),
+          reason: d.reason,
+        };
+        return {
+          result: text(`⏳ Confirmation requise : ${d.reason}`),
+          trace: { ...base, confirmationNeeded: confirmReq },
+        };
+      }
       if (!activeDeps.queueWrite) {
         log(action, reqPath, 'ask', d.reason);
         return denied(base, d.reason);
@@ -796,11 +843,37 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
   if (name === 'read_file') {
     const asked = str(args.path).replace(/\\/g, '/').replace(/^\/+/, '');
     const base: McpTrace = { tool: name, path: asked, ...(targetVaultName ? { vault: targetVaultName } : {}) };
-    const d = decideAiAction(settings, locked, { action: 'read', path: asked });
-    if (d.decision !== 'allow' || !asked) {
-      const reason = asked ? d.reason : 'Paramètre « path » manquant.';
-      log('read', asked, d.decision === 'allow' ? 'deny' : d.decision, reason);
+    const d = decideAiAction(settings, locked, { action: 'read', path: asked }, targetVaultId);
+    const useInline = Boolean(options?.inlineConfirm ?? activeDeps.inlineConfirm);
+    const isConfirmed = Boolean(options?.confirmed ?? activeDeps.confirmed);
+    if (!asked) {
+      const reason = 'Paramètre « path » manquant.';
+      log('read', asked, 'deny', reason);
       return denied(base, reason);
+    }
+    if (d.decision === 'ask' && !(useInline && isConfirmed)) {
+      if (useInline) {
+        const confirmReq: AiInlineConfirmRequest = {
+          id: `cf_${Date.now().toString(36)}_${Math.floor(Math.random() * 1e6).toString(36)}`,
+          action: 'read',
+          tool: name,
+          vaultId: targetVaultId,
+          vaultName: targetVaultName ?? 'Coffre actif',
+          path: asked,
+          preview: `Ouverture du fichier « ${asked} »`,
+          reason: d.reason,
+        };
+        return {
+          result: text(`⏳ Confirmation requise : ${d.reason}`),
+          trace: { ...base, confirmationNeeded: confirmReq },
+        };
+      }
+      log('read', asked, d.decision, d.reason);
+      return denied(base, d.reason);
+    }
+    if (d.decision === 'deny') {
+      log('read', asked, 'deny', d.reason);
+      return denied(base, d.reason);
     }
     let path = asked;
     let content: string | null = null;
@@ -813,8 +886,8 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
       const visibleFiles = (await activeDeps.listFiles()).filter((p) => isVisibleToAi(settings, locked, p));
       const { match, near } = resolveLoosePath(asked, visibleFiles);
       if (match) {
-        const again = decideAiAction(settings, locked, { action: 'read', path: match });
-        if (again.decision !== 'allow') {
+        const again = decideAiAction(settings, locked, { action: 'read', path: match }, targetVaultId);
+        if (again.decision === 'deny' || (again.decision === 'ask' && !(useInline && isConfirmed))) {
           log('read', match, again.decision, again.reason);
           return denied({ tool: name, path: match, correctedFrom: asked }, again.reason);
         }

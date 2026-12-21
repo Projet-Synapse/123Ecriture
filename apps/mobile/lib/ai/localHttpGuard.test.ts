@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { normalizeEllieBaseUrl } from './ellieSettings';
+import { normalizeAiBaseUrl } from './aiSettings';
 import { assertLocalHttpAllowed, isLocalNetworkHost, parseHttpUrl } from './localHttpGuard';
 
 describe('garde-fou HTTP local', () => {
@@ -38,9 +38,9 @@ describe('garde-fou HTTP local', () => {
     expect(() => assertLocalHttpAllowed('http://8.8.8.8:11434')).toThrow(/réseau local/);
   });
 
-  it('appliqué à l’URL d’Ellie', () => {
-    expect(normalizeEllieBaseUrl('http://192.168.1.10:11434/')).toBe('http://192.168.1.10:11434');
-    expect(() => normalizeEllieBaseUrl('http://example.com:11434')).toThrow(/non chiffrée refusée/);
-    expect(normalizeEllieBaseUrl('https://example.com/v1')).toBe('https://example.com');
+  it('appliqué à l’URL de l’Assistant', () => {
+    expect(normalizeAiBaseUrl('http://192.168.1.10:11434/')).toBe('http://192.168.1.10:11434');
+    expect(() => normalizeAiBaseUrl('http://example.com:11434')).toThrow(/non chiffrée refusée/);
+    expect(normalizeAiBaseUrl('https://example.com/v1')).toBe('https://example.com');
   });
 });

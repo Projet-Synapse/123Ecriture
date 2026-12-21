@@ -1,6 +1,6 @@
 import { sha256HexOfText } from './nativeSha256';
-import { ELLIE_CONVERSATIONS_FILE, mergeEllieConversationsText } from './ellieMerge';
-import { ELLIE_SETUP_PATH, mergeEllieSetupWithoutBase } from '../ai/ellieSetupFile';
+import { AI_CONVERSATIONS_FILE, mergeAiConversationsText } from './aiMerge';
+import { AI_SETUP_PATH, mergeAiSetupWithoutBase } from '../ai/aiSetupFile';
 import { SUPERTAGS_PATH } from '../supertags/supertags';
 import { mergeSupertagsWithoutBase } from '../supertags/supertagsMerge';
 import { MAPS_PATH, mergeMapsWithoutBase } from '../maps/mapsFile';
@@ -35,8 +35,8 @@ export const STRUCTURED_CONFIG_FILES = [
   MAPS_PATH,
   '.123ecriture/occurrences.json',
   '.123ecriture/preferences.json',
-  ELLIE_CONVERSATIONS_FILE,
-  ELLIE_SETUP_PATH,
+  AI_CONVERSATIONS_FILE,
+  AI_SETUP_PATH,
 ];
 
 export function isStructuredConfigFile(relPath: string): boolean {
@@ -202,10 +202,10 @@ export function mergeValue(base: Json | undefined, local: Json | undefined, remo
 // côté le plus récent (newerSide) — défaut 'remote' pour les appelants
 // qui n'ont pas de dates.
 export function mergeConfigJson(baseText: string | null, localText: string, remoteText: string, newer: Side = 'remote', relPath?: string): ConfigMergeResult {
-  if (relPath === ELLIE_CONVERSATIONS_FILE) {
-    // Historique Ellie : fusion par conversation (ellieMerge.ts), même sans
+  if (relPath === AI_CONVERSATIONS_FILE) {
+    // Historique Assistant : fusion par conversation (aiMerge.ts), même sans
     // base (union) — jamais « le plus récent écrase tout ».
-    const text = mergeEllieConversationsText(baseText, localText, remoteText);
+    const text = mergeAiConversationsText(baseText, localText, remoteText);
     if (text === null) return { kind: 'remote-wins', reason: 'unparseable' };
     const value = JSON.parse(text) as unknown;
     if (text === remoteText) return { kind: 'merged', text: remoteText, value };
@@ -237,9 +237,9 @@ export function mergeConfigJson(baseText: string | null, localText: string, remo
       return { kind: 'merged', text, value };
     }
   }
-  // Réglages de l'Assistant sans base : union des harnais (ellieSetupFile.ts).
-  if (!b.ok && relPath === ELLIE_SETUP_PATH) {
-    const text = mergeEllieSetupWithoutBase(localText, remoteText, newer);
+  // Réglages de l'Assistant sans base : union des harnais (aiSetupFile.ts).
+  if (!b.ok && relPath === AI_SETUP_PATH) {
+    const text = mergeAiSetupWithoutBase(localText, remoteText, newer);
     if (text !== null) {
       const value = JSON.parse(text) as unknown;
       if (deepEqual(value, r.value)) return { kind: 'merged', text: remoteText, value };

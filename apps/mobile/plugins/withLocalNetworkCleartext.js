@@ -1,7 +1,7 @@
 // ✒️ 123ECRITURE — plugins/withLocalNetworkCleartext.js — HTTP local dans l'APK publié (v0.5.1)
 //
 // Android (cible ≥ 28) refuse par défaut tout HTTP non chiffré dans les
-// builds « release » : Ellie ne pouvait pas joindre Ollama sur le PC
+// builds « release » : Assistant ne pouvait pas joindre Ollama sur le PC
 // (`http://IP-du-PC:11434`). Ce plugin Expo, appliqué à chaque
 // `expo prebuild` (CI comprise), ajoute :
 //   • res/xml/network_security_config.xml : base-config

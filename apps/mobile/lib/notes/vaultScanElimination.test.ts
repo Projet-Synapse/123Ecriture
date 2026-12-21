@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { loadEllieGraph, resetEllieGraphCache } from '../ai/ellieGraphIndex';
+import { loadAiGraph, resetAiGraphCache } from '../ai/aiGraphIndex';
 import { parseNote } from '../linkIndex/noteLinks';
 import type { IndexEntry } from '../linkIndex/vaultLinkIndex';
 import { createOccurrencesBridge } from '../occurrences/occurrencesBridgeCore';
@@ -94,8 +94,8 @@ describe('Élimination des relectures complètes du coffre', () => {
     expect(readText.mock.calls.filter(([p]) => p.endsWith('.mdx'))).toEqual([['n1.mdx']]);
   });
 
-  it('loadEllieGraph réutilise linkSnapshot sans lire une seule note sur disque', async () => {
-    resetEllieGraphCache();
+  it('loadAiGraph réutilise linkSnapshot sans lire une seule note sur disque', async () => {
+    resetAiGraphCache();
     const tree: VaultTreeNode[] = [
       { type: 'note', relPath: 'a.md', name: 'a.md', kind: 'markdown', modifiedAt: 1000 },
       { type: 'note', relPath: 'b.md', name: 'b.md', kind: 'markdown', modifiedAt: 2000 },
@@ -108,7 +108,7 @@ describe('Élimination des relectures complètes du coffre', () => {
       throw new Error('Ne doit pas lire le disque !');
     });
 
-    const graph = await loadEllieGraph({
+    const graph = await loadAiGraph({
       vaultKey: '/vault-test',
       tree,
       readNote,

@@ -149,8 +149,8 @@ export const SYNCED_META_FILES_CLOUD = [
   '.123ecriture/maps.json',
   '.123ecriture/occurrences.json',
   '.123ecriture/preferences.json',
-  '.123ecriture/ellie-conversations.json',
-  '.123ecriture/ellie-setup.json',
+  '.123ecriture/ai-conversations.json',
+  '.123ecriture/ai-setup.json',
 ];
 
 // Chemin visible dans l'explorateur (aucun segment caché : ni

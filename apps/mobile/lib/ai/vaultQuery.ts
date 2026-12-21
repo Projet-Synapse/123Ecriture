@@ -1,16 +1,16 @@
-// ✒️ 123ECRITURE — lib/ai/vaultQuery.ts — requêtes d'outils d'Ellie : mots, repli, dossiers
+// ✒️ 123ECRITURE — lib/ai/vaultQuery.ts — requêtes d'outils de l’Assistant : mots, repli, dossiers
 //////////////////////////////////////////////////////////////////////////////
 //
 // Outils PURS partagés par le serveur MCP (mcpCore.ts) et la recherche
-// d'Ellie (ellieVault.ts).
+// de l’Assistant (aiVault.ts).
 //
 // Pourquoi ce fichier (v0.5.4) : un petit modèle envoie souvent une PHRASE
 // à l'outil `search` (« homme volant templates worldbuilding storytelling
 // implémentation »). La recherche du coffre exige TOUS les mots dans la même
 // note (ET implicite) : aucune note ne les contient tous, résultat « Aucun
-// résultat », et Ellie en concluait que le projet n'existait pas. On
+// résultat », et Assistant en concluait que le projet n'existait pas. On
 // reformule donc automatiquement la requête mot par mot (repli « au moins
-// un mot », les notes les plus complètes d'abord), et on aide Ellie à
+// un mot », les notes les plus complètes d'abord), et on aide Assistant à
 // parcourir l'arborescence (vue par dossiers) quand rien ne sort.
 //
 // Invariants du fichier :

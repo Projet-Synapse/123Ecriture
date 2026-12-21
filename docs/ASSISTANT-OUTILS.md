@@ -19,7 +19,7 @@ règle entre deux messages.
 | Fournisseur (Ollama, OpenAI / LM Studio / Open WebUI), URL, **modèle**, température, raisonnement | Paramètres → 🤖 IA / Passerelle ; le **modèle** se change aussi depuis le sélecteur à droite du champ |
 | Nom et **prompt système** global | Paramètres → 🤖 IA / Passerelle |
 | Note ouverte, notes jointes 📎 / `[[` | sous le champ |
-| Historique des conversations (synchronisé) | `.123ecriture/ellie-conversations.json` |
+| Historique des conversations (synchronisé) | `.123ecriture/ai-conversations.json` |
 
 Il n'existait **pas** de skills, de harnais ni d'interrupteur d'outil par
 conversation : la bulle les ajoute. (`liens_entrants()` est une fonction de
@@ -101,10 +101,10 @@ permis » : 🧰 harnais, 🛠 `n/7 outils` (ou « Aucun outil »), 📘 une par
 ## 6. Persistance
 
 - **Par conversation** : champ `setup` de la conversation dans
-  `.123ecriture/ellie-conversations.json` (déjà synchronisé, fusion par
+  `.123ecriture/ai-conversations.json` (déjà synchronisé, fusion par
   conversation). Enregistré dès que la conversation a des messages ; avant, avec
   le premier message. Une conversation **sans** `setup` suit le défaut du coffre.
-- **Par défaut** : fichier caché **synchronisé** `.123ecriture/ellie-setup.json`,
+- **Par défaut** : fichier caché **synchronisé** `.123ecriture/ai-setup.json`,
   créé seulement quand on change quelque chose :
 
   ```json

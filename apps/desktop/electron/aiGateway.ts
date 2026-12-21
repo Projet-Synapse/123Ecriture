@@ -152,9 +152,14 @@ export function registerAiGatewayHandlers(getWindow: () => BrowserWindow | null)
     broadcast('ai-gateway:journal-entry', entry);
   });
 
-  ipcMain.handle('ai-gateway:call-tool', (_event, name: string, args: Record<string, unknown>, client?: string) =>
-    vaultGateway.callTool(name, args ?? {}, client, 'assistant'),
+  ipcMain.handle(
+    'ai-gateway:call-tool',
+    (_event, name: string, args: Record<string, unknown>, client?: string, options?: { inlineConfirm?: boolean; confirmed?: boolean }) =>
+      vaultGateway.callTool(name, args ?? {}, client, 'assistant', options),
   );
+  ipcMain.handle('ai-gateway:log-entry', (_event, entry: import('../../mobile/lib/ai/aiPolicy').AiJournalEntry) => {
+    vaultGateway.logAssistantEntry(entry);
+  });
   ipcMain.handle('ai-gateway:list-journal', () => vaultGateway.listAllJournals());
   ipcMain.handle('ai-gateway:clear-journal', async () => {
     await vaultGateway.clearAllJournals();

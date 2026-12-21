@@ -63,7 +63,7 @@ function ToastBubble({ toast, theme }: { toast: Toast; theme: Theme }) {
         accessibilityHint={toast.action ? 'Toucher pour ouvrir le détail' : 'Toucher pour fermer'}
         style={[styles.bubble, { backgroundColor: background, borderColor: theme.border, borderLeftColor: color }]}
       >
-        <Text style={[styles.icon, { color }]}>{toast.action?.kind === 'ellie-suggestion' ? '💡' : TYPE_ICONS[toast.type]}</Text>
+        <Text style={[styles.icon, { color }]}>{toast.action?.kind === 'assistant-suggestion' ? '💡' : TYPE_ICONS[toast.type]}</Text>
         <Text style={[styles.message, { color: theme.text }]} numberOfLines={6}>
           {toast.message}
           {toast.count > 1 ? <Text style={{ color: theme.textMuted }}>{`  ×${toast.count}`}</Text> : null}

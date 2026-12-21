@@ -82,8 +82,8 @@ export function validateConfigText(relPath: string, text: string): ConfigGuardRe
     if (!Array.isArray(value)) return { ok: false, reason: 'events.json doit être un tableau' };
     const bad = value.findIndex((e) => !isPlainObject(e) || typeof e.id !== 'string' || !e.id);
     if (bad >= 0) return { ok: false, reason: `évènement n°${bad + 1} sans id` };
-  } else if (relPath === '.123ecriture/ellie-conversations.json') {
-    if (!Array.isArray(value)) return { ok: false, reason: 'ellie-conversations.json doit être un tableau' };
+  } else if (relPath === '.123ecriture/ai-conversations.json') {
+    if (!Array.isArray(value)) return { ok: false, reason: 'ai-conversations.json doit être un tableau' };
     const bad = value.findIndex((c) => !isPlainObject(c) || typeof c.id !== 'string' || !c.id || !Array.isArray(c.messages));
     if (bad >= 0) return { ok: false, reason: `conversation n°${bad + 1} sans id ou sans messages` };
   } else if (relPath === '.123ecriture/supertags.json') {
@@ -94,8 +94,8 @@ export function validateConfigText(relPath: string, text: string): ConfigGuardRe
     if (!isPlainObject(value) || !Array.isArray(value.maps)) return { ok: false, reason: 'maps.json sans tableau « maps »' };
     const bad = value.maps.findIndex((m) => !isPlainObject(m) || typeof m.id !== 'string' || !m.id || typeof m.image !== 'string');
     if (bad >= 0) return { ok: false, reason: 'carte n°' + (bad + 1) + ' sans id ou image' };
-  } else if (relPath === '.123ecriture/ellie-setup.json') {
-    if (!isPlainObject(value) || (value.harnesses !== undefined && !Array.isArray(value.harnesses))) return { ok: false, reason: 'ellie-setup.json : « harnesses » doit être un tableau' };
+  } else if (relPath === '.123ecriture/ai-setup.json') {
+    if (!isPlainObject(value) || (value.harnesses !== undefined && !Array.isArray(value.harnesses))) return { ok: false, reason: 'ai-setup.json : « harnesses » doit être un tableau' };
     const bad = (value.harnesses as unknown[] | undefined)?.findIndex((h) => !isPlainObject(h) || typeof h.id !== 'string' || !h.id || typeof h.name !== 'string') ?? -1;
     if (bad >= 0) return { ok: false, reason: `harnais n°${bad + 1} sans id ou nom` };
   } else if (relPath === '.123ecriture/properties.json') {

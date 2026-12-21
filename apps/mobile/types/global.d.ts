@@ -662,7 +662,7 @@ declare global {
       tokenHint?: string;
       tokenCreatedAt?: string;
     };
-    // Chat Ellie (lib/ai/ellieSettings.ts) — connexion Ollama / LM Studio.
+    // Chat Assistant (lib/ai/aiSettings.ts) — connexion Ollama / LM Studio.
     aiChat?: {
       provider: 'ollama' | 'openai';
       baseUrl: string;
@@ -889,7 +889,9 @@ declare global {
       name: string,
       args: Record<string, unknown>,
       client?: string,
+      options?: import('../lib/ai/mcpCore').McpToolRunOptions,
     ) => Promise<import('../lib/ai/mcpCore').McpToolRun>;
+    logEntry?: (entry: import('../lib/ai/aiPolicy').AiJournalEntry) => Promise<void>;
     listJournal?: () => Promise<import('../lib/ai/aiPolicy').AiJournalEntry[]>;
     clearJournal?: () => Promise<void>;
     onJournalEntry?: (callback: (entry: import('../lib/ai/aiPolicy').AiJournalEntry) => void) => () => void;
@@ -912,10 +914,10 @@ declare global {
     properties?: PropertiesBridge;
     occurrences?: OccurrencesBridge;
     search?: SearchBridge;
-    // Proxy HTTP du chat Ellie (process principal, voir electron/ellieProxy.ts).
+    // Proxy HTTP du chat Assistant (process principal, voir electron/aiProxy.ts).
     // Pas d'AbortSignal ici : le pont le clone en objet plat. L'annulation
-    // passe par `abort(id)` depuis le renderer (createElectronEllieHttp).
-    ellie?: {
+    // passe par `abort(id)` depuis le renderer (createElectronAiHttp).
+    aiHttp?: {
       request: (input: { id?: string; url: string; method: string; headers: Record<string, string>; body?: string }) => Promise<{ ok: boolean; status: number; text: string }>;
       streamLines: (
         input: { id: string; url: string; method: string; headers: Record<string, string>; body: string },

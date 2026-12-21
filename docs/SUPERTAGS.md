@@ -32,7 +32,7 @@ Chaque supertag a un champ **« Guide pour l'Assistant »** (2000 caractères au
 - Elles ne sont jointes **qu'avec la note** : note verrouillée 🔒 (aiLock), hors des dossiers autorisés, ou non jointe, alors pas de guide.
 - Tags lus dans l'index (mis à jour à la sauvegarde), pas à chaque frappe.
 - La note jointe est le corps sans frontmatter, **fiche comprise** : l'Assistant lit les valeurs de la fiche de la note courante.
-- Code : `lib/supertags/guide.ts`, `buildEllieSystemPrompt` (`lib/ai/ellieChat.ts`).
+- Code : `lib/supertags/guide.ts`, `buildAiSystemPrompt` (`lib/ai/aiChat.ts`).
 
 ## Recherche et Assistant : lecture des fiches
 

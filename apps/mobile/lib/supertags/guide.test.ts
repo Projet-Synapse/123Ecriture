@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 
-import { buildEllieSystemPrompt } from '../ai/ellieChat';
+import { buildAiSystemPrompt } from '../ai/aiChat';
 import { supertagGuide } from './guide';
 import { normalizeSupertagsFile, updateSupertag } from './supertags';
 
@@ -18,10 +18,10 @@ describe('guide pour l’Assistant', () => {
     expect(updateSupertag(file, 'l', { guide: '  Décrire.  ' }, 'n').supertags[2].guide).toBe('Décrire.');
   });
   test('joint au prompt avec la note, jamais si la note est refusée (aiLock)', () => {
-    const settings = { systemPrompt: '' } as Parameters<typeof buildEllieSystemPrompt>[0];
+    const settings = { systemPrompt: '' } as Parameters<typeof buildAiSystemPrompt>[0];
     const note = { relPath: 'Lyra.md', name: 'Lyra', content: 'texte', guide: '#mage : Pas de nouveaux sorts.' };
-    expect(buildEllieSystemPrompt(settings, note, true)).toContain('Pas de nouveaux sorts.');
-    expect(buildEllieSystemPrompt(settings, note, true, 'note verrouillée')).not.toContain('Pas de nouveaux sorts.');
-    expect(buildEllieSystemPrompt(settings, note, false)).not.toContain('Pas de nouveaux sorts.');
+    expect(buildAiSystemPrompt(settings, note, true)).toContain('Pas de nouveaux sorts.');
+    expect(buildAiSystemPrompt(settings, note, true, 'note verrouillée')).not.toContain('Pas de nouveaux sorts.');
+    expect(buildAiSystemPrompt(settings, note, false)).not.toContain('Pas de nouveaux sorts.');
   });
 });

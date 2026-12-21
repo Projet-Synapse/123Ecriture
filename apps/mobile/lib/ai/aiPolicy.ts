@@ -37,10 +37,13 @@ export type AiGatewaySettings = {
   permissions: Record<AiAction, AiPermission>;
   // Vide = tout le coffre (moins les éléments verrouillés).
   allowedFolders: string[];
-  // Autorisation coffre par coffre (IDs de coffres autorisés pour l'IA).
-  // Absent (undefined) = rétrocompatibilité (coffre actif uniquement).
-  // Tableau explicite (y compris []) = seuls les coffres listés sont accessibles.
+  // Autorisation coffre par coffre (IDs des coffres supplémentaires autorisés).
+  // Le coffre actif est autorisé par défaut, sauf s'il figure dans excludedVaultIds.
   allowedVaultIds?: string[];
+  // Coffres explicitement retirés par l'utilisatrice (y compris le coffre actif).
+  excludedVaultIds?: string[];
+  // Fichiers « toujours autorisés » par coffre (vaultId -> chemins relatifs normalisés).
+  alwaysAllowedFiles?: Record<string, string[]>;
   // Pont réseau local sécurisé (ex. Murphy) — désactivé par défaut.
   lanEnabled?: boolean;
   // Adresses IP autorisées sur le LAN (ex. ['192.168.1.45']). 127.0.0.1 / ::1
@@ -71,7 +74,7 @@ export const AI_PERMISSION_LABELS: Record<AiPermission, string> = {
 };
 
 export const DEFAULT_AI_GATEWAY: AiGatewaySettings = {
-  enabled: false,
+  enabled: true,
   permissions: {
     read: 'allow',
     search: 'allow',
@@ -175,16 +178,85 @@ export function isIpAllowedForLan(remoteIp: string | undefined | null, settings:
   return (settings.lanAllowedIps ?? []).some((allowed) => normalizeIpAddress(allowed) === norm);
 }
 
+export function normalizeAlwaysAllowedFiles(raw: unknown): Record<string, string[]> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string[]> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    const vaultKey = key.trim();
+    if (!vaultKey) continue;
+    const paths = normalizeLockedPaths(val);
+    if (paths.length > 0) out[vaultKey] = paths;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function isFileAlwaysAllowed(
+  relPath: string,
+  settings: AiGatewaySettings,
+  vaultId?: string | null,
+): boolean {
+  const map = settings.alwaysAllowedFiles;
+  if (!map) return false;
+  const target = foldPathKey(normalizeLockPath(relPath));
+  if (!target) return false;
+  const keys = vaultId ? [vaultId, 'default'] : ['default'];
+  for (const key of keys) {
+    const list = map[key];
+    if (!list) continue;
+    if (list.some((p) => foldPathKey(normalizeLockPath(p)) === target)) return true;
+  }
+  return false;
+}
+
+export function addAlwaysAllowedFile(
+  settings: AiGatewaySettings,
+  vaultId: string,
+  relPath: string,
+): AiGatewaySettings {
+  const key = vaultId.trim() || 'default';
+  const norm = normalizeLockPath(relPath);
+  if (!norm) return settings;
+  const prev = settings.alwaysAllowedFiles ?? {};
+  const existing = prev[key] ?? [];
+  const folded = foldPathKey(norm);
+  if (existing.some((p) => foldPathKey(normalizeLockPath(p)) === folded)) return settings;
+  return {
+    ...settings,
+    alwaysAllowedFiles: {
+      ...prev,
+      [key]: [...existing, norm],
+    },
+  };
+}
+
+export function removeAlwaysAllowedFile(
+  settings: AiGatewaySettings,
+  vaultId: string,
+  relPath: string,
+): AiGatewaySettings {
+  const key = vaultId.trim() || 'default';
+  const prev = settings.alwaysAllowedFiles;
+  if (!prev || !prev[key]) return settings;
+  const folded = foldPathKey(normalizeLockPath(relPath));
+  const nextList = prev[key].filter((p) => foldPathKey(normalizeLockPath(p)) !== folded);
+  const nextMap: Record<string, string[]> = { ...prev };
+  if (nextList.length > 0) nextMap[key] = nextList;
+  else delete nextMap[key];
+  return {
+    ...settings,
+    alwaysAllowedFiles: Object.keys(nextMap).length > 0 ? nextMap : undefined,
+  };
+}
+
 export function isVaultAllowedForAi(
   vaultId: string,
   activeVaultId: string | null,
   settings: AiGatewaySettings,
 ): boolean {
   if (!vaultId) return false;
-  if (settings.allowedVaultIds === undefined) {
-    return !!activeVaultId && vaultId === activeVaultId;
-  }
-  return settings.allowedVaultIds.includes(vaultId);
+  if (settings.excludedVaultIds?.includes(vaultId)) return false;
+  if (activeVaultId && vaultId === activeVaultId) return true;
+  return Boolean(settings.allowedVaultIds?.includes(vaultId));
 }
 
 // Lecture tolérante du réglage stocké (valeurs inconnues → défaut).
@@ -198,7 +270,7 @@ export function normalizeAiGateway(raw: unknown): AiGatewaySettings {
     }
   }
   const out: AiGatewaySettings = {
-    enabled: r.enabled === true,
+    enabled: typeof r.enabled === 'boolean' ? r.enabled : DEFAULT_AI_GATEWAY.enabled,
     permissions,
     allowedFolders: normalizeLockedPaths(r.allowedFolders),
     lanEnabled: r.lanEnabled === true,
@@ -206,6 +278,10 @@ export function normalizeAiGateway(raw: unknown): AiGatewaySettings {
   };
   const allowedVaultIds = normalizeAllowedVaultIds(r.allowedVaultIds);
   if (allowedVaultIds !== undefined) out.allowedVaultIds = allowedVaultIds;
+  const excludedVaultIds = normalizeAllowedVaultIds(r.excludedVaultIds);
+  if (excludedVaultIds !== undefined && excludedVaultIds.length > 0) out.excludedVaultIds = excludedVaultIds;
+  const alwaysAllowedFiles = normalizeAlwaysAllowedFiles(r.alwaysAllowedFiles);
+  if (alwaysAllowedFiles !== undefined) out.alwaysAllowedFiles = alwaysAllowedFiles;
   if (typeof r.tokenHash === 'string' && /^[0-9a-f]{64}$/.test(r.tokenHash)) {
     out.tokenHash = r.tokenHash;
     if (typeof r.tokenHint === 'string') out.tokenHint = r.tokenHint.slice(-4);
@@ -253,6 +329,7 @@ export function decideAiAction(
   settings: AiGatewaySettings,
   lockedPaths: readonly string[],
   request: AiRequest,
+  vaultId?: string | null,
 ): AiDecision {
   if (!settings.enabled) return { decision: 'deny', reason: 'Passerelle IA désactivée.' };
   const paths = [request.path, ...(request.destPath !== undefined ? [request.destPath] : [])];
@@ -269,7 +346,13 @@ export function decideAiAction(
   const permission = settings.permissions[request.action] ?? 'deny';
   const label = AI_ACTIONS.find((a) => a.id === request.action)?.label ?? request.action;
   if (permission === 'deny') return { decision: 'deny', reason: `Action interdite : ${label}.` };
-  if (permission === 'ask') return { decision: 'ask', reason: `Confirmation requise : ${label}.` };
+  if (permission === 'ask') {
+    const checkedPaths = paths.map((raw) => normalizeLockPath(raw)).filter(Boolean);
+    if (checkedPaths.length > 0 && checkedPaths.every((p) => isFileAlwaysAllowed(p, settings, vaultId))) {
+      return { decision: 'allow', reason: 'Fichier toujours autorisé.' };
+    }
+    return { decision: 'ask', reason: `Confirmation requise : ${label}.` };
+  }
   return { decision: 'allow', reason: 'Autorisé.' };
 }
 

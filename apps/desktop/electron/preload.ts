@@ -217,10 +217,10 @@ contextBridge.exposeInMainWorld('taskLists', {
 // AbortSignal du renderer arrive ici comme un objet plat `{ aborted }`,
 // sans addEventListener — d'où « input.signal.addEventListener is not a
 // function » au clic sur l'ampoule (et au chat). L'écoute du signal reste
-// donc côté renderer (createElectronEllieHttp) ; on n'échange qu'un id.
-contextBridge.exposeInMainWorld('ellie', {
+// donc côté renderer (createElectronAiHttp) ; on n'échange qu'un id.
+contextBridge.exposeInMainWorld('aiHttp', {
   request: (input: { id?: string; url: string; method: string; headers: Record<string, string>; body?: string }) =>
-    ipcRenderer.invoke('ellie:request', {
+    ipcRenderer.invoke('ai-http:request', {
       id: input.id,
       url: input.url,
       method: input.method,
@@ -235,14 +235,14 @@ contextBridge.exposeInMainWorld('ellie', {
     const handler = (_event: Electron.IpcRendererEvent, payload: { id: string; line: string }) => {
       if (payload.id === id) onLine(payload.line);
     };
-    ipcRenderer.on('ellie:line', handler);
+    ipcRenderer.on('ai-http:line', handler);
     return ipcRenderer
-      .invoke('ellie:stream', { id, url: input.url, method: input.method, headers: input.headers, body: input.body })
+      .invoke('ai-http:stream', { id, url: input.url, method: input.method, headers: input.headers, body: input.body })
       .finally(() => {
-        ipcRenderer.removeListener('ellie:line', handler);
+        ipcRenderer.removeListener('ai-http:line', handler);
       });
   },
-  abort: (id: string) => ipcRenderer.send('ellie:abort', id),
+  abort: (id: string) => ipcRenderer.send('ai-http:abort', id),
 });
 
 contextBridge.exposeInMainWorld('aiGateway', {
@@ -250,8 +250,9 @@ contextBridge.exposeInMainWorld('aiGateway', {
   listPending: () => ipcRenderer.invoke('ai-gateway:list-pending'),
   approve: (id: string) => ipcRenderer.invoke('ai-gateway:approve', id),
   reject: (id: string) => ipcRenderer.invoke('ai-gateway:reject', id),
-  callTool: (name: string, args: Record<string, unknown>, client?: string) =>
-    ipcRenderer.invoke('ai-gateway:call-tool', name, args, client),
+  callTool: (name: string, args: Record<string, unknown>, client?: string, options?: { inlineConfirm?: boolean; confirmed?: boolean }) =>
+    ipcRenderer.invoke('ai-gateway:call-tool', name, args, client, options),
+  logEntry: (entry: unknown) => ipcRenderer.invoke('ai-gateway:log-entry', entry),
   onPendingChanged: (callback: (pending: unknown) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, pending: unknown) => callback(pending);
     ipcRenderer.on('ai-gateway:pending-changed', handler);

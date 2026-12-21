@@ -5,7 +5,7 @@ import { DEFAULT_CANVAS_TOOLBAR_ORDER } from '../lib/editor/canvasToolbarActions
 import { remapPathsAfterRename } from '../lib/notes/renameTarget';
 import { normalizeLockedPaths, remapAiLocks, toggleAiLock as toggleAiLockPure } from '../lib/ai/aiLock';
 import { normalizeAiGateway, type AiGatewaySettings } from '../lib/ai/aiPolicy';
-import { normalizeAiChat, type AiChatSettings } from '../lib/ai/ellieSettings';
+import { normalizeAiChat, type AiChatSettings } from '../lib/ai/aiSettings';
 import { DEFAULT_CHART_TOOLBAR_ORDER } from '../lib/editor/chartToolbarActions';
 import { normalizeGraphGroups, type GraphGroup } from '../lib/graph/graphGroups';
 import { normalizeGraphSettings, type GraphSettings } from '../lib/graph/graphSettings';

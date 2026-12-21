@@ -24,7 +24,7 @@
 export type NotifyType = 'success' | 'info' | 'warning' | 'error';
 
 export type ToastAction = {
-  kind: 'ellie-suggestion';
+  kind: 'assistant-suggestion';
   body: string;
 };
 
@@ -37,7 +37,7 @@ export type NotifyInput = {
   key?: string;
   // Pas de réaffichage de la même clé avant ce délai (ms).
   throttleMs?: number;
-  // Clic sur la bulle : ouvrir un détail (ex. suggestion Ellie). Le ✕ ferme sans agir.
+  // Clic sur la bulle : ouvrir un détail (ex. suggestion Assistant). Le ✕ ferme sans agir.
   action?: ToastAction;
 };
 
