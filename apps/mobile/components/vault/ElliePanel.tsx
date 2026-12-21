@@ -75,6 +75,7 @@ import {
   type EllieConversation,
   type EllieStoredMessage,
 } from '../../lib/ai/ellieStore';
+import { summarizeAssistantTools } from '../../lib/ai/aiActivity';
 import { createRendererEllieVault } from '../../lib/ai/ellieVault';
 import { vaultLinkIndex } from '../../lib/linkIndex';
 import { getSharedVaultTree } from '../../lib/notes/useVaultTree';
@@ -825,6 +826,39 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
                 {msg.role === 'user' && msg.attachments && msg.attachments.length > 0 ? (
                   <AttachmentChips items={msg.attachments} theme={theme} />
                 ) : null}
+                {msg.role === 'assistant' && !regeneratingThis && !isEllieInterruptedMessage(msg) && (gateway.enabled || (msg.process?.steps?.length ?? 0) > 0) ? (() => {
+                  const activity = summarizeAssistantTools(msg.process?.steps);
+                  return (
+                    <View
+                      style={{
+                        marginTop: 6,
+                        paddingHorizontal: 8,
+                        paddingVertical: 5,
+                        borderRadius: 6,
+                        borderWidth: 1,
+                        borderColor: theme.border,
+                        backgroundColor: theme.surface,
+                        gap: 2,
+                      }}
+                      accessibilityLabel={activity.badgeText}
+                    >
+                      <Text style={{ color: activity.total > 0 ? theme.text : theme.textMuted, fontSize: 11, fontWeight: '600' }}>
+                        {activity.badgeText}
+                      </Text>
+                      {activity.items.slice(0, 3).map((item) => (
+                        <Text key={item.id} style={{ color: theme.textMuted, fontSize: 11 }} numberOfLines={1}>
+                          · {item.label}
+                          {item.detail ? ` — ${item.detail}` : ''}
+                        </Text>
+                      ))}
+                      {activity.items.length > 3 ? (
+                        <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                          · +{activity.items.length - 3} autre{activity.items.length - 3 > 1 ? 's' : ''} outil{activity.items.length - 3 > 1 ? 's' : ''}
+                        </Text>
+                      ) : null}
+                    </View>
+                  );
+                })() : null}
                 {msg.role === 'assistant' && (!isEllieInterruptedMessage(msg) || (msg.content && msg.content !== ELLIE_INTERRUPTED_TEXT)) ? (
                   <View style={styles.actions}>
                     <EllieBtn

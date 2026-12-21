@@ -313,27 +313,73 @@ export function sameTokenHash(a: string, b: string): boolean {
 export const AI_JOURNAL_PATH = '.123ecriture/ai-journal.json';
 export const AI_JOURNAL_MAX = 500;
 
+export type AiJournalSource = 'mcp' | 'assistant';
+export type AiJournalDecision = AiPermission | 'error';
+
 export type AiJournalEntry = {
   at: string;
   action: AiAction | 'auth';
   path: string;
-  decision: AiPermission;
+  decision: AiJournalDecision;
   reason: string;
   client?: string;
   vault?: string;
+  // Champs enrichis de vérification d'activité réelle (rétrocompatibles).
+  source?: AiJournalSource;
+  tool?: string;
+  resultSummary?: string;
+  durationMs?: number;
 };
 
+function normalizeJournalEntry(raw: unknown): AiJournalEntry | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.at !== 'string' || typeof r.action !== 'string') return null;
+  if (r.decision !== 'allow' && r.decision !== 'deny' && r.decision !== 'ask' && r.decision !== 'error') return null;
+  const entry: AiJournalEntry = {
+    at: r.at,
+    action: r.action as AiAction | 'auth',
+    path: typeof r.path === 'string' ? r.path : '',
+    decision: r.decision,
+    reason: typeof r.reason === 'string' ? r.reason : '',
+  };
+  if (typeof r.client === 'string' && r.client) entry.client = r.client;
+  if (typeof r.vault === 'string' && r.vault) entry.vault = r.vault;
+  if (r.source === 'mcp' || r.source === 'assistant') entry.source = r.source;
+  if (typeof r.tool === 'string' && r.tool) entry.tool = r.tool;
+  if (typeof r.resultSummary === 'string' && r.resultSummary) entry.resultSummary = r.resultSummary;
+  if (typeof r.durationMs === 'number' && Number.isFinite(r.durationMs) && r.durationMs >= 0) {
+    entry.durationMs = Math.round(r.durationMs);
+  }
+  return entry;
+}
+
+// Accepte aussi bien un tableau JSON (format courant) que des lignes JSONL (rétrocompatibilité).
 export function parseAiJournal(text: string | null | undefined): AiJournalEntry[] {
   if (!text) return [];
+  const trimmed = text.trim();
+  if (!trimmed) return [];
   try {
-    const data = JSON.parse(text) as unknown;
-    if (!Array.isArray(data)) return [];
-    return data.filter(
-      (e): e is AiJournalEntry =>
-        !!e && typeof e === 'object' && typeof e.at === 'string' && typeof e.action === 'string' && typeof e.decision === 'string',
-    );
+    const data = JSON.parse(trimmed) as unknown;
+    if (Array.isArray(data)) {
+      return data.map(normalizeJournalEntry).filter((e): e is AiJournalEntry => e !== null);
+    }
+    const single = normalizeJournalEntry(data);
+    return single ? [single] : [];
   } catch {
-    return [];
+    // Repli JSONL : une entrée JSON par ligne.
+    const out: AiJournalEntry[] = [];
+    for (const line of trimmed.split(/\r?\n/)) {
+      const s = line.trim();
+      if (!s) continue;
+      try {
+        const parsed = normalizeJournalEntry(JSON.parse(s));
+        if (parsed) out.push(parsed);
+      } catch {
+        // Ignore ligne invalide.
+      }
+    }
+    return out;
   }
 }
 

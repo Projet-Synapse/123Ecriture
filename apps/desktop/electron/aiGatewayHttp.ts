@@ -46,9 +46,13 @@ export function createAiGatewayRequestHandler(
         appendVaultJournal(activeVault.path, {
           at: new Date().toISOString(),
           action: 'auth',
+          tool: 'auth',
+          source: 'mcp',
+          client: remoteIp ?? 'ip-inconnue',
           path: remoteIp ?? 'ip-inconnue',
           decision: 'deny',
           reason: `Adresse IP non autorisée (${remoteIp ?? 'inconnue'}).`,
+          resultSummary: `Refusé : IP non autorisée (${remoteIp ?? 'inconnue'})`,
         });
       }
       return send(res, 403, { error: 'Adresse IP non autorisée' });
@@ -70,9 +74,13 @@ export function createAiGatewayRequestHandler(
         appendVaultJournal(activeVault.path, {
           at: new Date().toISOString(),
           action: 'auth',
+          tool: 'auth',
+          source: 'mcp',
+          ...(remoteIp ? { client: remoteIp } : {}),
           path: remoteIp ?? '',
           decision: 'deny',
           reason: settings.enabled ? 'Jeton manquant, invalide ou révoqué.' : 'Passerelle désactivée.',
+          resultSummary: settings.enabled ? 'Refusé : jeton manquant ou invalide' : 'Refusé : passerelle désactivée',
         });
       }
       return send(res, 401, { error: 'Jeton manquant, invalide ou passerelle désactivée' });
@@ -98,7 +106,7 @@ export function createAiGatewayRequestHandler(
 
     const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 80) : undefined;
     const clientLabel = remoteIp ? `${userAgent ? `${userAgent} · ` : ''}${remoteIp}` : userAgent;
-    const deps = gateway.createMcpDeps(clientLabel);
+    const deps = gateway.createMcpDeps(clientLabel, 'mcp');
 
     const messages = Array.isArray(payload) ? payload : [payload];
     const replies = (await Promise.all(messages.map((m) => handleMcpMessage(m as object, deps)))).filter(

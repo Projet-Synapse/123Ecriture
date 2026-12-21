@@ -175,8 +175,20 @@ export async function runSourceTool(name: string, args: Record<string, unknown>,
   if (!source) return { text: `Outil inconnu : ${name}`, isError: true };
   const { settings, locked } = await ctx.load();
   const now = ctx.sources.now?.() ?? new Date();
+  const startedAt = Date.now();
   const log = (decision: AiJournalEntry['decision'], reason: string) =>
-    ctx.log({ at: now.toISOString(), action: 'read', path: labelOf(name, args), decision, reason, ...(ctx.client ? { client: ctx.client } : {}) });
+    ctx.log({
+      at: now.toISOString(),
+      action: 'read',
+      tool: name,
+      source: 'assistant',
+      path: labelOf(name, args),
+      decision,
+      reason,
+      resultSummary: decision === 'deny' ? `Refusé : ${reason}` : reason,
+      durationMs: Math.max(0, Date.now() - startedAt),
+      ...(ctx.client ? { client: ctx.client } : {}),
+    });
   const meta = ELLIE_SOURCES.find((s) => s.id === source);
 
   if (!ctx.enabled.includes(source)) {

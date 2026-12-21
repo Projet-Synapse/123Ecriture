@@ -732,14 +732,37 @@ async function runEllieTool(
     if (!webEnabled) return { text: 'La recherche web n’est pas activée.', isError: true };
     if (!query) return { text: 'Paramètre « query » manquant.', isError: true };
     const at = new Date().toISOString();
+    const startedAt = Date.now();
     try {
       const results = await runWebSearch({ settings: options.settings, query, http: options.http, signal: options.signal });
-      options.vault.log({ at, action: 'search', path: `web : ${query}`, decision: 'allow', reason: `${results.length} résultat(s) (${provider}).`, ...(options.vault.client ? { client: options.vault.client } : {}) });
+      options.vault.log({
+        at,
+        action: 'search',
+        tool: 'web_search',
+        source: 'assistant',
+        path: `web : ${query}`,
+        decision: 'allow',
+        reason: `${results.length} résultat(s) (${provider}).`,
+        resultSummary: `${results.length} résultat${results.length > 1 ? 's' : ''} web (${provider})`,
+        durationMs: Math.max(0, Date.now() - startedAt),
+        ...(options.vault.client ? { client: options.vault.client } : {}),
+      });
       return { text: formatWebResults(results, provider), isError: false };
     } catch (error) {
       if (options.signal?.aborted) throw abortError();
       const message = error instanceof Error ? error.message : String(error);
-      options.vault.log({ at, action: 'search', path: `web : ${query}`, decision: 'deny', reason: message, ...(options.vault.client ? { client: options.vault.client } : {}) });
+      options.vault.log({
+        at,
+        action: 'search',
+        tool: 'web_search',
+        source: 'assistant',
+        path: `web : ${query}`,
+        decision: 'error',
+        reason: message,
+        resultSummary: `Erreur web : ${message.slice(0, 120)}`,
+        durationMs: Math.max(0, Date.now() - startedAt),
+        ...(options.vault.client ? { client: options.vault.client } : {}),
+      });
       return { text: `Échec de la recherche web : ${message}`, isError: true };
     }
   }

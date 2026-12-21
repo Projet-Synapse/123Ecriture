@@ -890,6 +890,10 @@ declare global {
       args: Record<string, unknown>,
       client?: string,
     ) => Promise<import('../lib/ai/mcpCore').McpToolRun>;
+    listJournal?: () => Promise<import('../lib/ai/aiPolicy').AiJournalEntry[]>;
+    clearJournal?: () => Promise<void>;
+    onJournalEntry?: (callback: (entry: import('../lib/ai/aiPolicy').AiJournalEntry) => void) => () => void;
+    onJournalCleared?: (callback: () => void) => () => void;
   }
 
   interface Window {

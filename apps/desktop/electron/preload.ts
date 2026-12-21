@@ -257,4 +257,16 @@ contextBridge.exposeInMainWorld('aiGateway', {
     ipcRenderer.on('ai-gateway:pending-changed', handler);
     return () => ipcRenderer.removeListener('ai-gateway:pending-changed', handler);
   },
+  listJournal: () => ipcRenderer.invoke('ai-gateway:list-journal'),
+  clearJournal: () => ipcRenderer.invoke('ai-gateway:clear-journal'),
+  onJournalEntry: (callback: (entry: unknown) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, entry: unknown) => callback(entry);
+    ipcRenderer.on('ai-gateway:journal-entry', handler);
+    return () => ipcRenderer.removeListener('ai-gateway:journal-entry', handler);
+  },
+  onJournalCleared: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on('ai-gateway:journal-cleared', handler);
+    return () => ipcRenderer.removeListener('ai-gateway:journal-cleared', handler);
+  },
 });

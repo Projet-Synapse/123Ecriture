@@ -31,7 +31,9 @@ import {
   type AiAction,
   type AiGatewaySettings,
   type AiJournalEntry,
+  type AiJournalSource,
 } from './aiPolicy';
+import { formatNumberFr } from './aiActivity';
 import type { AiEditMode, AiPendingWriteRequest, AiWriteOperation } from './aiWriteQueue';
 import type { EllieSourceDeps } from './ellieSourceTypes';
 import {
@@ -93,6 +95,7 @@ export type McpDeps = {
   log: (entry: AiJournalEntry) => void;
   now?: () => Date;
   client?: string;
+  source?: AiJournalSource;
   vaultId?: string;
   vaultName?: string;
   // Recherche riche (noms + contenu, syntaxe de la recherche du coffre,
@@ -112,7 +115,7 @@ export type McpDeps = {
   write?: McpVaultWriteOps;
   queueWrite?: (
     operation: AiWriteOperation,
-    meta: { vaultId: string; vaultName: string; client?: string },
+    meta: { vaultId: string; vaultName: string; client?: string; source?: AiJournalSource },
   ) => Promise<AiPendingWriteRequest>;
   // Outils d'index multi-coffres (tâches, calendrier, propriétés, occurrences, graphe).
   index?: McpVaultIndexOps;
@@ -385,6 +388,8 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
   if (deps.callGatewayTool) {
     return deps.callGatewayTool(name, args);
   }
+  const startedAt = Date.now();
+  const elapsedMs = () => Math.max(0, Date.now() - startedAt);
 
   // Outil multi-coffres : liste uniquement les coffres explicitement autorisés.
   if (name === 'list_vaults') {
@@ -392,11 +397,34 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
     const at = (deps.now ?? (() => new Date()))().toISOString();
     if (!settings.enabled) {
       const reason = 'Passerelle IA désactivée.';
-      deps.log({ at, action: 'read', path: 'list_vaults', decision: 'deny', reason, ...(deps.client ? { client: deps.client } : {}) });
+      deps.log({
+        at,
+        action: 'read',
+        tool: 'list_vaults',
+        path: 'list_vaults',
+        decision: 'deny',
+        reason,
+        resultSummary: `Refusé : ${reason}`,
+        durationMs: elapsedMs(),
+        ...(deps.source ? { source: deps.source } : {}),
+        ...(deps.client ? { client: deps.client } : {}),
+      });
       return { result: text(`Refusé : ${reason}`, true), trace: { tool: name, denied: { kind: 'disabled', reason } } };
     }
     const vaults = deps.listVaults ? await deps.listVaults() : [];
-    deps.log({ at, action: 'read', path: 'list_vaults', decision: 'allow', reason: `${vaults.length} coffre(s) autorisé(s).`, ...(deps.client ? { client: deps.client } : {}) });
+    const vaultCountLabel = `${vaults.length} coffre${vaults.length > 1 ? 's' : ''} listé${vaults.length > 1 ? 's' : ''}`;
+    deps.log({
+      at,
+      action: 'read',
+      tool: 'list_vaults',
+      path: 'list_vaults',
+      decision: 'allow',
+      reason: `${vaults.length} coffre(s) autorisé(s).`,
+      resultSummary: vaultCountLabel,
+      durationMs: elapsedMs(),
+      ...(deps.source ? { source: deps.source } : {}),
+      ...(deps.client ? { client: deps.client } : {}),
+    });
     if (vaults.length === 0) {
       return {
         result: text('Aucun coffre n’est actuellement autorisé pour l’IA. Active au moins un coffre dans Paramètres → 🤖 IA / Passerelle.'),
@@ -424,9 +452,13 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
       deps.log({
         at,
         action: 'read',
+        tool: name,
         path: vaultArg ? `coffre : ${vaultArg}` : 'coffre actif',
         decision: 'deny',
         reason: resolved.error,
+        resultSummary: `Refusé : ${resolved.error}`,
+        durationMs: elapsedMs(),
+        ...(deps.source ? { source: deps.source } : {}),
         ...(deps.client ? { client: deps.client } : {}),
       });
       return {
@@ -441,13 +473,23 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
 
   const { settings, locked } = await activeDeps.load();
   const at = (activeDeps.now ?? (() => new Date()))().toISOString();
-  const log = (action: AiJournalEntry['action'], path: string, decision: AiJournalEntry['decision'], reason: string) =>
+  const log = (
+    action: AiJournalEntry['action'],
+    path: string,
+    decision: AiJournalEntry['decision'],
+    reason: string,
+    resultSummary?: string,
+  ) =>
     activeDeps.log({
       at,
       action,
+      tool: name,
       path,
       decision,
       reason,
+      resultSummary: resultSummary ?? (decision === 'deny' ? `Refusé : ${reason}` : reason),
+      durationMs: elapsedMs(),
+      ...(activeDeps.source ? { source: activeDeps.source } : {}),
       ...(activeDeps.client ? { client: activeDeps.client } : {}),
       ...(targetVaultName ? { vault: targetVaultName } : {}),
     });
@@ -480,7 +522,8 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
       return denied(base, reason);
     }
     const output = await spec.fn(args);
-    log(spec.action, name, 'allow', 'Consulté.');
+    const indexProof = output.trim() ? `${formatNumberFr(output.length)} car. consultés` : 'Aucune donnée';
+    log(spec.action, name, 'allow', 'Consulté.', indexProof);
     return { result: text(output), trace: base };
   }
 
@@ -544,8 +587,9 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
         vaultId: targetVaultId,
         vaultName: targetVaultName ?? 'Coffre actif',
         client: activeDeps.client,
+        source: activeDeps.source,
       });
-      log(action, destPath ? `${reqPath} → ${destPath}` : reqPath, 'ask', `En attente de confirmation (${pending.id}).`);
+      log(action, destPath ? `${reqPath} → ${destPath}` : reqPath, 'ask', `En attente de confirmation (${pending.id}).`, `En attente de confirmation (#${pending.id})`);
       return {
         result: text(
           `⏳ Confirmation requise (demande #${pending.id}) dans le coffre « ${pending.vaultName} ».\n` +
@@ -569,7 +613,7 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
       else await activeDeps.write.deleteFile(operation.path);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      log(action, reqPath, 'deny', `Échec : ${msg}`);
+      log(action, reqPath, 'error', `Échec : ${msg}`, `Erreur : ${msg.slice(0, 120)}`);
       return { result: text(`Erreur d’écriture : ${msg}`, true), trace: base };
     }
     const summary =
@@ -580,7 +624,19 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
           : operation.kind === 'move'
             ? `Fichier déplacé : ${operation.path} → ${operation.destPath}`
             : `Fichier déplacé vers la corbeille : ${operation.path}`;
-    log(action, destPath ? `${reqPath} → ${destPath}` : reqPath, 'allow', summary);
+    const writeProof =
+      operation.kind === 'create'
+        ? `Note créée (+${formatNumberFr(operation.content.length)} car.)`
+        : operation.kind === 'edit'
+          ? operation.mode === 'append'
+            ? `Note complétée (+${formatNumberFr(operation.content.length)} car.)`
+            : operation.mode === 'prepend'
+              ? `En-tête ajouté (+${formatNumberFr(operation.content.length)} car.)`
+              : `Note modifiée (${formatNumberFr(operation.content.length)} car.)`
+          : operation.kind === 'move'
+            ? `Déplacé vers ${operation.destPath}`
+            : 'Déplacé vers la corbeille';
+    log(action, destPath ? `${reqPath} → ${destPath}` : reqPath, 'allow', summary, writeProof);
     return { result: text(`✅ ${summary}`), trace: base };
   }
 
@@ -607,7 +663,7 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
     if (name === 'search' && activeDeps.search) {
       const wanted = Math.min(100, Math.max(1, Number(args.limit) || 20));
       const found = (await activeDeps.search(query, wanted * 3)).filter((h) => isVisibleToAi(settings, locked, h.relPath)).slice(0, wanted);
-      log('search', label, 'allow', `${found.length} résultat(s).`);
+      log('search', label, 'allow', `${found.length} résultat(s).`, `${found.length} résultat${found.length > 1 ? 's' : ''} trouvé${found.length > 1 ? 's' : ''}`);
       const trace: McpTrace = {
         ...base,
         total: found.length,
@@ -655,7 +711,7 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
       const prefixes = new Set(visible.map((p) => p.split('/').slice(0, segCount).join('/')));
       const realFolder = segCount > 0 && prefixes.size === 1 ? [...prefixes][0] : askedFolder;
       const baseReal: McpTrace = { ...base, path: realFolder, ...(realFolder !== askedFolder ? { correctedFrom: askedFolder } : {}) };
-      log('read', realFolder, 'allow', `${visible.length} fichier(s) listé(s).`);
+      log('read', realFolder, 'allow', `${visible.length} fichier(s) listé(s).`, `${visible.length} élément${visible.length > 1 ? 's' : ''} listé${visible.length > 1 ? 's' : ''}`);
       if (depth !== undefined) {
         const items = treeOf(realFolder, visible, depth);
         const folders = items.filter((i) => i.folder).length;
@@ -730,7 +786,7 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
       hits = [...score.entries()].sort((a, b) => b[1].n - a[1].n || a[0].localeCompare(b[0])).slice(0, limit).map(([path, v]) => ({ path, line: v.line }));
       relaxed = hits.length > 0;
     }
-    log('search', label, 'allow', `${hits.length} résultat(s).`);
+    log('search', label, 'allow', `${hits.length} résultat(s).`, `${hits.length} résultat${hits.length > 1 ? 's' : ''} trouvé${hits.length > 1 ? 's' : ''}${relaxed ? ' (élargi)' : ''}`);
     const trace: McpTrace = { ...base, total: hits.length, relaxed, entries: toEntries(hits.map((h) => ({ path: h.path }))) };
     if (hits.length === 0) return { result: text(shouldRelax(query) ? `Aucun résultat.\n${NO_RESULT_HINT}` : 'Aucun résultat.'), trace };
     const body = hits.map((h) => `${h.path}\n  ${h.line}`).join('\n');
@@ -793,7 +849,7 @@ export async function runVaultAiToolDetailed(name: string, args: Record<string, 
     const end = offset + maxChars;
     const truncated = content.length > end;
     const slice = content.slice(offset, end);
-    log('read', path, 'allow', truncated ? 'Lu (tronqué).' : 'Lu.');
+    log('read', path, 'allow', truncated ? 'Lu (tronqué).' : 'Lu.', `${formatNumberFr(slice.length)} car. lus${truncated ? ' (tronqué)' : ''}`);
     const resume = truncated ? `\n… (tronqué : ${content.length - end} caractères restants, suite avec offset: ${end})` : '';
     return {
       result: text(`${offset > 0 ? `(… début ignoré : lecture à partir du caractère ${offset})\n` : ''}${slice}${resume}`),

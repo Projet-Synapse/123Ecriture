@@ -12,6 +12,8 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
+import type { AiJournalSource } from './aiPolicy';
+
 export type AiEditMode = 'replace' | 'append' | 'prepend';
 
 export type AiWriteOperation =
@@ -31,6 +33,7 @@ export type AiPendingWriteRequest = {
   operation: AiWriteOperation;
   preview: string;
   client?: string;
+  source?: AiJournalSource;
   status: AiWriteStatus;
   resolvedAt?: string;
   error?: string;
@@ -60,6 +63,7 @@ export type EnqueueWriteInput = {
   vaultName: string;
   operation: AiWriteOperation;
   client?: string;
+  source?: AiJournalSource;
   now?: Date;
 };
 
@@ -101,6 +105,7 @@ export class AiWriteQueue {
       operation: input.operation,
       preview: buildWritePreview(input.operation),
       ...(input.client ? { client: input.client } : {}),
+      ...(input.source ? { source: input.source } : {}),
       status: 'pending',
     };
     this.items = [req, ...this.items].slice(0, MAX_PENDING_REQUESTS);
