@@ -103,6 +103,18 @@ import {
   resolveGroupColors,
   type GraphGroupEntry,
 } from '../../lib/graph/graphGroups';
+import {
+  BUBBLE_FILL_OPACITY,
+  BUBBLE_LABEL_OPACITY,
+  BUBBLE_STROKE_OPACITY,
+  BUBBLE_STROKE_WIDTH,
+  bubbleInRect,
+  buildGroupForceConfig,
+  computeGroupBubbles,
+  groupAssignmentSignature,
+  projectGroupBubbles,
+  type GroupForceConfig,
+} from '../../lib/graph/groupBubbles';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import type { Theme } from '../../theme';
 
@@ -448,10 +460,17 @@ export function GraphView({ theme, onOpenNote }: Props) {
     const byQuery = matchState?.byQuery ?? null;
     return groups.map((g) => byQuery?.get(g.query) ?? null);
   }, [groups, matchState]);
-  const { colorByPath, shapeByPath: groupShapeByPath, counts: groupCounts } = useMemo(
+  const { colorByPath, shapeByPath: groupShapeByPath, counts: groupCounts, groupIndexByPath, hiddenPaths } = useMemo(
     () => resolveGroupColors(entries.map((e) => e.relPath), groups, groupMatches),
     [entries, groups, groupMatches],
   );
+  const groupForceConfig = useMemo(
+    () => buildGroupForceConfig(groups, groupCounts, groupIndexByPath),
+    [groups, groupCounts, groupIndexByPath],
+  );
+  const groupForceRef = useRef<GroupForceConfig | null>(null);
+  const groupSig = useMemo(() => groupAssignmentSignature(groups, groupIndexByPath), [groups, groupIndexByPath]);
+  const lastGroupSigRef = useRef<string | null>(null);
 
   // Formes lues dans la propriété `forme`/`shape` du frontmatter : connues à
   // la fin de la lecture des notes. Menu d'un nœud : null = fermé.
@@ -602,7 +621,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
     if (!model) return;
     simNodesRef.current = model.nodes.map((n) => ({ ...n }));
     applyPins(simNodesRef.current, pinsRef.current);
-    simRef.current = createForceSimulation(simNodesRef.current, () => model.edges, options, undefined, undefined, startHeat);
+    simRef.current = createForceSimulation(simNodesRef.current, () => model.edges, options, undefined, undefined, startHeat, () => groupForceRef.current);
     // Les nœuds AFFICHÉS sont ceux de la simulation (lus en place).
     setNodes(simNodesRef.current);
     kick();
@@ -703,6 +722,26 @@ export function GraphView({ theme, onOpenNote }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [graphSettings.pins]);
 
+  // Composition ou visibilité des groupes modifiée : met à jour la config
+  // d'ancres et réchauffe la simulation en douceur sans figer l'interface.
+  useEffect(() => {
+    groupForceRef.current = groupForceConfig;
+  }, [groupForceConfig]);
+
+  useEffect(() => {
+    if (lastGroupSigRef.current === null) {
+      lastGroupSigRef.current = groupSig;
+      return;
+    }
+    if (lastGroupSigRef.current === groupSig) return;
+    lastGroupSigRef.current = groupSig;
+    if (simNodesRef.current.length === 0 || !simRef.current) return;
+    simRef.current.reheat(0.65);
+    kick();
+    // kick ne lit que des refs et des setters stables.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupSig]);
+
   useEffect(() => {
     const control = new AbortController();
     const { signal } = control;
@@ -774,7 +813,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
           setSettling(true);
           const offNodes = model.nodes.map((n) => ({ ...n }));
           applyPins(offNodes, pinsRef.current);
-          const off = createForceSimulation(offNodes, () => model.edges, forcesRef.current);
+          const off = createForceSimulation(offNodes, () => model.edges, forcesRef.current, undefined, undefined, undefined, () => groupForceRef.current);
           await settleOffscreen(off.step, { signal, maxMs: OFFSCREEN_MAX_MS });
           setSettling(false);
           if (signal.aborted) return;
@@ -889,6 +928,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
     const orphelinIds = new Set(nodes.filter((n) => n.links === 0).map((n) => n.id));
     const shown = nodes.filter(
       (n) =>
+        !hiddenPaths.has(n.id) &&
         (showOrphans || !orphelinIds.has(n.id)) &&
         (!q || searchHighlight || n.name.toLowerCase().includes(q) || n.folder.toLowerCase().includes(q)) &&
         (!filterOn || noteMatchesFilter(facets.get(n.id), graphFilter)) &&
@@ -899,7 +939,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
       (e) => byId.has(e.source) && byId.has(e.target) && isEdgeVisible(linkTypes.table.get(pairKey(e.source, e.target)), hiddenTypes),
     );
     return { visibles: shown, visibleById: byId, edgesVisibles: shownEdges };
-  }, [nodes, edges, showOrphans, q, searchHighlight, filterOn, facets, graphFilter, hideOutOfFocus, focusDist, linkTypes, hiddenTypes]);
+  }, [nodes, edges, hiddenPaths, showOrphans, q, searchHighlight, filterOn, facets, graphFilter, hideOutOfFocus, focusDist, linkTypes, hiddenTypes]);
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -909,6 +949,13 @@ export function GraphView({ theme, onOpenNote }: Props) {
     if (n.y < minY) minY = n.y;
     if (n.x > maxX) maxX = n.x;
     if (n.y > maxY) maxY = n.y;
+  }
+  const worldBubbles = computeGroupBubbles(visibles, groups, groupIndexByPath);
+  for (const b of worldBubbles) {
+    if (b.x - b.radius < minX) minX = b.x - b.radius;
+    if (b.y - b.radius - 16 < minY) minY = b.y - b.radius - 16;
+    if (b.x + b.radius > maxX) maxX = b.x + b.radius;
+    if (b.y + b.radius > maxY) maxY = b.y + b.radius;
   }
   const bounds = visibles.length === 0 ? { minX: -100, minY: -100, maxX: 100, maxY: 100 } : { minX, minY, maxX, maxY };
   const spanX = Math.max(1, bounds.maxX - bounds.minX);
@@ -1149,6 +1196,13 @@ export function GraphView({ theme, onOpenNote }: Props) {
     const { svg, width: w, height: h } = buildGraphSvg({
       background: theme.background,
       textColor: theme.text,
+      bubbles: worldBubbles.map((b) => ({
+        x: ex(b.x),
+        y: ey(b.y),
+        r: Math.max(16, b.radius * fit),
+        color: b.color,
+        label: b.label,
+      })),
       edges: edgesVisibles.flatMap((e) => {
         const a = visibleById.get(e.source);
         const b = visibleById.get(e.target);
@@ -1233,7 +1287,11 @@ export function GraphView({ theme, onOpenNote }: Props) {
       opacity: edgeDimmed ? 0.08 : 0.55,
     });
   }
-  // Web : arêtes sur canvas (GraphEdgesCanvas) — pas de chaîne SVG à bâtir.
+  const screenBubbles = projectGroupBubbles(worldBubbles, toScreenX, toScreenY, scale, zoom);
+  const visibleSvgBubbles = EDGES_ON_CANVAS
+    ? []
+    : screenBubbles.filter((b) => !viewRect || bubbleInRect(b, viewRect));
+  // Web : arêtes et bulles sur canvas (GraphEdgesCanvas) — pas de chaîne SVG à bâtir.
   const edgeBatches = EDGES_ON_CANVAS ? [] : batchEdges(edgeSegments, viewRect);
 
   useEffect(() => {
@@ -1446,6 +1504,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
             {EDGES_ON_CANVAS && (
               <GraphEdgesCanvas
                 segments={edgeSegments}
+                bubbles={screenBubbles}
                 rect={viewRect}
                 width={boxDims.w}
                 height={boxDims.h}
@@ -1454,6 +1513,33 @@ export function GraphView({ theme, onOpenNote }: Props) {
               />
             )}
             <Svg width="100%" height="100%" style={EDGES_ON_CANVAS ? styles.svgOverCanvas : undefined}>
+              {visibleSvgBubbles.map((b) => (
+                <Fragment key={`bubble-${b.groupId}`}>
+                  <Circle
+                    cx={b.sx}
+                    cy={b.sy}
+                    r={b.sr}
+                    fill={b.color}
+                    fillOpacity={BUBBLE_FILL_OPACITY}
+                    stroke={b.color}
+                    strokeOpacity={BUBBLE_STROKE_OPACITY}
+                    strokeWidth={BUBBLE_STROKE_WIDTH}
+                  />
+                  {b.label ? (
+                    <SvgText
+                      x={b.sx}
+                      y={b.sy - b.sr - 6}
+                      textAnchor="middle"
+                      fill={b.color}
+                      fontSize={b.fontSize}
+                      fontWeight="600"
+                      opacity={BUBBLE_LABEL_OPACITY}
+                    >
+                      {b.label}
+                    </SvgText>
+                  ) : null}
+                </Fragment>
+              ))}
               {edgeBatches.map((batch) => (
                 <Path key={batch.key} d={batch.d} stroke={EDGE_COLOR} strokeWidth={batch.width} opacity={batch.opacity} fill="none" />
               ))}
@@ -1591,10 +1677,10 @@ export function GraphView({ theme, onOpenNote }: Props) {
           </View>
           </>
         )}
-        {showLegend && groups.some((g, i) => g.query.trim() && groupCounts[i] > 0) && (
+        {showLegend && groups.some((g, i) => !g.hidden && g.query.trim() && groupCounts[i] > 0) && (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingHorizontal: 14, paddingTop: 6 }}>
             {groups.map((g, i) =>
-              g.query.trim() && groupCounts[i] > 0 ? (
+              !g.hidden && g.query.trim() && groupCounts[i] > 0 ? (
                 <View key={g.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: 260 }}>
                   <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: g.color }} />
                   <Text numberOfLines={1} style={{ color: theme.textMuted, fontSize: 11, flexShrink: 1 }}>

@@ -38,6 +38,7 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
+import { DEFAULT_GROUP_ATTRACTION, type GroupForceConfig } from './groupBubbles';
 import { extractWikiLinks } from './linkIndex';
 
 //////// 1. Modèle (nœuds, arêtes, ajout incrémental des liens) /////////////
@@ -325,6 +326,7 @@ export function forceStep(
   byId: ReadonlyMap<string, GraphNode>,
   options: ForceOptions,
   cooling: number,
+  groupForce?: GroupForceConfig | null,
 ): number {
   const k = options.repulsion * 60 * cooling;
   if (nodes.length >= BARNES_HUT_MIN_NODES) repulseBarnesHut(nodes, k);
@@ -342,6 +344,10 @@ export function forceStep(
     b.vx -= (dx / dist) * force;
     b.vy -= (dy / dist) * force;
   }
+  const activeGroupForce = groupForce && groupForce.anchors.size > 0 ? groupForce : null;
+  const groupStrength = activeGroupForce
+    ? (activeGroupForce.strength ?? DEFAULT_GROUP_ATTRACTION) * Math.max(0.4, options.centrale) * cooling
+    : 0;
   let maxMove = 0;
   for (const n of nodes) {
     if (n.pinned) {
@@ -349,8 +355,15 @@ export function forceStep(
       n.vy = 0;
       continue;
     }
-    n.vx += -n.x * 0.003 * options.centrale;
-    n.vy += -n.y * 0.003 * options.centrale;
+    const groupIdx = activeGroupForce ? activeGroupForce.nodeGroupById.get(n.id) : undefined;
+    const anchor = activeGroupForce && groupIdx !== undefined ? activeGroupForce.anchors.get(groupIdx) : undefined;
+    if (anchor) {
+      n.vx += (anchor.x - n.x) * groupStrength;
+      n.vy += (anchor.y - n.y) * groupStrength;
+    } else {
+      n.vx += -n.x * 0.003 * options.centrale;
+      n.vy += -n.y * 0.003 * options.centrale;
+    }
     const mx = Math.max(-10, Math.min(10, n.vx * 0.6));
     const my = Math.max(-10, Math.min(10, n.vy * 0.6));
     n.x += mx;
@@ -369,10 +382,11 @@ export function runForceLayout(
   edges: readonly GraphEdge[],
   options: ForceOptions,
   iterations = 250,
+  groupForce?: GroupForceConfig | null,
 ): void {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   for (let iter = 0; iter < iterations; iter++) {
-    forceStep(nodes, edges, byId, options, 1 - iter / iterations);
+    forceStep(nodes, edges, byId, options, 1 - iter / iterations, groupForce);
   }
 }
 
@@ -408,6 +422,7 @@ export function createForceSimulation(
   // Chaleur de départ ∈ ]0, 1] : < 1 quand les positions viennent du cache
   // (graphe déjà placé, il ne faut que l'ajuster).
   startHeat = 1,
+  getGroupForce?: () => GroupForceConfig | null,
 ): ForceSimulation {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   let iter = Math.round(iterations * (1 - Math.max(0.05, Math.min(1, startHeat))));
@@ -419,7 +434,7 @@ export function createForceSimulation(
       // que la tranche n'est pas écoulée.
       do {
         if (iter >= iterations) break;
-        const moved = forceStep(nodes, getEdges(), byId, options, 1 - iter / iterations);
+        const moved = forceStep(nodes, getEdges(), byId, options, 1 - iter / iterations, getGroupForce?.() ?? null);
         iter += 1;
         calm = moved < STABLE_MOVE ? calm + 1 : 0;
         if (calm >= STABLE_STEPS) iter = iterations;

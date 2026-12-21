@@ -179,6 +179,18 @@ describe('moveGraphGroup / createGraphGroup / normalizeGraphGroups', () => {
     expect(out[2].query).toBe('');
     expect(normalizeGraphGroups(Array.from({ length: 80 }, () => ({ query: 'a', color: '#fff' })))).toHaveLength(30);
   });
+
+  it('conserve hidden: true et omet hidden quand false ou absent (rétrocompatibilité)', () => {
+    const out = normalizeGraphGroups([
+      { id: 'a', query: 'path:A', color: '#abc', hidden: true },
+      { id: 'b', query: 'path:B', color: '#def', hidden: false },
+      { id: 'c', query: 'path:C', color: '#123', hidden: 'yes' },
+    ]);
+    expect(out[0]).toEqual({ id: 'a', query: 'path:A', color: '#abc', hidden: true });
+    expect(out[1]).toEqual({ id: 'b', query: 'path:B', color: '#def' });
+    expect('hidden' in out[1]).toBe(false);
+    expect(out[2]).toEqual({ id: 'c', query: 'path:C', color: '#123' });
+  });
 });
 
 describe('createGraphDocResolver', () => {

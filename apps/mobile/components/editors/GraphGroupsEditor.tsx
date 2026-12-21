@@ -71,7 +71,7 @@ function GroupRow({
   facets: FacetIndex | undefined;
   folders: readonly FolderSuggestion[];
   theme: Theme;
-  onChange: (patch: Partial<Pick<GraphGroup, 'query' | 'color' | 'shape'>>) => void;
+  onChange: (patch: Partial<Pick<GraphGroup, 'query' | 'color' | 'shape' | 'hidden'>>) => void;
   onRemove: () => void;
   onMove: (delta: number) => void;
 }) {
@@ -171,7 +171,7 @@ function GroupRow({
           autoCapitalize="none"
           autoCorrect={false}
           accessibilityLabel={`Requête du groupe ${index + 1}`}
-          style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+          style={[styles.input, { color: theme.text, borderColor: theme.border, opacity: group.hidden ? 0.55 : 1 }]}
         />
         <Pressable
           onPress={() => setHelpOpen((open) => !open)}
@@ -182,6 +182,18 @@ function GroupRow({
           style={[styles.iconButton, helpOpen && { backgroundColor: `${theme.accent}33`, borderRadius: 6 }]}
         >
           <Text style={{ color: helpOpen ? theme.accent : theme.textMuted, fontSize: 14 }}>⚙</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => onChange({ hidden: group.hidden ? undefined : true })}
+          accessibilityRole="button"
+          accessibilityLabel={group.hidden ? `Afficher le groupe ${index + 1}` : `Masquer le groupe ${index + 1}`}
+          accessibilityState={{ selected: Boolean(group.hidden) }}
+          hitSlop={6}
+          style={[styles.iconButton, group.hidden && { backgroundColor: `${theme.accent}33`, borderRadius: 6 }]}
+        >
+          <Text style={{ color: group.hidden ? theme.accent : theme.textMuted, fontSize: 13, opacity: group.hidden ? 0.7 : 1 }}>
+            {group.hidden ? '◌' : '👁'}
+          </Text>
         </Pressable>
         <ColorField
           compact
@@ -261,7 +273,7 @@ function GroupRow({
           <Text style={{ color: theme.textMuted, fontSize: 12 }}>▼</Text>
         </Pressable>
         <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-          {group.query.trim() ? `${count} fichier${count > 1 ? 's' : ''}` : 'requête vide'}
+          {group.query.trim() ? `${count} fichier${count > 1 ? 's' : ''}${group.hidden ? ' · masqué' : ''}` : group.hidden ? 'requête vide · masqué' : 'requête vide'}
         </Text>
       </View>
     </View>

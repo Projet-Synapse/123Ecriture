@@ -16,6 +16,12 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { shapeVertices, verticesToPoints, type NodeShape } from './graphShapes';
+import {
+  BUBBLE_FILL_OPACITY,
+  BUBBLE_LABEL_OPACITY,
+  BUBBLE_STROKE_OPACITY,
+  BUBBLE_STROKE_WIDTH,
+} from './groupBubbles';
 
 export type ExportNode = {
   x: number;
@@ -34,6 +40,8 @@ export type ExportNode = {
 
 export type ExportEdge = { x1: number; y1: number; x2: number; y2: number; width: number; opacity: number; color: string };
 
+export type ExportBubble = { x: number; y: number; r: number; color: string; label?: string };
+
 export type GraphSvg = { svg: string; width: number; height: number };
 
 export const EXPORT_MARGIN = 24;
@@ -47,8 +55,14 @@ export function escapeXml(text: string): string {
 
 const n2 = (v: number) => String(Math.round(v * 100) / 100);
 
-export function buildGraphSvg(input: { nodes: readonly ExportNode[]; edges: readonly ExportEdge[]; background: string; textColor: string }): GraphSvg {
-  const { nodes, edges, background, textColor } = input;
+export function buildGraphSvg(input: {
+  nodes: readonly ExportNode[];
+  edges: readonly ExportEdge[];
+  bubbles?: readonly ExportBubble[];
+  background: string;
+  textColor: string;
+}): GraphSvg {
+  const { nodes, edges, bubbles = [], background, textColor } = input;
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -59,6 +73,13 @@ export function buildGraphSvg(input: { nodes: readonly ExportNode[]; edges: read
     minY = Math.min(minY, n.y - n.r - LABEL_FONT_SIZE);
     maxX = Math.max(maxX, n.x + Math.max(n.r, labelW));
     maxY = Math.max(maxY, n.y + Math.max(n.r, LABEL_FONT_SIZE));
+  }
+  for (const b of bubbles) {
+    const labelHalf = b.label ? (b.label.length * CHAR_WIDTH) / 2 : 0;
+    minX = Math.min(minX, b.x - Math.max(b.r, labelHalf));
+    minY = Math.min(minY, b.y - b.r - (b.label ? LABEL_FONT_SIZE + 10 : 0));
+    maxX = Math.max(maxX, b.x + Math.max(b.r, labelHalf));
+    maxY = Math.max(maxY, b.y + b.r);
   }
   if (!Number.isFinite(minX)) {
     minX = 0;
@@ -74,6 +95,22 @@ export function buildGraphSvg(input: { nodes: readonly ExportNode[]; edges: read
   out.push(`<?xml version="1.0" encoding="UTF-8"?>`);
   out.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="sans-serif">`);
   out.push(`<rect width="100%" height="100%" fill="${escapeXml(background)}"/>`);
+  if (bubbles.length > 0) {
+    out.push(`<g>`);
+    for (const b of bubbles) {
+      const cx = b.x + ox;
+      const cy = b.y + oy;
+      out.push(
+        `<circle cx="${n2(cx)}" cy="${n2(cy)}" r="${n2(b.r)}" fill="${escapeXml(b.color)}" fill-opacity="${BUBBLE_FILL_OPACITY}" stroke="${escapeXml(b.color)}" stroke-opacity="${BUBBLE_STROKE_OPACITY}" stroke-width="${BUBBLE_STROKE_WIDTH}"/>`,
+      );
+      if (b.label) {
+        out.push(
+          `<text x="${n2(cx)}" y="${n2(cy - b.r - 6)}" text-anchor="middle" font-size="${LABEL_FONT_SIZE + 1}" font-weight="600" fill="${escapeXml(b.color)}" opacity="${BUBBLE_LABEL_OPACITY}">${escapeXml(b.label)}</text>`,
+        );
+      }
+    }
+    out.push(`</g>`);
+  }
   out.push(`<g stroke-linecap="round">`);
   for (const e of edges) {
     out.push(
