@@ -128,8 +128,24 @@ export function createEllieVaultSearch(
 }
 
 let journalChain: Promise<void> = Promise.resolve();
+const ellieJournalListeners = new Set<(entry: AiJournalEntry) => void>();
+
+export function subscribeEllieJournal(listener: (entry: AiJournalEntry) => void): () => void {
+  ellieJournalListeners.add(listener);
+  return () => {
+    ellieJournalListeners.delete(listener);
+  };
+}
 
 export function appendEllieJournal(entry: AiJournalEntry): void {
+  const enriched: AiJournalEntry = { source: 'assistant', ...entry };
+  for (const listener of ellieJournalListeners) {
+    try {
+      listener(enriched);
+    } catch {
+      // Ignore erreur d'un abonné UI.
+    }
+  }
   const vault = typeof window !== 'undefined' ? window.vault : undefined;
   if (!vault?.readNote || !vault.writeNote) return;
   journalChain = journalChain
@@ -140,7 +156,7 @@ export function appendEllieJournal(entry: AiJournalEntry): void {
       } catch {
         current = [];
       }
-      await vault.writeNote(AI_JOURNAL_PATH, JSON.stringify(appendAiJournal(current, entry), null, 2) + '\n');
+      await vault.writeNote(AI_JOURNAL_PATH, JSON.stringify(appendAiJournal(current, enriched), null, 2) + '\n');
     })
     .catch(() => undefined);
 }
@@ -189,6 +205,7 @@ export function createRendererEllieVault(
       },
     },
     client,
+    source: 'assistant',
     maxReadChars: ELLIE_TOOL_READ_MAX_CHARS,
     maxListed: ELLIE_TOOL_LIST_MAX,
     listDepthDefault: ELLIE_LIST_DEFAULT_DEPTH,

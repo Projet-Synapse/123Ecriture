@@ -38,7 +38,9 @@ import {
   parseAiJournal,
   type AiGatewaySettings,
   type AiJournalEntry,
+  type AiJournalSource,
 } from '../../mobile/lib/ai/aiPolicy';
+import { formatNumberFr, mergeAiJournals } from '../../mobile/lib/ai/aiActivity';
 import {
   AiWriteQueue,
   type AiEditMode,
@@ -152,9 +154,29 @@ async function walkVisibleFiles(root: string, dir = root, out: string[] = []): P
   return out;
 }
 
-// Journaux : écritures sérialisées par chemin de coffre.
+// Journaux : écritures sérialisées par chemin de coffre + diffusion temps réel.
 const journalChains = new Map<string, Promise<void>>();
+const journalListeners = new Set<(entry: AiJournalEntry) => void>();
+
+export function subscribeVaultJournal(listener: (entry: AiJournalEntry) => void): () => void {
+  journalListeners.add(listener);
+  return () => {
+    journalListeners.delete(listener);
+  };
+}
+
+function emitVaultJournalEntry(entry: AiJournalEntry): void {
+  for (const listener of journalListeners) {
+    try {
+      listener(entry);
+    } catch {
+      // Ignore erreur d'un abonné IPC.
+    }
+  }
+}
+
 export function appendVaultJournal(vaultPath: string, entry: AiJournalEntry): void {
+  emitVaultJournalEntry(entry);
   const prev = journalChains.get(vaultPath) ?? Promise.resolve();
   const next = prev
     .then(async () => {
@@ -298,7 +320,7 @@ export function createVaultGateway(host: VaultGatewayHost) {
     await fs.promises.rename(src, trashDest);
   }
 
-  function buildSingleVaultDeps(vault: VaultRegistryEntry, client?: string): McpDeps {
+  function buildSingleVaultDeps(vault: VaultRegistryEntry, client?: string, source?: AiJournalSource): McpDeps {
     const readConfigText = async (rel: string) => fs.promises.readFile(path.join(vault.path, ...rel.split('/')), 'utf-8');
 
     const loadVisibleNotePaths = async (settings: AiGatewaySettings, locked: string[]) => {
@@ -327,6 +349,7 @@ export function createVaultGateway(host: VaultGatewayHost) {
       vaultId: vault.id,
       vaultName: vault.name,
       client,
+      ...(source ? { source } : {}),
       now,
       load: async () => loadVaultPolicy(vault),
       listFiles: () => walkVisibleFiles(vault.path),
@@ -508,7 +531,7 @@ export function createVaultGateway(host: VaultGatewayHost) {
     };
   }
 
-  async function resolveVault(vaultArg?: string, client?: string): Promise<McpResolvedVault | { error: string }> {
+  async function resolveVault(vaultArg?: string, client?: string, source?: AiJournalSource): Promise<McpResolvedVault | { error: string }> {
     const { settings } = loadGlobalSettings();
     if (!settings.enabled) {
       return { error: 'Passerelle IA désactivée.' };
@@ -523,7 +546,7 @@ export function createVaultGateway(host: VaultGatewayHost) {
       if (!isVaultAllowedForAi(active.id, activeId, settings)) {
         return { error: `Le coffre actif « ${active.name} » n’est pas autorisé pour l’IA. Autorise-le ou précise un autre coffre (voir list_vaults).` };
       }
-      return { id: active.id, name: active.name, deps: buildSingleVaultDeps(active, client) };
+      return { id: active.id, name: active.name, deps: buildSingleVaultDeps(active, client, source) };
     }
 
     const q = vaultArg.trim().toLowerCase();
@@ -535,12 +558,13 @@ export function createVaultGateway(host: VaultGatewayHost) {
           : ' Aucun coffre n’est autorisé pour l’IA.';
       return { error: `Coffre « ${vaultArg} » introuvable ou non autorisé pour l’IA.${hint}` };
     }
-    return { id: target.id, name: target.name, deps: buildSingleVaultDeps(target, client) };
+    return { id: target.id, name: target.name, deps: buildSingleVaultDeps(target, client, source) };
   }
 
-  function createMcpDeps(client?: string): McpDeps {
+  function createMcpDeps(client?: string, source?: AiJournalSource): McpDeps {
     return {
       client,
+      ...(source ? { source } : {}),
       now,
       load: async () => {
         const g = loadGlobalSettings();
@@ -555,7 +579,7 @@ export function createVaultGateway(host: VaultGatewayHost) {
         if (activeVault) appendVaultJournal(activeVault.path, entry);
       },
       listVaults: async () => listAuthorizedVaults(),
-      resolveVault: (vaultArg) => resolveVault(vaultArg, client),
+      resolveVault: (vaultArg) => resolveVault(vaultArg, client, source),
       write: {
         createFile: async () => {
           throw new Error('Résolution coffre requise.');
@@ -581,8 +605,8 @@ export function createVaultGateway(host: VaultGatewayHost) {
     };
   }
 
-  async function callTool(name: string, args: Record<string, unknown>, client?: string): Promise<McpToolRun> {
-    return runVaultAiToolDetailed(name, args, createMcpDeps(client));
+  async function callTool(name: string, args: Record<string, unknown>, client?: string, source: AiJournalSource = 'assistant'): Promise<McpToolRun> {
+    return runVaultAiToolDetailed(name, args, createMcpDeps(client, source));
   }
 
   async function approvePending(id: string): Promise<{ ok: boolean; message: string }> {
@@ -597,13 +621,24 @@ export function createVaultGateway(host: VaultGatewayHost) {
     }
     const { settings, locked } = loadVaultPolicy(vault);
     const activeId = host.getActiveVaultId();
+    const writeToolName =
+      req.operation.kind === 'create'
+        ? 'create_file'
+        : req.operation.kind === 'edit'
+          ? 'edit_file'
+          : req.operation.kind === 'move'
+            ? 'move_file'
+            : 'delete_file';
     if (!isVaultAllowedForAi(vault.id, activeId, settings)) {
       appendVaultJournal(vault.path, {
         at: now().toISOString(),
         action: req.action,
+        tool: writeToolName,
+        ...(req.source ? { source: req.source } : {}),
         path: req.operation.path,
         decision: 'deny',
         reason: 'Coffre retiré des coffres autorisés avant confirmation.',
+        resultSummary: 'Refusé : coffre retiré des coffres autorisés',
         client: req.client,
         vault: vault.name,
       });
@@ -619,9 +654,12 @@ export function createVaultGateway(host: VaultGatewayHost) {
       appendVaultJournal(vault.path, {
         at: now().toISOString(),
         action: req.action,
+        tool: writeToolName,
+        ...(req.source ? { source: req.source } : {}),
         path: req.operation.path,
         decision: 'deny',
         reason: `Refusé à l’exécution : ${decision.reason}`,
+        resultSummary: `Refusé : ${decision.reason}`,
         client: req.client,
         vault: vault.name,
       });
@@ -636,12 +674,23 @@ export function createVaultGateway(host: VaultGatewayHost) {
       },
       now(),
     );
+    const approvedProof =
+      req.operation.kind === 'create'
+        ? `Note créée (+${formatNumberFr(req.operation.content.length)} car.) — approuvé`
+        : req.operation.kind === 'edit'
+          ? `Note modifiée (${formatNumberFr(req.operation.content.length)} car.) — approuvé`
+          : req.operation.kind === 'move'
+            ? `Déplacé vers ${req.operation.destPath} — approuvé`
+            : 'Déplacé vers la corbeille — approuvé';
     appendVaultJournal(vault.path, {
       at: now().toISOString(),
       action: req.action,
+      tool: writeToolName,
+      ...(req.source ? { source: req.source } : {}),
       path: req.operation.kind === 'move' ? `${req.operation.path} → ${req.operation.destPath}` : req.operation.path,
-      decision: result.ok ? 'allow' : 'deny',
+      decision: result.ok ? 'allow' : 'error',
       reason: result.ok ? `Approuvé par l’utilisatrice (${id}).` : `Échec après approbation : ${result.message}`,
+      resultSummary: result.ok ? approvedProof : `Erreur : ${result.message.slice(0, 120)}`,
       client: req.client,
       vault: vault.name,
     });
@@ -654,18 +703,64 @@ export function createVaultGateway(host: VaultGatewayHost) {
     if (result.ok && req) {
       const vault = host.getVaults().find((v) => v.id === req.vaultId);
       if (vault) {
+        const writeToolName =
+          req.operation.kind === 'create'
+            ? 'create_file'
+            : req.operation.kind === 'edit'
+              ? 'edit_file'
+              : req.operation.kind === 'move'
+                ? 'move_file'
+                : 'delete_file';
         appendVaultJournal(vault.path, {
           at: now().toISOString(),
           action: req.action,
+          tool: writeToolName,
+          ...(req.source ? { source: req.source } : {}),
           path: req.operation.kind === 'move' ? `${req.operation.path} → ${req.operation.destPath}` : req.operation.path,
           decision: 'deny',
           reason: `Refusé par l’utilisatrice (${id}).`,
+          resultSummary: 'Refusé par l’utilisatrice',
           client: req.client,
           vault: vault.name,
         });
       }
     }
     return { ok: result.ok, message: result.message };
+  }
+
+  // Lecture légère du journal de chaque coffre enregistré (aucun scan de coffre).
+  async function listAllJournals(): Promise<AiJournalEntry[]> {
+    await flushVaultJournals();
+    const vaults = host.getVaults();
+    const lists = await Promise.all(
+      vaults.map(async (v) => {
+        const file = path.join(v.path, ...AI_JOURNAL_PATH.split('/'));
+        try {
+          const raw = await fs.promises.readFile(file, 'utf-8');
+          return parseAiJournal(raw).map((entry) => (entry.vault ? entry : { ...entry, vault: v.name }));
+        } catch {
+          return [] as AiJournalEntry[];
+        }
+      }),
+    );
+    return mergeAiJournals(lists);
+  }
+
+  // Efface uniquement le fichier local `.123ecriture/ai-journal.json` (jamais aucune note).
+  async function clearAllJournals(): Promise<void> {
+    await flushVaultJournals();
+    const vaults = host.getVaults();
+    await Promise.all(
+      vaults.map(async (v) => {
+        const file = path.join(v.path, ...AI_JOURNAL_PATH.split('/'));
+        try {
+          await fs.promises.access(file);
+          await fs.promises.writeFile(file, '[]', 'utf-8');
+        } catch {
+          // Pas de journal dans ce coffre.
+        }
+      }),
+    );
   }
 
   return {
@@ -678,5 +773,7 @@ export function createVaultGateway(host: VaultGatewayHost) {
     listPending: (): AiPendingWriteRequest[] => writeQueue.listPending(),
     approvePending,
     rejectPending,
+    listAllJournals,
+    clearAllJournals,
   };
 }

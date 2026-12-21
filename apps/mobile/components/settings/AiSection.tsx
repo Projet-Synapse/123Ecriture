@@ -17,7 +17,19 @@ import {
   type AiPermission,
 } from '../../lib/ai/aiPolicy';
 import type { AiPendingWriteRequest } from '../../lib/ai/aiWriteQueue';
-import { executeRendererWrite, rendererWriteQueue } from '../../lib/ai/ellieVault';
+import {
+  AI_ACTIVITY_FILTERS,
+  computeAiActivityStats,
+  filterAiActivity,
+  formatActivityDateTime,
+  formatActivityTime,
+  formatJournalProof,
+  formatJournalToolLabel,
+  inferJournalSource,
+  type AiActivityFilter,
+} from '../../lib/ai/aiActivity';
+import { appendAiJournal } from '../../lib/ai/aiPolicy';
+import { executeRendererWrite, rendererWriteQueue, subscribeEllieJournal } from '../../lib/ai/ellieVault';
 import { getSharedVaultTree } from '../../lib/notes/useVaultTree';
 import { sha256HexOfText } from '../../lib/sync/nativeSha256';
 import { usePreferences } from '../../preferences/PreferencesContext';
@@ -243,8 +255,19 @@ function TriState({ value, onChange }: { value: AiPermission; onChange: (v: AiPe
 function useAiJournal(): { entries: AiJournalEntry[]; reload: () => void; clear: () => void } {
   const [entries, setEntries] = useState<AiJournalEntry[]>([]);
   const [tick, setTick] = useState(0);
+
   useEffect(() => {
     let cancelled = false;
+    const bridge = typeof window !== 'undefined' ? window.aiGateway : undefined;
+    if (bridge?.listJournal) {
+      bridge
+        .listJournal()
+        .then((list) => !cancelled && setEntries(Array.isArray(list) ? list : []))
+        .catch(() => !cancelled && setEntries([]));
+      return () => {
+        cancelled = true;
+      };
+    }
     const vault = typeof window !== 'undefined' ? window.vault : undefined;
     if (!vault?.readNote) return;
     vault
@@ -255,10 +278,45 @@ function useAiJournal(): { entries: AiJournalEntry[]; reload: () => void; clear:
       cancelled = true;
     };
   }, [tick]);
+
+  // Mise à jour en direct (IPC Desktop + abonnés Mobile/Web) sans recharger la page.
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.aiGateway : undefined;
+    const unsubs: (() => void)[] = [];
+    if (bridge?.onJournalEntry) {
+      unsubs.push(
+        bridge.onJournalEntry((entry) => {
+          setEntries((prev) => appendAiJournal(prev, entry));
+        }),
+      );
+    } else {
+      unsubs.push(
+        subscribeEllieJournal((entry) => {
+          setEntries((prev) => appendAiJournal(prev, entry));
+        }),
+      );
+    }
+    if (bridge?.onJournalCleared) {
+      unsubs.push(
+        bridge.onJournalCleared(() => {
+          setEntries([]);
+        }),
+      );
+    }
+    return () => {
+      for (const fn of unsubs) fn();
+    };
+  }, []);
+
   const clear = () => {
+    const bridge = typeof window !== 'undefined' ? window.aiGateway : undefined;
+    if (bridge?.clearJournal) {
+      void bridge.clearJournal().then(() => setEntries([]));
+      return;
+    }
     const vault = typeof window !== 'undefined' ? window.vault : undefined;
     if (!vault?.writeNote) return;
-    void vault.writeNote(AI_JOURNAL_PATH, '[]').then(() => setTick((t) => t + 1));
+    void vault.writeNote(AI_JOURNAL_PATH, '[]').then(() => setEntries([]));
   };
   return { entries, reload: () => setTick((t) => t + 1), clear };
 }
@@ -293,6 +351,13 @@ export function AiGatewaySection() {
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
 
   const journal = useAiJournal();
+  const [activityFilter, setActivityFilter] = useState<AiActivityFilter>('all');
+  const activityStats = useMemo(() => computeAiActivityStats(journal.entries), [journal.entries]);
+  const filteredActivity = useMemo(
+    () => filterAiActivity(journal.entries, activityFilter),
+    [journal.entries, activityFilter],
+  );
+  const lastActivity = journal.entries[0] ?? null;
   const isDesktop = typeof window !== 'undefined' && !!window.preferences;
   const lanActive = shouldBindLan(gateway);
 
@@ -591,22 +656,130 @@ export function AiGatewaySection() {
         {gateway.tokenHash ? button('⛔ Révoquer', revokeToken) : null}
       </View>
 
-      <Text style={[s.label, { color: theme.textMuted }]}>Journal des actions (cet appareil)</Text>
-      {journal.entries.length === 0 && (
-        <Text style={[s.hint, { color: theme.textMuted }]}>Aucune action de l’IA pour l’instant.</Text>
-      )}
-      {journal.entries.slice(0, 100).map((e, i) => (
-        <Text key={`${e.at}-${i}`} style={{ color: theme.text, fontSize: 12 }} numberOfLines={2}>
-          {e.decision === 'allow' ? '✅' : e.decision === 'ask' ? '❓' : '⛔'} {new Date(e.at).toLocaleString('fr-FR')} ·{' '}
-          {e.vault ? `[${e.vault}] · ` : ''}
-          {e.action} · {e.path || '/'}
-          {e.decision !== 'allow' ? ` — ${e.reason}` : ''}
-        </Text>
-      ))}
-      <View style={s.row}>
-        {button('↻ Rafraîchir', journal.reload)}
-        {journal.entries.length > 0 ? button('🗑 Vider le journal', journal.clear) : null}
+      <Text style={[s.label, { color: theme.textMuted }]}>Vérification d’activité réelle de l’IA</Text>
+
+      {/* Bandeau d'état en direct */}
+      <View
+        style={{
+          gap: 4,
+          borderWidth: 1,
+          borderColor: lastActivity ? theme.accent : theme.border,
+          borderRadius: 8,
+          padding: 10,
+          backgroundColor: theme.surface,
+        }}
+      >
+        {lastActivity ? (
+          <>
+            <Text style={{ color: theme.text, fontSize: 12, fontWeight: '600' }}>
+              {lastActivity.decision === 'allow' ? '✅' : lastActivity.decision === 'ask' ? '⏳' : '⛔'} Dernière action vérifiée ·{' '}
+              {formatActivityDateTime(lastActivity.at)}
+            </Text>
+            <Text style={{ color: theme.text, fontSize: 12 }}>
+              {formatJournalToolLabel(lastActivity)}
+              {lastActivity.vault ? ` · [${lastActivity.vault}]` : ''}
+              {lastActivity.path ? ` · ${lastActivity.path}` : ''}
+            </Text>
+            <Text style={[s.hint, { color: theme.textMuted }]}>
+              {formatJournalProof(lastActivity)}
+              {typeof lastActivity.durationMs === 'number' ? ` (${lastActivity.durationMs} ms)` : ''}
+            </Text>
+          </>
+        ) : (
+          <Text style={[s.hint, { color: theme.textMuted }]}>
+            Aucune activité réelle enregistrée — si une IA prétend avoir lu ou modifié tes coffres, elle n’a exécuté aucun outil.
+          </Text>
+        )}
       </View>
+
+      {/* Compteurs synthétiques */}
+      <View style={[s.row, { gap: 6, flexWrap: 'wrap' }]}>
+        {[
+          { label: 'Total vérifié', value: activityStats.total },
+          { label: 'Lectures / rech.', value: activityStats.reads },
+          { label: 'Écritures', value: activityStats.writes },
+          { label: 'En attente', value: activityStats.pending },
+          { label: 'Refus / erreurs', value: activityStats.issues },
+        ].map((stat) => (
+          <View
+            key={stat.label}
+            style={{
+              borderWidth: 1,
+              borderColor: theme.border,
+              borderRadius: 8,
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              minWidth: 92,
+              backgroundColor: theme.surface,
+            }}
+          >
+            <Text style={{ color: theme.text, fontSize: 15, fontWeight: '700' }}>{stat.value}</Text>
+            <Text style={{ color: theme.textMuted, fontSize: 11 }}>{stat.label}</Text>
+          </View>
+        ))}
+      </View>
+
+      {/* Filtres rapides + actions */}
+      <View style={[s.row, { gap: 6, flexWrap: 'wrap', alignItems: 'center' }]}>
+        {AI_ACTIVITY_FILTERS.map((f) => {
+          const selected = activityFilter === f.id;
+          return (
+            <Pressable
+              key={f.id}
+              onPress={() => setActivityFilter(f.id)}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              style={[
+                s.modeButton,
+                {
+                  borderColor: selected ? theme.accent : theme.border,
+                  backgroundColor: selected ? theme.accent : 'transparent',
+                  paddingHorizontal: 10,
+                },
+              ]}
+            >
+              <Text style={{ color: selected ? '#fff' : theme.text, fontSize: 12 }}>{f.label}</Text>
+            </Pressable>
+          );
+        })}
+        {button('↻ Rafraîchir', journal.reload)}
+        {journal.entries.length > 0 ? button('🗑 Effacer le journal', journal.clear) : null}
+      </View>
+
+      {/* Chronologie détaillée */}
+      {filteredActivity.length === 0 && journal.entries.length > 0 ? (
+        <Text style={[s.hint, { color: theme.textMuted }]}>Aucune entrée pour ce filtre.</Text>
+      ) : null}
+      {filteredActivity.slice(0, 100).map((e, i) => {
+        const src = inferJournalSource(e);
+        const sourceLabel = src === 'mcp' ? `MCP${e.client ? ` · ${e.client}` : ''}` : `Assistant${e.client ? ` · ${e.client}` : ''}`;
+        const statusIcon = e.decision === 'allow' ? '✅' : e.decision === 'ask' ? '⏳' : '⛔';
+        const proof = formatJournalProof(e);
+        return (
+          <View
+            key={`${e.at}-${i}`}
+            style={{
+              gap: 2,
+              borderWidth: 1,
+              borderColor: theme.border,
+              borderRadius: 6,
+              paddingHorizontal: 8,
+              paddingVertical: 6,
+            }}
+          >
+            <Text style={{ color: theme.text, fontSize: 12 }} numberOfLines={2}>
+              {statusIcon} {formatActivityTime(e.at)} · [{sourceLabel}] · {formatJournalToolLabel(e)}
+              {e.vault ? ` · [${e.vault}]` : ''} · {e.path || '/'}
+            </Text>
+            {proof ? (
+              <Text style={{ color: e.decision === 'deny' || e.decision === 'error' ? theme.danger : theme.textMuted, fontSize: 11 }} numberOfLines={2}>
+                {proof}
+                {typeof e.durationMs === 'number' ? ` · ${e.durationMs} ms` : ''}
+              </Text>
+            ) : null}
+          </View>
+        );
+      })}
     </View>
   );
 }

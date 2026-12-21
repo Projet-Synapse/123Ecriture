@@ -22,7 +22,7 @@ import { shouldBindLan } from '../../mobile/lib/ai/aiPolicy';
 import { createAiGatewayRequestHandler } from './aiGatewayHttp';
 import { getActiveVaultId, getVaults } from './ponts-desktop/coffre-registre';
 import { getPreferences } from './preferences';
-import { createVaultGateway, getLocalLanIps } from './vaultGatewayCore';
+import { createVaultGateway, getLocalLanIps, subscribeVaultJournal } from './vaultGatewayCore';
 
 export const AI_GATEWAY_PORT = 37123;
 
@@ -137,7 +137,27 @@ export function registerAiGatewayHandlers(getWindow: () => BrowserWindow | null)
   ipcMain.handle('ai-gateway:list-pending', () => vaultGateway.listPending());
   ipcMain.handle('ai-gateway:approve', (_event, id: string) => vaultGateway.approvePending(id));
   ipcMain.handle('ai-gateway:reject', (_event, id: string) => vaultGateway.rejectPending(id));
+  const broadcast = (channel: string, payload?: unknown) => {
+    const windows = new Set<BrowserWindow>(BrowserWindow.getAllWindows());
+    const mainWin = getWindow();
+    if (mainWin) windows.add(mainWin);
+    for (const win of windows) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(channel, payload);
+      }
+    }
+  };
+
+  subscribeVaultJournal((entry) => {
+    broadcast('ai-gateway:journal-entry', entry);
+  });
+
   ipcMain.handle('ai-gateway:call-tool', (_event, name: string, args: Record<string, unknown>, client?: string) =>
-    vaultGateway.callTool(name, args ?? {}, client),
+    vaultGateway.callTool(name, args ?? {}, client, 'assistant'),
   );
+  ipcMain.handle('ai-gateway:list-journal', () => vaultGateway.listAllJournals());
+  ipcMain.handle('ai-gateway:clear-journal', async () => {
+    await vaultGateway.clearAllJournals();
+    broadcast('ai-gateway:journal-cleared');
+  });
 }
