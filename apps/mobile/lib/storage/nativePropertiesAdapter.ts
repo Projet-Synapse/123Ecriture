@@ -11,6 +11,8 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
+import { vaultLinkIndex } from '../linkIndex';
+import { MAX_PROPS_JSON } from '../linkIndex/noteLinks';
 import { flattenNotes } from '../notes/vaultTree';
 import { createPropertiesBridge } from '../properties/propertiesBridgeCore';
 import { activeVaultAdapter as vault } from './vaultBackend';
@@ -32,6 +34,12 @@ export const nativePropertiesBridge: PropertiesBridge = createPropertiesBridge({
       relPath,
       content,
     );
+  },
+  getIndexedFrontmatter: (relPath) => {
+    const entry = vaultLinkIndex.getSnapshot().entries.get(relPath);
+    if (!entry) return undefined;
+    if (entry.fmKeys !== undefined || entry.size < MAX_PROPS_JSON) return entry.data;
+    return undefined;
   },
   listNotes: async () =>
     flattenNotes(await vault.listTree())

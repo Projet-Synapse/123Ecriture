@@ -22,6 +22,7 @@ import {
   type CanvasViewport,
 } from '../../lib/editor/canvasView';
 import { CANVAS_TOOLBAR_ACTIONS, type CanvasToolbarActionId } from '../../lib/editor/canvasToolbarActions';
+import { ensureVaultTreeReady } from '../../lib/notes/useVaultTree';
 import { flattenNotes } from '../../lib/notes/vaultTree';
 import { useVaults } from '../../lib/sync/VaultsContext';
 import { usePreferences } from '../../preferences/PreferencesContext';
@@ -174,8 +175,7 @@ export function CanvasEditor({ relPath, onOpenNote }: Props) {
 
   useEffect(() => {
     if (!vault || !vaultPath) return;
-    void vault
-      .listTree()
+    void ensureVaultTreeReady(vaultPath)
       .then(setTree)
       .catch((error) => console.error('[canvas] échec du chargement de l’arborescence :', error));
   }, [vault, vaultPath]);

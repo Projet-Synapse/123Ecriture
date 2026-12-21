@@ -2,97 +2,140 @@
 //////////////////////////////////////////////////////////////////////////////
 //
 // Valeurs déjà utilisées par propriété, pour l'autocomplétion
-// (propertyValueSuggestions.ts). Construit À LA DEMANDE — au premier focus
-// d'un champ de valeur — en lisant le frontmatter des notes (.md/.mdx) via
-// le pont du coffre : desktop, web et Android, sans nouveau pont natif.
-// Un seul index partagé par tous les champs (store de module +
-// useSyncExternalStore), relu après RELOAD_AFTER_MS ou quand le coffre
-// change ; une valeur validée y est ajoutée tout de suite (rememberValue).
-// Plafond MAX_NOTES : au-delà, les notes suivantes sont ignorées.
+// (propertyValueSuggestions.ts).
+//
+// Dérivé DIRECTEMENT de l'index des liens en mémoire (vaultLinkIndex), qui
+// mémorise déjà le frontmatter (`entry.data`) de chaque note Markdown et se
+// met à jour de façon incrémentale (édition, synchro, renommage, suppression) :
+//   • ZERO lecture disque et ZERO `vault.listTree()` à l'ouverture d'un champ ;
+//   • toujours à jour dès qu'une note change ;
+//   • une valeur validée dans l'éditeur (`rememberPropertyValue`) est ajoutée
+//     en surcouche immédiate avant même la prochaine sauvegarde.
 //
 //////////////////////////////////////////////////////////////////////////////
 
 import { useSyncExternalStore } from 'react';
 
-import { parseFrontmatter } from './frontmatter';
-import { flattenNotes } from '../notes/vaultTree';
+import { vaultLinkIndex } from '../linkIndex';
+import type { LinkIndexSnapshot } from '../linkIndex/vaultLinkIndex';
 import { absorbFrontmatterValues, flattenPropertyValue, type PropertyValueIndex } from './propertyValueSuggestions';
 
-const RELOAD_AFTER_MS = 2 * 60 * 1000;
-const MAX_NOTES = 3000;
-const CONCURRENCY = 8;
-
+let cachedVaultKey: string | null = null;
+let cachedVersion = -1;
 let index: PropertyValueIndex | null = null;
-let loadedAt = 0;
-let loadedFor: string | null = null;
-let loading: Promise<void> | null = null;
+let rememberedFor: string | null = null;
+let remembered = new Map<string, Set<string>>();
+let subscribed = false;
 const listeners = new Set<() => void>();
 
 function emit(): void {
   for (const listener of listeners) listener();
 }
 
-async function build(vault: VaultBridge): Promise<PropertyValueIndex> {
-  const tree = await vault.listTree();
-  const notes = flattenNotes(tree)
-    .filter((note) => /\.(md|mdx)$/i.test(note.relPath))
-    .slice(0, MAX_NOTES);
+// Dérive l'index complet des valeurs depuis un instantané de vaultLinkIndex
+// (fonction pure, sans accès disque, testable isolément).
+export function buildPropertyValueIndexFromSnapshot(snapshot: Pick<LinkIndexSnapshot, 'entries'>): PropertyValueIndex {
   const next: PropertyValueIndex = new Map();
-  let cursor = 0;
-  const worker = async () => {
-    while (cursor < notes.length) {
-      const note = notes[cursor++];
-      if (!note) break;
-      try {
-        absorbFrontmatterValues(next, parseFrontmatter(await vault.readNote(note.relPath)).data);
-      } catch {
-        // Note illisible (supprimée entre-temps…) : ignorée.
-      }
+  for (const entry of snapshot.entries.values()) {
+    if (entry.data && Object.keys(entry.data).length > 0) {
+      absorbFrontmatterValues(next, entry.data);
     }
-  };
-  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+  }
   return next;
 }
 
-// Lance (ou relance si périmé / autre coffre) la construction de l'index.
-export function ensurePropertyValueIndex(): void {
-  const vault = typeof window !== 'undefined' ? window.vault : undefined;
-  if (!vault || loading) return;
-  loading = (async () => {
-    try {
-      const vaultPath = await vault.getCurrentPath();
-      const fresh = index && loadedFor === vaultPath && Date.now() - loadedAt < RELOAD_AFTER_MS;
-      if (fresh) return;
-      index = await build(vault);
-      loadedAt = Date.now();
-      loadedFor = vaultPath;
-      emit();
-    } catch (err) {
-      console.error('[propriétés] index des valeurs indisponible :', err);
-    } finally {
-      loading = null;
+function applyRemembered(baseIndex: PropertyValueIndex): PropertyValueIndex {
+  if (remembered.size === 0) return baseIndex;
+  for (const [key, values] of remembered) {
+    let counts = baseIndex.get(key);
+    if (!counts) {
+      counts = new Map();
+      baseIndex.set(key, counts);
     }
-  })();
+    for (const item of values) {
+      if (!counts.has(item)) counts.set(item, 1);
+    }
+  }
+  return baseIndex;
+}
+
+function syncFromLinkIndex(): void {
+  const snap = vaultLinkIndex.getSnapshot();
+  if (snap.vaultKey !== rememberedFor) {
+    rememberedFor = snap.vaultKey;
+    remembered = new Map();
+  }
+  if (index !== null && cachedVaultKey === snap.vaultKey && cachedVersion === snap.version) return;
+  cachedVaultKey = snap.vaultKey;
+  cachedVersion = snap.version;
+  index = applyRemembered(buildPropertyValueIndexFromSnapshot(snap));
+  emit();
+}
+
+function ensureSubscribed(): void {
+  if (subscribed) return;
+  subscribed = true;
+  vaultLinkIndex.subscribe(syncFromLinkIndex);
+}
+
+// S'assure que l'index est synchronisé avec vaultLinkIndex (0 lecture disque).
+export function ensurePropertyValueIndex(): void {
+  ensureSubscribed();
+  syncFromLinkIndex();
 }
 
 // Une valeur validée devient suggérable tout de suite (sans relire le coffre).
 export function rememberPropertyValue(name: string, value: unknown): void {
-  if (!index) return;
   const values = flattenPropertyValue(value);
   if (values.length === 0) return;
+  ensureSubscribed();
+  const snap = vaultLinkIndex.getSnapshot();
+  if (snap.vaultKey !== rememberedFor) {
+    rememberedFor = snap.vaultKey;
+    remembered = new Map();
+  }
   const key = name.toLowerCase();
-  const counts = new Map(index.get(key) ?? []);
+  let set = remembered.get(key);
+  if (!set) {
+    set = new Set();
+    remembered.set(key, set);
+  }
+  let added = false;
+  for (const item of values) {
+    if (!set.has(item)) {
+      set.add(item);
+      added = true;
+    }
+  }
+  if (!added && index !== null) return;
+  const baseIndex = index ? new Map(index) : buildPropertyValueIndexFromSnapshot(snap);
+  const counts = new Map(baseIndex.get(key) ?? []);
   for (const item of values) if (!counts.has(item)) counts.set(item, 1);
-  index = new Map(index).set(key, counts);
+  baseIndex.set(key, counts);
+  index = baseIndex;
+  cachedVaultKey = snap.vaultKey;
+  cachedVersion = snap.version;
   emit();
 }
 
 function subscribe(listener: () => void): () => void {
+  ensureSubscribed();
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
 function getSnapshot(): PropertyValueIndex | null {
+  ensureSubscribed();
+  const snap = vaultLinkIndex.getSnapshot();
+  if (index === null || cachedVaultKey !== snap.vaultKey || cachedVersion !== snap.version) {
+    if (snap.vaultKey !== rememberedFor) {
+      rememberedFor = snap.vaultKey;
+      remembered = new Map();
+    }
+    cachedVaultKey = snap.vaultKey;
+    cachedVersion = snap.version;
+    index = applyRemembered(buildPropertyValueIndexFromSnapshot(snap));
+  }
   return index;
 }
 

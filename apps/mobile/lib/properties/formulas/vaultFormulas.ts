@@ -272,6 +272,10 @@ export type MassJob = {
   writeNote?: (relPath: string, content: string) => Promise<void>;
   ctxFor: (relPath: string, body: string, data: FrontmatterData) => Promise<BaseContext> | BaseContext;
   onProgress?: (done: number, total: number) => void;
+  // Pré-filtre optionnel issu de vaultLinkIndex : false = propriété absente
+  // avec certitude (0 lecture disque), true/undefined = lire la note.
+  hasIndexedProperty?: (relPath: string) => boolean | undefined;
+  concurrency?: number;
   signal?: AbortSignal;
   sampleLimit?: number;
   sliceMs?: number;
@@ -285,53 +289,71 @@ export async function runVaultFormulaJob(job: MassJob): Promise<MassSummary> {
   const tick = createSlicer({ sliceMs: job.sliceMs ?? 8, signal: job.signal });
   const total = job.relPaths.length;
   const limit = job.sampleLimit ?? 5;
+  const concurrency = Math.max(1, job.concurrency ?? 8);
   let lastReport = 0;
-  for (const relPath of job.relPaths) {
-    try {
-      await tick();
-    } catch {
-      summary.aborted = true;
-      break;
-    }
-    summary.scanned += 1;
-    let content: string | null = null;
-    try {
-      content = await job.readNote(relPath);
-    } catch {
-      content = null; // note disparue entre le listage et la lecture
-    }
-    // Pré-filtre bon marché : le nom de la clé doit apparaître dans le texte.
-    if (content !== null && content.includes(job.name)) {
-      const parsed = parseFrontmatter(content);
-      if (job.name in parsed.data) {
-        const ctx = await job.ctxFor(relPath, parsed.body, parsed.data);
-        const outcome = computeNoteFormula(content, job.name, job.formula, () => ctx);
-        summary.withProperty += 1;
-        if (outcome.status === 'override') summary.overridden.push(relPath);
-        else if (outcome.status === 'error') summary.errors.push({ relPath, error: outcome.error });
-        else if (outcome.status === 'same') summary.unchanged += 1;
-        else if (outcome.status === 'changed') {
-          summary.changed += 1;
-          if (summary.samples.length < limit) summary.samples.push({ relPath, before: outcome.before, after: outcome.after });
-          if (job.writeNote) {
-            try {
-              await job.writeNote(relPath, outcome.content);
-              summary.written += 1;
-              if (!outcome.surgical) summary.reformatted += 1;
-            } catch (error) {
-              console.error('[proprietes] « ' + relPath + ' » non modifiée :', error);
-              summary.failed.push(relPath);
-            }
-          }
-        }
-      }
-    }
+
+  const reportProgress = () => {
     const now = Date.now();
     if (job.onProgress && now - lastReport > 100) {
       lastReport = now;
       job.onProgress(summary.scanned, total);
     }
-  }
+  };
+
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < job.relPaths.length && !summary.aborted) {
+      const relPath = job.relPaths[cursor++];
+      try {
+        await tick();
+      } catch {
+        summary.aborted = true;
+        break;
+      }
+      summary.scanned += 1;
+      if (job.hasIndexedProperty?.(relPath) === false) {
+        reportProgress();
+        continue;
+      }
+      let content: string | null = null;
+      try {
+        content = await job.readNote(relPath);
+      } catch {
+        content = null; // note disparue entre le listage et la lecture
+      }
+      if (summary.aborted) break;
+      // Pré-filtre bon marché : le nom de la clé doit apparaître dans le texte.
+      if (content !== null && content.includes(job.name)) {
+        const parsed = parseFrontmatter(content);
+        if (job.name in parsed.data) {
+          const ctx = await job.ctxFor(relPath, parsed.body, parsed.data);
+          if (summary.aborted) break;
+          const outcome = computeNoteFormula(content, job.name, job.formula, () => ctx);
+          summary.withProperty += 1;
+          if (outcome.status === 'override') summary.overridden.push(relPath);
+          else if (outcome.status === 'error') summary.errors.push({ relPath, error: outcome.error });
+          else if (outcome.status === 'same') summary.unchanged += 1;
+          else if (outcome.status === 'changed') {
+            summary.changed += 1;
+            if (summary.samples.length < limit) summary.samples.push({ relPath, before: outcome.before, after: outcome.after });
+            if (job.writeNote) {
+              try {
+                await job.writeNote(relPath, outcome.content);
+                summary.written += 1;
+                if (!outcome.surgical) summary.reformatted += 1;
+              } catch (error) {
+                console.error('[proprietes] « ' + relPath + ' » non modifiée :', error);
+                summary.failed.push(relPath);
+              }
+            }
+          }
+        }
+      }
+      reportProgress();
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, total)) }, worker));
   job.onProgress?.(summary.scanned, total);
   return summary;
 }

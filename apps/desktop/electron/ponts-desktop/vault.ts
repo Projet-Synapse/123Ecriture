@@ -73,6 +73,7 @@ import {
   KIND_TO_EXTENSION,
   TRASH_FOLDER,
 } from './coffre-outils';
+import { invalidateCachedNote } from '../noteCache';
 import * as vaults from './vaults';
 import type { VaultEntryKind } from '../types';
 import { isCodeFile } from '../../../mobile/lib/editor/codeLanguages';
@@ -177,6 +178,7 @@ export function registerVaultHandlers(getWindow: GetWindow): void {
     // dossier vide) — sans mkdir, writeFile échoue avec ENOENT.
     await fs.mkdir(path.dirname(fullPath), { recursive: true });
     await fs.writeFile(fullPath, content, 'utf8');
+    invalidateCachedNote(fullPath);
   });
 
   // `parentRelPath` optionnel : crée à la racine du vault si omis, sinon

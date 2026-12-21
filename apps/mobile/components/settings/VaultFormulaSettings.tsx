@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { backlinkCountFor } from '../../lib/linkIndex';
+import { backlinkCountFor, vaultLinkIndex } from '../../lib/linkIndex';
+import { getSharedVaultTree } from '../../lib/notes/useVaultTree';
+import { MAX_PROPS_JSON } from '../../lib/linkIndex/noteLinks';
 import { collectFiles } from '../../lib/linkIndex/vaultLinkIndex';
 import { formulaContext } from '../../lib/properties/formulas/dynamicProperties';
 import { formatValue, formulaOf, runVaultFormulaJob, type MassSummary } from '../../lib/properties/formulas/vaultFormulas';
@@ -40,7 +42,7 @@ import { SettingsToggle } from './SettingsToggle';
 async function listMarkdownNotes(): Promise<{ relPath: string; modifiedAt: number }[]> {
   const vault = typeof window !== 'undefined' ? window.vault : undefined;
   if (!vault) return [];
-  return collectFiles(await vault.listTree())
+  return collectFiles(await getSharedVaultTree())
     .filter((f) => f.kind === 'markdown' && !f.relPath.startsWith('.trash/'))
     .map((f) => ({ relPath: f.relPath, modifiedAt: f.modifiedAt }));
 }
@@ -96,6 +98,12 @@ export function VaultFormulaSettings({ theme, def, onSave }: Props) {
           name: def.name,
           formula: f,
           readNote: (p) => vault.readNote(p),
+        hasIndexedProperty: (relPath) => {
+          const entry = vaultLinkIndex.getSnapshot().entries.get(relPath);
+          if (!entry) return undefined;
+          if (entry.fmKeys === undefined && entry.size >= MAX_PROPS_JSON) return undefined;
+          return def.name in entry.data;
+        },
           writeNote: write ? (p, c) => vault.writeNote(p, c) : undefined,
           ctxFor: async (relPath, body, data) => {
             const times = vault.getTimestamps ? await vault.getTimestamps(relPath).catch(() => null) : null;

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
-import { parseFrontmatter } from '../../lib/properties/frontmatter';
+import { useVaultLinkIndex } from '../../lib/linkIndex';
 import type { Theme } from '../../theme';
 
 // ✒️ 123ECRITURE — components/screens/TablesScreen.tsx — vue « Dataview-lite » des propriétés du coffre
@@ -10,17 +10,20 @@ import type { Theme } from '../../theme';
 // Vue TABLE des notes du coffre par propriété frontmatter : on choisit une
 // propriété (ex. Statut, Modèle), on filtre par texte, les notes
 // correspondantes s'affichent cliquables. Volontairement simple : une
-// propriété, un filtre, un tableau. TOUTES les notes .md/.mdx sont lues
-// une fois à l'entrée (en parallèle par paquets de 12, comme la vue
-// graphique), puis gardées en mémoire d'écran.
+// propriété, un filtre, un tableau.
+//
+// Lit directement l'index des liens en mémoire (`useVaultLinkIndex`) qui
+// tient déjà le frontmatter (`entry.data`) de chaque note Markdown à jour
+// de façon incrémentale — ZERO `listTree()` et ZERO relecture disque à
+// l'ouverture de l'écran.
 //
 // SOMMAIRE :
-//   1. Lecture du coffre (paquets parallèles)
+//   1. Lecture depuis l'index en mémoire (instantané, incrémental)
 //   2. Dérivés et rendu (propriétés, filtre, lignes)
 //
 //////////////////////////////////////////////////////////////////////////////
 
-//////// 1. Lecture du coffre (paquets parallèles) /////////////////////////
+//////// 1. Lecture depuis l'index en mémoire //////////////////////////////
 
 type Row = { relPath: string; name: string; props: Record<string, string> };
 
@@ -37,56 +40,28 @@ function valueToString(value: unknown): string {
 }
 
 export function TablesScreen({ theme, onOpenNote }: Props) {
-  const [rows, setRows] = useState<Row[]>([]);
-  const [loading, setLoading] = useState(true);
+  const linkIndex = useVaultLinkIndex();
   const [filter, setFilter] = useState('');
   const [propKey, setPropKey] = useState('');
 
-  useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      try {
-        if (typeof window === 'undefined' || !window.vault) return;
-        const tree = await window.vault.listTree();
-        const notes: { relPath: string; name: string }[] = [];
-        const walk = (items: typeof tree) => {
-          for (const item of items) {
-            if (item.type === 'folder') walk(item.children ?? []);
-            else if (/\.(md|mdx)$/i.test(item.relPath)) notes.push({ relPath: item.relPath, name: item.name });
-          }
-        };
-        walk(tree);
-
-        const queue = notes.slice();
-        const collected: Row[] = [];
-        await Promise.all(
-          Array.from({ length: Math.min(12, queue.length) }, async () => {
-            for (let next = queue.shift(); next; next = queue.shift()) {
-              try {
-                const raw = await window.vault!.readNote(next.relPath);
-                const { data } = parseFrontmatter(raw);
-                const props: Record<string, string> = {};
-                for (const [key, value] of Object.entries(data ?? {})) {
-                  if (value === null || value === undefined) continue;
-                  props[key] = valueToString(value);
-                }
-                collected.push({ relPath: next.relPath, name: next.name, props });
-              } catch {
-                collected.push({ relPath: next.relPath, name: next.name, props: {} });
-              }
-            }
-          }),
-        );
-        if (!cancelled) setRows(collected);
-      } finally {
-        if (!cancelled) setLoading(false);
+  const rows = useMemo<Row[]>(() => {
+    const collected: Row[] = [];
+    for (const file of linkIndex.files) {
+      if (file.kind !== 'markdown' || !/\.(md|mdx)$/i.test(file.relPath)) continue;
+      const entry = linkIndex.entries.get(file.relPath);
+      const props: Record<string, string> = {};
+      if (entry?.data) {
+        for (const [key, value] of Object.entries(entry.data)) {
+          if (value === null || value === undefined) continue;
+          props[key] = valueToString(value);
+        }
       }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+      collected.push({ relPath: file.relPath, name: file.name, props });
+    }
+    return collected;
+  }, [linkIndex]);
+
+  const loading = rows.length === 0 && linkIndex.progress.running;
 
 //////// 2. Dérivés et rendu (propriétés, filtre, lignes) //////////////////
 

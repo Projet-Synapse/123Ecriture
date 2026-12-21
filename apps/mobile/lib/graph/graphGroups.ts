@@ -31,7 +31,7 @@
 import { parseFrontmatter } from '../properties/frontmatter';
 import { isNodeShape, type NodeShape } from './graphShapes';
 import { documentMatches, type SearchDoc } from '../search/queryMatch';
-import { parseSearchQuery, queryNeedsContent, type QueryNode } from '../search/queryParser';
+import { parseSearchQuery, queryNeedsContent, queryNeedsRawText, type QueryNode } from '../search/queryParser';
 import { createSlicer, type SliceControl } from '../search/yieldToEventLoop';
 
 //////// 1. Le modèle (type, normalisation, couleurs) //////////////////////
@@ -126,7 +126,12 @@ export function appendQueryToken(query: string, token: string): string {
 
 //////// 2. Compilation et évaluation des requêtes /////////////////////////
 
-export type CompiledGroupQuery = { ast: QueryNode; needsContent: boolean } | null;
+export type CompiledGroupQuery = { ast: QueryNode; needsContent: boolean; needsRawText: boolean } | null;
+
+export type GraphEntryFacets = {
+  tags: readonly string[];
+  data: Record<string, unknown>;
+};
 
 export function compileGroupQuery(query: string): CompiledGroupQuery {
   const trimmed = (query ?? '').trim();
@@ -134,7 +139,7 @@ export function compileGroupQuery(query: string): CompiledGroupQuery {
   try {
     const ast = parseSearchQuery(trimmed).ast;
     if (!ast) return null;
-    return { ast, needsContent: queryNeedsContent(ast) };
+    return { ast, needsContent: queryNeedsContent(ast), needsRawText: queryNeedsRawText(ast) };
   } catch {
     return null;
   }
@@ -272,8 +277,22 @@ export function classifyGraphEntry(
   entry: GraphGroupEntry,
   content: string | undefined,
   compiled: readonly CompiledGroupQuery[],
+  facets?: GraphEntryFacets,
 ): number {
-  const docOf = createGraphDocResolver(content === undefined ? {} : { [entry.relPath]: content });
+  const docOf =
+    content !== undefined
+      ? createGraphDocResolver({ [entry.relPath]: content })
+      : facets
+        ? (e: GraphGroupEntry): SearchDoc => ({
+            relPath: e.relPath,
+            name: e.name,
+            fileName: e.fileName,
+            kind: e.kind,
+            body: facets.tags.length > 0 ? facets.tags.map((t) => `#${t}`).join(' ') : '',
+            bodyOffset: 0,
+            properties: facets.data,
+          })
+        : createGraphDocResolver({});
   for (let i = 0; i < compiled.length; i += 1) {
     const query = compiled[i];
     if (query && entryMatches(entry, query, docOf)) return i;

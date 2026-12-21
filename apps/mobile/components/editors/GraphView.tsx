@@ -18,6 +18,7 @@ import {
 } from '../../lib/graph/graphModel';
 import { loadGraphLinks, planGraphReads, type GraphLoadProgress, type GraphReadPlan } from '../../lib/graph/graphLoader';
 import { vaultLinkIndex } from '../../lib/linkIndex';
+import { getSharedVaultTree } from '../../lib/notes/useVaultTree';
 import { createLinkIndexStorage } from '../../lib/linkIndex/linkIndexStorage';
 import {
   applyCachedPositions,
@@ -757,8 +758,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
       try {
         const vault = typeof window === 'undefined' ? undefined : window.vault;
         if (!vault) throw new Error('Le coffre n’est pas disponible sur cet appareil.');
-        const tree = await vault.listTree();
         vaultKeyRef.current = (await vault.getCurrentPath().catch(() => null)) ?? '';
+        const tree = await getSharedVaultTree(vaultKeyRef.current || null);
         if (signal.aborted) return;
 
         // 1. LES NŒUDS TOUT DE SUITE : une note = un nœud, sans lire un seul

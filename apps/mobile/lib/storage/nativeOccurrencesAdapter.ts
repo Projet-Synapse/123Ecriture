@@ -8,6 +8,7 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
+import { vaultLinkIndex } from '../linkIndex';
 import { flattenNotes } from '../notes/vaultTree';
 import { createOccurrencesBridge } from '../occurrences/occurrencesBridgeCore';
 import { activeVaultAdapter as vault } from './vaultBackend';
@@ -29,6 +30,10 @@ export const nativeOccurrencesBridge: OccurrencesBridge = createOccurrencesBridg
       relPath,
       content,
     );
+  },
+  getIndexedWords: (relPath) => {
+    const entry = vaultLinkIndex.getSnapshot().entries.get(relPath);
+    return typeof entry?.words === 'string' && entry.words.length > 0 ? entry.words : undefined;
   },
   listNotes: async () =>
     flattenNotes(await vault.listTree())

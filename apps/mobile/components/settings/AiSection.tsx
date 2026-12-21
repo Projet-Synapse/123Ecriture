@@ -18,6 +18,7 @@ import {
 } from '../../lib/ai/aiPolicy';
 import type { AiPendingWriteRequest } from '../../lib/ai/aiWriteQueue';
 import { executeRendererWrite, rendererWriteQueue } from '../../lib/ai/ellieVault';
+import { getSharedVaultTree } from '../../lib/notes/useVaultTree';
 import { sha256HexOfText } from '../../lib/sync/nativeSha256';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { SettingsToggle } from './SettingsToggle';
@@ -48,7 +49,7 @@ function useVaultEntries(): Choice[] | null {
         return;
       }
       try {
-        const tree = await window.vault.listTree();
+        const tree = await getSharedVaultTree();
         const out: Choice[] = [];
         const walk = (items: VaultTreeNode[]) => {
           for (const item of items) {

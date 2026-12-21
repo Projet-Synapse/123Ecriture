@@ -8,6 +8,7 @@ import fsSync from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 
+import { invalidateCachedNote, loadCachedNote, mapNotesBatched } from './noteCache';
 import * as vaults from './ponts-desktop/vaults';
 import type { OccurrenceEntry, OccurrencePatch } from './types';
 import { normalizeRelPath } from '../../mobile/lib/sync/relPath';
@@ -98,27 +99,35 @@ async function walkMdxFiles(root: string, out: string[] = []): Promise<string[]>
 // superflus tolérés comme à l'affichage) — n'écrit que les fichiers
 // réellement modifiés.
 async function renameOccurrenceEverywhere(vaultPath: string, oldWord: string, newWord: string): Promise<void> {
-  const pattern = new RegExp(`\\{\\{\\s*${escapeRegExp(oldWord)}\\s*\\}\\}`, 'g');
+  const escaped = escapeRegExp(oldWord);
   const files = await walkMdxFiles(vaultPath);
-  for (const fullPath of files) {
-    const content = await fs.readFile(fullPath, 'utf8');
-    if (!pattern.test(content)) continue;
+  await mapNotesBatched(files, async (fullPath) => {
+    const cached = await loadCachedNote(fullPath);
+    if (!cached) return;
+    const pattern = new RegExp(`\\{\\{\\s*${escaped}\\s*\\}\\}`, 'g');
+    if (!pattern.test(cached.raw)) return;
     pattern.lastIndex = 0;
-    const updated = content.replace(pattern, `{{${newWord}}}`);
-    if (updated !== content) await fs.writeFile(fullPath, updated, 'utf8');
-  }
+    const updated = cached.raw.replace(pattern, `{{${newWord}}}`);
+    if (updated !== cached.raw) {
+      await fs.writeFile(fullPath, updated, 'utf8');
+      invalidateCachedNote(fullPath);
+    }
+  });
 }
 
 // Renvoie les `.mdx` (chemins relatifs au coffre) qui mentionnent
-// littéralement `{{word}}` — calculé à la demande (pas d'index précalculé),
-// cohérent avec le reste de l'app (ex. flattenNotes côté renderer).
+// littéralement `{{word}}` — utilise le cache mtime/size partagé et des
+// lectures parallèles bornées pour éviter toute relecture disque inutile.
 async function findNotesContaining(vaultPath: string, word: string): Promise<string[]> {
   const pattern = new RegExp(`\\{\\{\\s*${escapeRegExp(word)}\\s*\\}\\}`);
   const files = await walkMdxFiles(vaultPath);
+  const loaded = await mapNotesBatched(files, (fullPath) => loadCachedNote(fullPath));
   const matches: string[] = [];
-  for (const fullPath of files) {
-    const content = await fs.readFile(fullPath, 'utf8');
-    if (pattern.test(content)) matches.push(normalizeRelPath(path.relative(vaultPath, fullPath)));
+  for (let i = 0; i < files.length; i++) {
+    const note = loaded[i];
+    if (note && pattern.test(note.raw)) {
+      matches.push(normalizeRelPath(path.relative(vaultPath, files[i])));
+    }
   }
   return matches;
 }

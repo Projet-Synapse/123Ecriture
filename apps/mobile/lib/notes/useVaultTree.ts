@@ -38,3 +38,13 @@ export function loadVaultTree(vaultKey: string): Promise<VaultTreeNode[]> {
 export function ensureVaultTreeReady(vaultKey: string): Promise<VaultTreeNode[]> {
   return vaultTreeStore.ensureReady(vaultKey, listTreeFetcher);
 }
+
+// Renvoie l'arborescence déjà en mémoire pour le coffre actif (0 parcours
+// disque) ; ne lit le disque que si l'arbre n'est pas encore chargé.
+export async function getSharedVaultTree(vaultKey?: string | null): Promise<VaultTreeNode[]> {
+  const vault = typeof window !== 'undefined' ? window.vault : undefined;
+  if (!vault?.listTree) return [];
+  const key = vaultKey ?? (await vault.getCurrentPath().catch(() => null));
+  if (!key) return vault.listTree();
+  return ensureVaultTreeReady(key);
+}

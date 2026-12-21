@@ -9,7 +9,7 @@ import type { CalendarEvent, SearchOptions, SearchResult, SearchResultKind, Task
 import { normalizeRelPath } from '../../mobile/lib/sync/relPath';
 // Découpe du frontmatter PARTAGÉE avec le renderer (autrefois dupliquée
 // ici : la copie avait divergé — ni BOM, ni espaces après `---`).
-import { parseFrontmatter } from '../../mobile/lib/properties/frontmatter';
+import { clearNoteCache, loadCachedNote, type CachedNote } from './noteCache';
 import { matchDocument } from '../../mobile/lib/search/queryMatch';
 import { parseSearchQuery, queryNeedles, queryNeedsContent, type QueryNode } from '../../mobile/lib/search/queryParser';
 import { createSlicer, type SliceControl } from '../../mobile/lib/search/yieldToEventLoop';
@@ -85,71 +85,12 @@ export async function walkAll(
   return out;
 }
 
-//////// 1. Cache des notes lues ///////////////////////////////////////////
+//////// 1. Cache des notes lues (partagé via noteCache.ts) ///////////////
 
-type CachedNote = {
-  mtimeMs: number;
-  size: number;
-  data: Record<string, unknown> | undefined;
-  body: string;
-  bodyOffset: number;
-};
+export { clearNoteCache };
 
-const noteCache = new Map<string, CachedNote>();
-const NOTE_CACHE_MAX_NOTES = 20000;
-const NOTE_CACHE_MAX_CHARS = 60_000_000;
-let noteCacheChars = 0;
-
-export function clearNoteCache(): void {
-  noteCache.clear();
-  noteCacheChars = 0;
-}
-
-function rememberNote(key: string, note: CachedNote): void {
-  const previous = noteCache.get(key);
-  if (previous) {
-    noteCacheChars -= previous.body.length;
-    noteCache.delete(key);
-  }
-  noteCache.set(key, note);
-  noteCacheChars += note.body.length;
-  // Évince les plus anciennes (ordre d'insertion), jamais tout d'un coup.
-  for (const oldKey of noteCache.keys()) {
-    if (noteCache.size <= NOTE_CACHE_MAX_NOTES && noteCacheChars <= NOTE_CACHE_MAX_CHARS) break;
-    if (oldKey === key) continue;
-    const old = noteCache.get(oldKey);
-    if (old) noteCacheChars -= old.body.length;
-    noteCache.delete(oldKey);
-  }
-}
-
-// Lit une note (ou la resserre depuis le cache si le fichier n'a pas changé).
-// null = illisible : la note reste évaluée sur son nom/chemin seulement.
 async function loadNote(entry: WalkedEntry): Promise<CachedNote | null> {
-  try {
-    const stat = await fs.stat(entry.fullPath);
-    const cached = noteCache.get(entry.fullPath);
-    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached;
-    const raw = await fs.readFile(entry.fullPath, 'utf8');
-    let data: Record<string, unknown> | undefined;
-    let body: string | undefined;
-    try {
-      ({ data, body } = parseFrontmatter(raw));
-    } catch {
-      body = raw;
-    }
-    const note: CachedNote = {
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
-      data,
-      body: body ?? raw,
-      bodyOffset: body && raw.endsWith(body) ? raw.length - body.length : 0,
-    };
-    rememberNote(entry.fullPath, note);
-    return note;
-  } catch {
-    return null;
-  }
+  return loadCachedNote(entry.fullPath);
 }
 
 // Lectures simultanées sur disque (async : le process main n'est jamais

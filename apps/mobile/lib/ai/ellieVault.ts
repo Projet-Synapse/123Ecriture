@@ -12,6 +12,7 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import type { GraphGroup } from '../graph/graphGroups';
+import type { LinkIndexSnapshot } from '../linkIndex/vaultLinkIndex';
 import { searchVault, type VaultSearchSource } from '../search/vaultSearch';
 import { AI_JOURNAL_PATH, appendAiJournal, isVisibleToAi, parseAiJournal, type AiGatewaySettings, type AiJournalEntry } from './aiPolicy';
 import { AiWriteQueue, type AiEditMode, type AiWriteOperation } from './aiWriteQueue';
@@ -149,6 +150,8 @@ export function createRendererEllieVault(
   client: string,
   // Groupes de couleur de la vue graphique (préférences), pour graph_group.
   graphGroups?: () => GraphGroup[],
+  // Instantané de l'index des liens en mémoire (évite toute relecture du coffre).
+  linkSnapshot?: () => Pick<LinkIndexSnapshot, 'vaultKey' | 'entries'>,
 ): McpDeps {
   const desktopGateway = typeof window !== 'undefined' ? window.aiGateway : undefined;
 
@@ -176,6 +179,7 @@ export function createRendererEllieVault(
         return vault.readNote(relPath);
       },
       graphGroups,
+      linkSnapshot,
       vaultKey: async () => {
         try {
           return (await (typeof window !== 'undefined' ? window.vaults?.getActive() : undefined)) ?? 'default';

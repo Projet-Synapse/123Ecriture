@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { appendTextToNote } from '../../lib/ai/ellieInsert';
 import { getEllieOpenNote, subscribeEllieOpenNote, type EllieOpenNote } from '../../lib/ai/ellieCurrentNote';
 import type { EllieNoteContext } from '../../lib/ai/ellieChat';
+import { getSharedVaultTree } from '../../lib/notes/useVaultTree';
 import { splitFrontmatter } from '../../lib/properties/frontmatter';
 import { notify } from '../../lib/notify/notify';
 import { flattenNotes } from '../../lib/notes/vaultTree';
@@ -96,7 +97,7 @@ export function EllieScreen({ onRequestOpenNote, onRequestOpenFolder, onOpenSett
       try {
         // Même résolution que le clic dans l'écran Notes (alias, ancre,
         // extension, chemin, casse) ; pas de création automatique ici.
-        const found = resolveWikilink(target, flattenNotes(await vault.listTree()), openNote?.relPath);
+        const found = resolveWikilink(target, flattenNotes(await getSharedVaultTree()), openNote?.relPath);
         if (found === 'self') return;
         if (found) onRequestOpenNote(found.relPath);
         else notify({ type: 'info', message: `Note « ${target} » introuvable.`, key: 'ellie-wikilink' });

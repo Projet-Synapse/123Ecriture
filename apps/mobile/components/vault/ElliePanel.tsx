@@ -76,6 +76,8 @@ import {
   type EllieStoredMessage,
 } from '../../lib/ai/ellieStore';
 import { createRendererEllieVault } from '../../lib/ai/ellieVault';
+import { vaultLinkIndex } from '../../lib/linkIndex';
+import { getSharedVaultTree } from '../../lib/notes/useVaultTree';
 import { normalizeGraphGroups } from '../../lib/graph/graphGroups';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import type { Theme } from '../../theme';
@@ -330,7 +332,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
     if (!vault?.listTree) return;
     setNotesLoading(true);
     try {
-      setVaultNotes(listEllieAttachableNotes(await vault.listTree()));
+      setVaultNotes(listEllieAttachableNotes(await getSharedVaultTree()));
       notesLoadedRef.current = true;
     } catch {
       setVaultNotes([]);
@@ -591,7 +593,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
       messages: [...active.messages, userMsg],
     };
     setActive(started);
-    const vault = createRendererEllieVault(async () => ({ settings: gateway, locked }), chat.name, () => graphGroups);
+    const vault = createRendererEllieVault(async () => ({ settings: gateway, locked }), chat.name, () => graphGroups, () => vaultLinkIndex.getSnapshot());
     startEllieTurn({
       conversation: started,
       settings: chat,
@@ -619,7 +621,7 @@ export function ElliePanel({ theme, variant = 'panel', onOpenSettings, currentNo
       return;
     }
     setError(null);
-    const vault = createRendererEllieVault(async () => ({ settings: gateway, locked }), chat.name, () => graphGroups);
+    const vault = createRendererEllieVault(async () => ({ settings: gateway, locked }), chat.name, () => graphGroups, () => vaultLinkIndex.getSnapshot());
     startEllieTurn({
       conversation: activeRef.current,
       settings: chat,

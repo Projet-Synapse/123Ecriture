@@ -40,9 +40,27 @@ export type PropertiesIo = {
   writeText: (relPath: string, content: string) => Promise<void>;
   // Notes markdown (.md/.mdx) du coffre, hors corbeille.
   listNotes: () => Promise<string[]>;
+  // Frontmatter déjà indexé en mémoire (ex. vaultLinkIndex) : évite de relire
+  // le fichier sur disque lors de scanVault / migrate. undefined = relire.
+  getIndexedFrontmatter?: (relPath: string) => Record<string, unknown> | undefined;
+  concurrency?: number;
   newId: () => string;
   now?: () => string;
 };
+
+const DEFAULT_BRIDGE_CONCURRENCY = 8;
+
+async function runBounded<T>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<void>): Promise<void> {
+  if (items.length === 0) return;
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < items.length) {
+      const item = items[cursor++];
+      await fn(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, items.length)) }, worker));
+}
 
 const PROPERTY_TYPES: PropertyType[] = [
   'text', 'list', 'number', 'checkbox', 'date', 'datetime', 'path', 'options', 'multi-options', 'bubbles',
@@ -99,23 +117,35 @@ export function createPropertiesBridge(io: PropertiesIo): PropertiesBridge {
     return properties;
   };
 
+  const concurrency = io.concurrency ?? DEFAULT_BRIDGE_CONCURRENCY;
+
   const migrate = async (oldName: string, newName: string): Promise<PropertyRenameMigrationSummary> => {
     const summary: PropertyRenameMigrationSummary = { migratedCount: 0, skippedCount: 0, errorCount: 0 };
+    const oldLower = oldName.toLowerCase();
+    const candidates: string[] = [];
     for (const relPath of await io.listNotes()) {
+      const indexed = io.getIndexedFrontmatter?.(relPath);
+      if (indexed !== undefined) {
+        const hasKey = Object.keys(indexed).some((k) => k.toLowerCase() === oldLower);
+        if (!hasKey) continue;
+      }
+      candidates.push(relPath);
+    }
+    await runBounded(candidates, concurrency, async (relPath) => {
       try {
         const result = migrateFrontmatterKey(await io.readText(relPath), oldName, newName);
         if (result.skipped) {
           summary.skippedCount += 1;
-          continue;
+          return;
         }
-        if (!result.changed) continue;
+        if (!result.changed) return;
         await io.writeText(relPath, result.content);
         summary.migratedCount += 1;
       } catch (error) {
         console.error(`[properties] échec de la migration du frontmatter pour "${relPath}" :`, error);
         summary.errorCount += 1;
       }
-    }
+    });
     return summary;
   };
 
@@ -181,14 +211,29 @@ export function createPropertiesBridge(io: PropertiesIo): PropertiesBridge {
         properties.map((p) => p.name),
         { newId: io.newId, now },
       );
+      const unindexed: string[] = [];
       for (const relPath of await io.listNotes()) {
-        let content: string;
-        try {
-          content = await io.readText(relPath);
-        } catch {
-          continue; // note disparue entre le listage et la lecture
+        const indexed = io.getIndexedFrontmatter?.(relPath);
+        if (indexed !== undefined) {
+          merger.absorbNoteFrontmatter(indexed);
+        } else {
+          unindexed.push(relPath);
         }
-        merger.absorbNoteFrontmatter(parseFrontmatter(content).data);
+      }
+      const loaded = new Array<Record<string, unknown> | null>(unindexed.length).fill(null);
+      await runBounded(
+        unindexed.map((relPath, idx) => ({ relPath, idx })),
+        concurrency,
+        async ({ relPath, idx }) => {
+          try {
+            loaded[idx] = parseFrontmatter(await io.readText(relPath)).data;
+          } catch {
+            // note disparue entre le listage et la lecture
+          }
+        },
+      );
+      for (const data of loaded) {
+        if (data) merger.absorbNoteFrontmatter(data);
       }
       const updated = merger.toCreate.length > 0 ? await write([...properties, ...merger.toCreate]) : properties;
       return { properties: updated, usage: merger.usage, createdCount: merger.toCreate.length };
