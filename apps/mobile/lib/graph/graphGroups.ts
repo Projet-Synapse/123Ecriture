@@ -38,7 +38,7 @@ import { createSlicer, type SliceControl } from '../search/yieldToEventLoop';
 
 // `shape` : forme des nœuds du groupe (lib/graph/graphShapes.ts) ; absente =
 // celle des réglages globaux du graphe.
-export type GraphGroup = { id: string; query: string; color: string; shape?: NodeShape };
+export type GraphGroup = { id: string; query: string; color: string; shape?: NodeShape; hidden?: boolean };
 
 export const MAX_GRAPH_GROUPS = 30;
 
@@ -77,7 +77,10 @@ export function normalizeGraphGroups(raw: unknown): GraphGroup[] {
     let id = typeof rec.id === 'string' && rec.id ? rec.id : '';
     if (!id || ids.has(id)) id = newId(ids);
     ids.add(id);
-    out.push(isNodeShape(rec.shape) ? { id, query, color, shape: rec.shape } : { id, query, color });
+    const entry: GraphGroup = { id, query, color };
+    if (isNodeShape(rec.shape)) entry.shape = rec.shape;
+    if (rec.hidden === true) entry.hidden = true;
+    out.push(entry);
   }
   return out;
 }
@@ -295,18 +298,28 @@ export function resolveGroupColors(
   relPaths: readonly string[],
   groups: readonly GraphGroup[],
   matches: readonly (Set<string> | null)[],
-): { colorByPath: Map<string, string>; shapeByPath: Map<string, NodeShape>; counts: number[] } {
+): {
+  colorByPath: Map<string, string>;
+  shapeByPath: Map<string, NodeShape>;
+  counts: number[];
+  groupIndexByPath: Map<string, number>;
+  hiddenPaths: Set<string>;
+} {
   const colorByPath = new Map<string, string>();
   const shapeByPath = new Map<string, NodeShape>();
+  const groupIndexByPath = new Map<string, number>();
+  const hiddenPaths = new Set<string>();
   const counts = groups.map(() => 0);
   for (const relPath of relPaths) {
     const index = resolveGroupIndex(relPath, matches);
     if (index < 0 || index >= groups.length) continue;
-    colorByPath.set(relPath, groups[index].color);
+    const group = groups[index];
+    groupIndexByPath.set(relPath, index);
+    colorByPath.set(relPath, group.color);
     // La forme vient du MÊME groupe que la couleur (le premier gagnant).
-    const { shape } = groups[index];
-    if (shape) shapeByPath.set(relPath, shape);
+    if (group.shape) shapeByPath.set(relPath, group.shape);
+    if (group.hidden) hiddenPaths.add(relPath);
     counts[index] += 1;
   }
-  return { colorByPath, shapeByPath, counts };
+  return { colorByPath, shapeByPath, counts, groupIndexByPath, hiddenPaths };
 }

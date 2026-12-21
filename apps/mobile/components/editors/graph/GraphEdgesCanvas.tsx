@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 
 import { drawEdgeSegments, type EdgeSegment, type ScreenRect } from '../../../lib/graph/graphRender';
+import { drawGroupBubbles, type ScreenGroupBubble } from '../../../lib/graph/groupBubbles';
 
 // ✒️ 123ECRITURE — components/editors/graph/GraphEdgesCanvas.tsx — arêtes du graphe sur canvas (web / Electron)
 //////////////////////////////////////////////////////////////////////////////
@@ -22,6 +23,7 @@ import { drawEdgeSegments, type EdgeSegment, type ScreenRect } from '../../../li
 
 export function GraphEdgesCanvas({
   segments,
+  bubbles = [],
   rect,
   width,
   height,
@@ -29,6 +31,7 @@ export function GraphEdgesCanvas({
   widthCap,
 }: {
   segments: readonly EdgeSegment[];
+  bubbles?: readonly ScreenGroupBubble[];
   rect: ScreenRect | null;
   width: number;
   height: number;
@@ -49,6 +52,7 @@ export function GraphEdgesCanvas({
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
+    if (bubbles.length > 0) drawGroupBubbles(ctx, bubbles, rect);
     ctx.lineCap = 'butt';
     drawEdgeSegments(ctx, segments, rect, color, widthCap);
   });
