@@ -25,6 +25,7 @@ import {
   DEFAULT_AI_CHAT,
   DEFAULT_ELLIE_SYSTEM_PROMPT,
   LEGACY_ELLIE_SYSTEM_PROMPT,
+  LEGACY_ELLIE_SYSTEM_PROMPT_V2,
   normalizeAiChat,
   normalizeEllieBaseUrl,
   openaiFrequencyPenalty,
@@ -434,8 +435,13 @@ describe('renommage Ellie → Assistant', () => {
     expect(normalizeAiChat({ name: 'Nova' }).name).toBe('Nova');
   });
 
-  it('remplace l’ancien prompt système par défaut, garde un prompt personnalisé', () => {
+  it('remplace les anciens prompts système par défaut (V1 Ellie et V2 lecture seule), garde un prompt personnalisé', () => {
     expect(normalizeAiChat({ systemPrompt: LEGACY_ELLIE_SYSTEM_PROMPT }).systemPrompt).toBe(DEFAULT_ELLIE_SYSTEM_PROMPT);
+    expect(normalizeAiChat({ systemPrompt: LEGACY_ELLIE_SYSTEM_PROMPT_V2 }).systemPrompt).toBe(DEFAULT_ELLIE_SYSTEM_PROMPT);
+    // Écart E3 du 21/12/2026 : le défaut ne doit plus contredire les outils
+    // d'écriture annoncés par ellieChat.ts — sinon le modèle tranche au coup par coup.
+    expect(DEFAULT_ELLIE_SYSTEM_PROMPT).not.toMatch(/lecture seule|n'écris jamais/);
+    expect(DEFAULT_ELLIE_SYSTEM_PROMPT).toMatch(/create_file/);
     expect(DEFAULT_ELLIE_SYSTEM_PROMPT).not.toMatch(/Ellie/);
     expect(normalizeAiChat({ systemPrompt: 'Tu es Marnus.' }).systemPrompt).toBe('Tu es Marnus.');
   });
