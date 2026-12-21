@@ -27,7 +27,7 @@ const STYLE_ID = '123ecriture-explorer-hover-row';
 
 type HoverMouseEvent = { currentTarget: unknown; nativeEvent: unknown };
 type HoverRootProps = ComponentProps<typeof View> & {
-  dataSet?: { explorerTree?: string };
+  dataSet?: { explorerTree?: string; explorerDragging?: string };
   onMouseOver?: (event: HoverMouseEvent) => void;
   onMouseOut?: (event: HoverMouseEvent) => void;
 };
@@ -43,6 +43,7 @@ type Tip = {
 type Props = {
   nodes: VaultTreeNode[];
   theme: Theme;
+  isDragging?: boolean;
   children: ReactNode;
 };
 
@@ -66,7 +67,11 @@ function ensureHoverCss(color: string) {
     style.id = STYLE_ID;
     document.head.appendChild(style);
   }
-  style.textContent = `[data-explorer-tree] [data-relpath]:hover { background-color: ${color}; }`;
+  style.textContent = [
+    `[data-explorer-tree] [data-relpath]:hover { background-color: ${color}; }`,
+    `[data-explorer-tree] [data-relpath][draggable="true"] { cursor: grab; }`,
+    `[data-explorer-tree] [data-relpath][draggable="true"]:active, [data-explorer-tree][data-explorer-dragging="1"] [data-relpath][draggable="true"] { cursor: grabbing; }`,
+  ].join('\n');
 }
 
 function placeTooltip(row: HTMLElement, lineCount: number): { left: number; top: number } {
@@ -80,11 +85,13 @@ function placeTooltip(row: HTMLElement, lineCount: number): { left: number; top:
   return { left, top };
 }
 
-export function ExplorerHoverHost({ nodes, theme, children }: Props) {
+export function ExplorerHoverHost({ nodes, theme, isDragging = false, children }: Props) {
   const [tip, setTip] = useState<Tip | null>(null);
   const hoverRelPath = useRef<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seqRef = useRef(0);
+  const isDraggingRef = useRef(isDragging);
+  const domDraggingRef = useRef(false);
   const cacheRef = useRef<Map<string, { createdAt: number; modifiedAt: number }>>(new Map());
   const nodesRef = useRef(nodes);
   useEffect(() => {
@@ -114,11 +121,33 @@ export function ExplorerHoverHost({ nodes, theme, children }: Props) {
   };
 
   useEffect(() => {
+    isDraggingRef.current = isDragging;
+    if (isDragging) {
+      clearTimer();
+      hoverRelPath.current = null;
+      seqRef.current += 1;
+    }
+  }, [isDragging]);
+
+  useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const onScroll = () => hide();
+    const onDragStart = () => {
+      domDraggingRef.current = true;
+      hide();
+    };
+    const onDragFinish = () => {
+      domDraggingRef.current = false;
+    };
     window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('dragstart', onDragStart, true);
+    window.addEventListener('dragend', onDragFinish, true);
+    window.addEventListener('drop', onDragFinish, true);
     return () => {
       window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('dragstart', onDragStart, true);
+      window.removeEventListener('dragend', onDragFinish, true);
+      window.removeEventListener('drop', onDragFinish, true);
       clearTimer();
     };
     // hide/clearTimer are stables enough for mount/unmount.
@@ -136,6 +165,7 @@ export function ExplorerHoverHost({ nodes, theme, children }: Props) {
   };
 
   const startHover = (row: HTMLElement, relPath: string) => {
+    if (isDraggingRef.current || domDraggingRef.current) return;
     if (hoverRelPath.current === relPath) return;
     clearTimer();
     hoverRelPath.current = relPath;
@@ -164,7 +194,7 @@ export function ExplorerHoverHost({ nodes, theme, children }: Props) {
             }
           }
         }
-        if (seq !== seqRef.current) return;
+        if (seq !== seqRef.current || isDraggingRef.current || domDraggingRef.current) return;
         const lines = buildExplorerTooltipLines({
           name: node.name,
           type: node.type,
@@ -184,8 +214,9 @@ export function ExplorerHoverHost({ nodes, theme, children }: Props) {
     <HoverRoot
       // data-explorer-tree : portée du CSS :hover (pas de re-rendu à chaque
       // ligne survolée, important sur un gros coffre).
-      dataSet={{ explorerTree: '1' }}
+      dataSet={isDragging ? { explorerTree: '1', explorerDragging: '1' } : { explorerTree: '1' }}
       onMouseOver={(event) => {
+        if (isDraggingRef.current || domDraggingRef.current) return;
         const root = asDom(event.currentTarget);
         const row = rowFromEvent(event.nativeEvent ?? event, root);
         if (!row) return;
@@ -204,7 +235,7 @@ export function ExplorerHoverHost({ nodes, theme, children }: Props) {
       }}
     >
       {children}
-      {tip && (
+      {!isDragging && tip && (
         <View
           pointerEvents="none"
           style={[

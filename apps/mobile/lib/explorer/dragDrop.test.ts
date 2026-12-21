@@ -3,10 +3,14 @@ import { describe, expect, it } from 'vitest';
 import {
   AUTO_SCROLL_EDGE_PX,
   AUTO_SCROLL_MAX_SPEED_PX,
+  applyOptimisticMove,
+  applyOptimisticReorder,
   buildNodeMap,
   computeAutoScrollDelta,
+  computeMovedRelPath,
   isSameDragInsertion,
   resolveDragInsertion,
+  rewriteNodePaths,
 } from './dragDrop';
 
 function makeNote(relPath: string): VaultNoteNode {
@@ -294,5 +298,113 @@ describe('computeAutoScrollDelta', () => {
     expect(nearEdge).toBe(AUTO_SCROLL_MAX_SPEED_PX);
     expect(midEdge).toBeGreaterThan(0);
     expect(midEdge).toBeLessThan(nearEdge);
+  });
+});
+
+describe('computeMovedRelPath & rewriteNodePaths', () => {
+  it('calcule le chemin cible vers un dossier ou la racine', () => {
+    expect(computeMovedRelPath('Alpha/a1.md', 'Beta')).toBe('Beta/a1.md');
+    expect(computeMovedRelPath('Alpha/a1.md', '')).toBe('a1.md');
+    expect(computeMovedRelPath('Alpha/a1.md', undefined)).toBe('a1.md');
+    expect(computeMovedRelPath('root1.md', 'Alpha/Sub/')).toBe('Alpha/Sub/root1.md');
+  });
+
+  it('réécrit récursivement les préfixes de chemin d’un dossier et de ses descendants', () => {
+    const folder = makeFolder('Alpha', [
+      makeFolder('Alpha/Sub', [makeNote('Alpha/Sub/deep.md')]),
+      makeNote('Alpha/a1.md'),
+    ]);
+    const rewritten = rewriteNodePaths(folder, 'Beta/Alpha') as VaultFolderNode;
+    expect(rewritten.relPath).toBe('Beta/Alpha');
+    expect(rewritten.children[0].relPath).toBe('Beta/Alpha/Sub');
+    expect((rewritten.children[0] as VaultFolderNode).children[0].relPath).toBe('Beta/Alpha/Sub/deep.md');
+    expect(rewritten.children[1].relPath).toBe('Beta/Alpha/a1.md');
+    // Immutabilité : le nœud d'origine n'est pas muté
+    expect(folder.relPath).toBe('Alpha');
+    expect((folder.children[0] as VaultFolderNode).children[0].relPath).toBe('Alpha/Sub/deep.md');
+  });
+});
+
+describe('applyOptimisticMove', () => {
+  it('déplace un fichier vers un autre dossier sans muter l’arbre d’origine (rollback sûr)', () => {
+    const beforeSnapshot = structuredClone(sampleTree);
+    const result = applyOptimisticMove(sampleTree, 'root1.md', 'Beta');
+    expect(result).not.toBeNull();
+    expect(result!.movedRelPath).toBe('Beta/root1.md');
+
+    const map = buildNodeMap(result!.tree);
+    expect(map.has('root1.md')).toBe(false);
+    expect(map.get('Beta/root1.md')?.type).toBe('note');
+    expect((map.get('Beta') as VaultFolderNode).children.map((c) => c.relPath)).toEqual([
+      'Beta/b1.md',
+      'Beta/root1.md',
+    ]);
+    // L'arbre d'origine reste intact pour permettre un rollback immédiat en cas d'erreur disque
+    expect(sampleTree).toEqual(beforeSnapshot);
+  });
+
+  it('déplace un fichier d’un sous-dossier vers la racine', () => {
+    const result = applyOptimisticMove(sampleTree, 'Alpha/a1.md', undefined);
+    expect(result).not.toBeNull();
+    expect(result!.movedRelPath).toBe('a1.md');
+    const map = buildNodeMap(result!.tree);
+    expect(map.has('Alpha/a1.md')).toBe(false);
+    expect(map.get('a1.md')?.type).toBe('note');
+    expect(result!.tree.map((n) => n.relPath)).toEqual(['Alpha', 'Beta', 'a1.md', 'root1.md', 'root2.md']);
+  });
+
+  it('déplace un dossier avec tous ses descendants dans un autre dossier', () => {
+    const result = applyOptimisticMove(sampleTree, 'Alpha/Sub', 'Beta');
+    expect(result).not.toBeNull();
+    expect(result!.movedRelPath).toBe('Beta/Sub');
+    const map = buildNodeMap(result!.tree);
+    expect(map.has('Alpha/Sub')).toBe(false);
+    expect(map.has('Alpha/Sub/deep.md')).toBe(false);
+    expect(map.get('Beta/Sub')?.type).toBe('folder');
+    expect(map.get('Beta/Sub/deep.md')?.type).toBe('note');
+    // Les dossiers s'insèrent avant les notes dans le dossier destination
+    expect((map.get('Beta') as VaultFolderNode).children.map((c) => c.relPath)).toEqual([
+      'Beta/Sub',
+      'Beta/b1.md',
+    ]);
+  });
+
+  it('retourne null si même dossier parent, cible inexistante, cible non-dossier ou descendant', () => {
+    expect(applyOptimisticMove(sampleTree, 'Alpha/a1.md', 'Alpha')).toBeNull();
+    expect(applyOptimisticMove(sampleTree, 'root1.md', '')).toBeNull();
+    expect(applyOptimisticMove(sampleTree, 'Alpha/a1.md', 'Inexistant')).toBeNull();
+    expect(applyOptimisticMove(sampleTree, 'Alpha/a1.md', 'root1.md')).toBeNull();
+    expect(applyOptimisticMove(sampleTree, 'Alpha', 'Alpha')).toBeNull();
+    expect(applyOptimisticMove(sampleTree, 'Alpha', 'Alpha/Sub')).toBeNull();
+    expect(applyOptimisticMove(sampleTree, 'Inexistant.md', 'Beta')).toBeNull();
+  });
+
+  it('retourne null en cas de collision de nom à destination (casse / NFC)', () => {
+    const treeWithCollision: VaultTreeNode[] = [
+      makeFolder('Alpha', [makeNote('Alpha/Note.md')]),
+      makeFolder('Beta', [makeNote('Beta/note.md')]),
+    ];
+    expect(applyOptimisticMove(treeWithCollision, 'Alpha/Note.md', 'Beta')).toBeNull();
+  });
+});
+
+describe('applyOptimisticReorder', () => {
+  it('réordonne les éléments à la racine sans muter l’arbre d’origine', () => {
+    const next = applyOptimisticReorder(sampleTree, undefined, ['Beta', 'Alpha', 'root2', 'root1']);
+    expect(next).not.toBeNull();
+    expect(next!.map((n) => n.name)).toEqual(['Beta', 'Alpha', 'root2', 'root1']);
+    expect(sampleTree.map((n) => n.name)).toEqual(['Alpha', 'Beta', 'root1', 'root2']);
+  });
+
+  it('réordonne les enfants d’un sous-dossier', () => {
+    const next = applyOptimisticReorder(sampleTree, 'Alpha', ['a2', 'a1', 'Sub']);
+    expect(next).not.toBeNull();
+    const alpha = buildNodeMap(next!).get('Alpha') as VaultFolderNode;
+    expect(alpha.children.map((n) => n.name)).toEqual(['a2', 'a1', 'Sub']);
+  });
+
+  it('retourne null si l’ordre est inchangé ou si le dossier parent n’existe pas', () => {
+    expect(applyOptimisticReorder(sampleTree, undefined, ['Alpha', 'Beta', 'root1', 'root2'])).toBeNull();
+    expect(applyOptimisticReorder(sampleTree, 'Inexistant', ['a', 'b'])).toBeNull();
   });
 });

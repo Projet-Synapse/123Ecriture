@@ -406,7 +406,7 @@ function VaultTreeViewRoot(props: Props) {
   // restent sur VaultTreeViewImpl, sans double bulle ni CSS empilé).
   if ((props.depth ?? 0) > 0) return tree;
   return (
-    <ExplorerHoverHost nodes={props.nodes} theme={props.theme}>
+    <ExplorerHoverHost nodes={props.nodes} theme={props.theme} isDragging={Boolean(props.draggingRelPath)}>
       {tree}
     </ExplorerHoverHost>
   );
@@ -448,9 +448,10 @@ const styles = StyleSheet.create({
   },
   rowDragging: {
     opacity: 0.4,
+    cursor: 'grabbing' as 'pointer',
   },
   rowDraggable: {
-    cursor: 'pointer',
+    cursor: 'grab' as 'pointer',
   },
   insertionLine: {
     height: 0,

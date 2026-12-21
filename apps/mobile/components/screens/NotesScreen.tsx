@@ -29,7 +29,7 @@ import {
 import { applyFormulas, formulaContext, readFormulas } from '../../lib/properties/formulas/dynamicProperties';
 import { vaultFormulasFor } from '../../lib/properties/formulas/vaultFormulaCache';
 import { applyAutoVaultFormulas, applyAutoVaultFormulasToContent } from '../../lib/properties/formulas/vaultFormulas';
-import { applyPathChange, isPathAffected, mergeRestoredOpenTabs, tabScrollOffset, visibleOpenTabs } from '../../lib/notes/openTabs';
+import { applyPathChange, isPathAffected, mergeRestoredOpenTabs, remapPath, tabScrollOffset, visibleOpenTabs } from '../../lib/notes/openTabs';
 import { aiLockMenuItem, normalizeLockedPaths } from '../../lib/ai/aiLock';
 import { normalizeAiGateway } from '../../lib/ai/aiPolicy';
 import { runEllieTurn } from '../../lib/ai/ellieChat';
@@ -81,9 +81,12 @@ import {
   buildNodeMap,
   computeAutoScrollDelta,
   isSameDragInsertion,
+  applyOptimisticMove,
+  applyOptimisticReorder,
   resolveDragInsertion,
   type DragInsertion,
 } from '../../lib/explorer/dragDrop';
+import { createSequentialTaskQueue, runInBoundedBatches } from '../../lib/explorer/linkRewriteQueue';
 import { countCharacters, countWords } from '../../lib/editor/wordCount';
 import { useSyncStatus } from '../../lib/sync/SyncStatusContext';
 import { useVaults } from '../../lib/sync/VaultsContext';
@@ -1783,6 +1786,8 @@ export function NotesScreen({
   // synchronisées comme une frappe ; aucune suppression, aucune création.
   // La note ouverte est mise à jour dans l'ÉDITEUR (frappes non encore
   // sauvegardées comprises), sinon l'autosauvegarde écraserait les liens.
+  const linkRewriteQueueRef = useRef(createSequentialTaskQueue());
+
   const updateLinksAfterRename = useCallback(
     async (
       oldRelPath: string,
@@ -1792,20 +1797,27 @@ export function NotesScreen({
       knownFiles?: string[],
       // Lot : propriétés « Chemin » lues une fois par l'appelant.
       knownPathProperties?: string[],
+      options?: { isFolder?: boolean; silentToast?: boolean },
     ): Promise<{ links: number; files: number; properties: number }> => {
       const total = { links: 0, files: 0, properties: 0 };
       if (!vault || oldRelPath === newRelPath) return total;
       const pathProperties = knownPathProperties ?? (await loadPathPropertyNames());
       const filesBefore = knownFiles ?? flattenNotes(treeRef.current).map((n) => n.relPath);
-      const isFolder = findNodeByPath(treeRef.current, oldRelPath)?.type === 'folder';
+      const isFolder = options?.isFolder ?? findNodeByPath(treeRef.current, oldRelPath)?.type === 'folder';
       const ctx = { filesBefore, from: oldRelPath, to: newRelPath, isFolder };
       const oldName = oldRelPath.split('/').pop() ?? '';
       const oldStem = (isFolder ? oldName : oldName.replace(/\.[^.]+$/, ''))
         .normalize('NFC')
         .toLowerCase();
-      for (const before of filesBefore) {
+      const encodedStem = encodeURI(oldStem).toLowerCase();
+      const candidates = filesBefore.filter((before) => !before.startsWith('.trash/') && Boolean(linkRewriteKind(before)));
+
+      // Traitement par lots parallèles bornés (avec yield entre lots) :
+      // accélère nettement la passe sur les gros coffres sans jamais sauter
+      // aucun lien ni bloquer l'interface.
+      await runInBoundedBatches(candidates, async (before) => {
         const kind = linkRewriteKind(before);
-        if (!kind || before.startsWith('.trash/')) continue;
+        if (!kind) return;
         const after = renamedPath(before, ctx) ?? before;
         const movedItself = after !== before;
         const active = activeNoteRef.current;
@@ -1815,13 +1827,15 @@ export function NotesScreen({
           // Filtre rapide : sans le nom renommé dans le texte (et sans
           // déplacement de la note elle-même), aucun lien ne peut changer.
           const haystack = source.normalize('NFC').toLowerCase();
-          if (!movedItself && !haystack.includes(oldStem) && !haystack.includes(encodeURI(oldStem).toLowerCase())) continue;
+          if (!movedItself && !haystack.includes(oldStem) && !haystack.includes(encodedStem)) return;
           const result =
             kind === 'canvas'
               ? { ...rewriteCanvasLinks(source, ctx), properties: 0 }
               : rewriteNoteLinks(source, before, ctx, { pathProperties });
-          if (result.count === 0 || result.content === source) continue;
-          if (isActive) {
+          if (result.count === 0 || result.content === source) return;
+          const currentActive = activeNoteRef.current;
+          const stillActive = currentActive?.relPath === after || currentActive?.relPath === before;
+          if (stillActive) {
             contentRef.current = result.content;
             setContent(result.content);
           }
@@ -1833,12 +1847,14 @@ export function NotesScreen({
           // Un fichier illisible n'empêche pas les suivants.
           console.error(`[vault] liens non mis à jour dans « ${after} » :`, error);
         }
-      }
+      });
+
       if (total.links > 0) {
         console.info(`[vault] ${total.links} lien(s) mis à jour dans ${total.files} fichier(s)`);
         // Même clé pour un lot (déplacement groupé) : une seule bulle,
         // remplacée au fil des éléments.
-        if (!knownFiles) {
+        const silentToast = options?.silentToast ?? Boolean(knownFiles);
+        if (!silentToast) {
           const message = linksUpdatedMessage(total.links, total.files, total.properties);
           notify({ type: 'success', key: 'links-updated', message });
         }
@@ -1981,34 +1997,85 @@ export function NotesScreen({
 
   // Effet commun à "Déplacer vers…" (MoveDialog) ET au glisser-déposer —
   // même opération, deux façons de choisir la destination.
+  // Déplacement optimiste immédiat sur l'arbre affiché (+ rollback en cas
+  // d'erreur disque), puis réécriture des liens en arrière-plan via file
+  // séquentielle FIFO pour ne jamais bloquer l'interface.
   const performMove = useCallback(
     async (node: VaultTreeNode, destinationRelPath?: string) => {
       if (!vault) return;
+      const prevTree = treeRef.current;
+      const filesBefore = flattenNotes(prevTree).map((n) => n.relPath);
+      const isFolder = node.type === 'folder';
+      const prevActive = activeNoteRef.current;
+
+      const optimistic = applyOptimisticMove(prevTree, node.relPath, destinationRelPath);
+      let optimisticActivePath: string | null = null;
+      if (optimistic) {
+        treeRef.current = optimistic.tree;
+        setTree(optimistic.tree);
+        if (prevActive && isPathAffected(prevActive.relPath, node.relPath)) {
+          const nextActivePath = remapPath(prevActive.relPath, node.relPath, optimistic.movedRelPath);
+          if (nextActivePath) {
+            optimisticActivePath = nextActivePath;
+            const nextActive = { ...prevActive, relPath: nextActivePath };
+            activeNoteRef.current = nextActive;
+            setActiveNote(nextActive);
+          }
+        }
+      }
+
       try {
         const result = await withPathChange([node.relPath], () => vault.move(node.relPath, destinationRelPath));
         const opened = activeNoteRef.current;
-        if (opened?.relPath === node.relPath) {
-          activeNoteRef.current = { ...opened, relPath: result.relPath, name: result.name };
+        if (opened) {
+          const isTrackedOptimistic = optimisticActivePath !== null && opened.relPath === optimisticActivePath;
+          const originalActivePath = isTrackedOptimistic && prevActive ? prevActive.relPath : opened.relPath;
+          if (originalActivePath === node.relPath) {
+            const updated = { ...opened, relPath: result.relPath, name: result.name };
+            activeNoteRef.current = updated;
+            setActiveNote(updated);
+          } else if (isPathAffected(originalActivePath, node.relPath)) {
+            const remapped = remapPath(originalActivePath, node.relPath, result.relPath);
+            if (remapped) {
+              const updated = { ...opened, relPath: remapped };
+              activeNoteRef.current = updated;
+              setActiveNote(updated);
+            } else {
+              activeNoteRef.current = null;
+              setContent('');
+              setActiveNote(null);
+            }
+          }
         }
         updateOpenTabsAfterPathChange(node.relPath, result.relPath);
-        setActiveNote((current) => {
-          if (!current) return current;
-          if (current.relPath === node.relPath) {
-            return { ...current, relPath: result.relPath, name: result.name };
-          }
-          if (isPathAffected(current.relPath, node.relPath)) {
-            setContent('');
-            return null;
-          }
-          return current;
-        });
-        await updateLinksAfterRename(node.relPath, result.relPath);
-        await refreshTree();
+
+        if (!optimistic || result.relPath !== optimistic.movedRelPath) {
+          await refreshTree();
+        } else {
+          void refreshTree();
+        }
+
+        void linkRewriteQueueRef.current.enqueue(() =>
+          updateLinksAfterRename(node.relPath, result.relPath, filesBefore, undefined, {
+            isFolder,
+            silentToast: false,
+          }),
+        );
       } catch (error) {
+        if (optimistic) {
+          treeRef.current = prevTree;
+          setTree(prevTree);
+          if (optimisticActivePath !== null && activeNoteRef.current?.relPath === optimisticActivePath) {
+            activeNoteRef.current = prevActive;
+            setActiveNote(prevActive);
+          }
+        }
         console.error('[vault] échec du déplacement :', error);
+        notify({ type: 'error', key: 'move-error', message: errorMessage(error) });
+        void refreshTree();
       }
     },
-    [vault, withPathChange, updateOpenTabsAfterPathChange, updateLinksAfterRename, refreshTree, setContent],
+    [vault, withPathChange, updateOpenTabsAfterPathChange, updateLinksAfterRename, refreshTree, setTree, setContent],
   );
 
   // Rangement suggéré des supertags (Propriétés) : sur CLIC seulement. Crée
@@ -2636,6 +2703,15 @@ export function NotesScreen({
         ...withoutDragged.slice(insertAt),
       ];
 
+      // Application optimiste immédiate de l'ordre affiché avant les écritures
+      // disque (préférence + order.json) ; rollback si vault.reorder échoue.
+      const prevTree = treeRef.current;
+      const optimisticTree = applyOptimisticReorder(prevTree, parentRelPath, reordered);
+      if (optimisticTree) {
+        treeRef.current = optimisticTree;
+        setTree(optimisticTree);
+      }
+
       // Un réordonnancement manuel n'a d'effet visible qu'en mode "Manuel" —
       // bascule automatique attendue AVANT vault.reorder.
       if (fileSortModeRef.current !== 'manual') {
@@ -2649,6 +2725,10 @@ export function NotesScreen({
       try {
         setTree(await vault.reorder(parentRelPath, reordered));
       } catch (error) {
+        if (optimisticTree) {
+          treeRef.current = prevTree;
+          setTree(prevTree);
+        }
         console.error('[vault] échec du réordonnancement :', error);
       }
     };
