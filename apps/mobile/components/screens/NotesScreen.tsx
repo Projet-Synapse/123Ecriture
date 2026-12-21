@@ -87,6 +87,18 @@ import {
   type DragInsertion,
 } from '../../lib/explorer/dragDrop';
 import { createSequentialTaskQueue, runInBoundedBatches } from '../../lib/explorer/linkRewriteQueue';
+import {
+  canHandleExplorerClipboardShortcut,
+  createCutClipboard,
+  evaluatePaste,
+  formatPasteMenuLabel,
+  isEditableTarget,
+  pruneClipboardAfterDelete,
+  pruneClipboardAgainstTree,
+  type ExplorerClipboard,
+} from '../../lib/explorer/clipboard';
+import { formatDragPreviewTarget } from '../../lib/explorer/dragPreview';
+import { createExplorerDragPreview } from '../vault/explorerDragPreview';
 import { countCharacters, countWords } from '../../lib/editor/wordCount';
 import { useSyncStatus } from '../../lib/sync/SyncStatusContext';
 import { useVaults } from '../../lib/sync/VaultsContext';
@@ -521,6 +533,9 @@ export function NotesScreen({
   // MoveDialog en mode multi (voir `multiCount`) plutôt que de dupliquer une
   // boîte de dialogue de choix de dossier.
   const [selectedRelPaths, setSelectedRelPaths] = useState<Set<string>>(new Set());
+  const [cutClipboardState, setCutClipboardState] = useState<{ vaultPath: string | null; clipboard: ExplorerClipboard } | null>(null);
+  const cutClipboardRef = useRef<ExplorerClipboard | null>(null);
+  const themeRef = useRef(theme);
   const [lastClickedRelPath, setLastClickedRelPath] = useState<string | null>(null);
   const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
   // Bascule Fichiers/Tags de l'explorateur (voir toggleExplorerViewMode) — état
@@ -2121,6 +2136,11 @@ export function NotesScreen({
       try {
         const { deleted } = await syncStatus.runSyncExclusive(() => vault.delete(node.relPath));
         if (!deleted) return; // annulé dans la boîte de confirmation
+        setCutClipboardState((prev) => {
+          if (!prev) return null;
+          const next = pruneClipboardAfterDelete(prev.clipboard, node.relPath);
+          return next ? { ...prev, clipboard: next } : null;
+        });
         updateOpenTabsAfterPathChange(node.relPath, null);
         setActiveNote((current) => {
           if (!current) return current;
@@ -2244,6 +2264,35 @@ export function NotesScreen({
     });
   }, [presentMenu, preferences.fileSortMode, setFileSortMode]);
 
+  const handleCutNode = useCallback(
+    (node: VaultTreeNode) => {
+      const next = createCutClipboard(node.relPath, selectedRelPaths);
+      setCutClipboardState(next ? { vaultPath: vaultPath ?? null, clipboard: next } : null);
+    },
+    [selectedRelPaths, vaultPath],
+  );
+
+  const handlePasteAt = useCallback(
+    async (targetNode: VaultTreeNode | null) => {
+      const currentClipboard = cutClipboardRef.current;
+      const nodeMap = buildNodeMap(treeRef.current);
+      const evaluation = evaluatePaste(currentClipboard, targetNode, nodeMap);
+      if (!evaluation.canPaste) return;
+      setCutClipboardState(null);
+      if (evaluation.movableRelPaths.length > 1) {
+        setSelectedRelPaths(new Set());
+      }
+      const destination = evaluation.destinationRelPath || undefined;
+      for (const relPath of evaluation.movableRelPaths) {
+        const currentMap = buildNodeMap(treeRef.current);
+        const nodeToMove = currentMap.get(relPath);
+        if (!nodeToMove) continue;
+        await performMove(nodeToMove, destination);
+      }
+    },
+    [performMove],
+  );
+
   const showContextMenuFor = useCallback(
     (node: VaultTreeNode | null) => {
       // « Nouveau fichier de code » : deuxième menu pour choisir le LANGAGE
@@ -2274,6 +2323,11 @@ export function NotesScreen({
           if (choice) void handleCreateNote(parentRelPath, 'code', `Sans titre${choice}`);
         });
       };
+      const currentNodeMap = buildNodeMap(treeRef.current);
+      const pasteEval = evaluatePaste(cutClipboardRef.current, node, currentNodeMap);
+      const pasteLabel = formatPasteMenuLabel(pasteEval, currentNodeMap);
+      const pasteItems = pasteLabel ? [{ id: 'paste', label: pasteLabel }] : [];
+
       const items = !node
         ? [
             { id: 'new-note', label: 'Nouvelle note' },
@@ -2282,6 +2336,7 @@ export function NotesScreen({
             { id: 'new-excalidraw', label: 'Nouveau excalidraw' },
             { id: 'new-code', label: 'Nouveau fichier de code…' },
             { id: 'new-folder', label: 'Nouveau dossier' },
+            ...pasteItems,
           ]
         : node.type === 'folder'
           ? [
@@ -2292,6 +2347,8 @@ export function NotesScreen({
               { id: 'new-code-here', label: 'Nouveau fichier de code ici…' },
               { id: 'new-folder-here', label: 'Nouveau dossier ici' },
               { id: 'rename', label: 'Renommer' },
+              { id: 'cut', label: 'Couper' },
+              ...pasteItems,
               { id: 'move', label: 'Déplacer vers…' },
               { id: 'edit-path', label: 'Modifier le chemin' },
               aiLockMenuItem(node.relPath, aiLockedPaths),
@@ -2299,6 +2356,8 @@ export function NotesScreen({
             ]
           : [
               { id: 'rename', label: 'Renommer' },
+              { id: 'cut', label: 'Couper' },
+              ...pasteItems,
               { id: 'move', label: 'Déplacer vers…' },
               { id: 'edit-path', label: 'Modifier le chemin' },
               { id: 'duplicate', label: 'Dupliquer' },
@@ -2326,6 +2385,8 @@ export function NotesScreen({
         if (node && choice === 'new-code-here') createCodeFile(node.relPath);
         if (node && choice === 'new-folder-here') void handleCreateFolder(node.relPath);
         if (node && choice === 'rename') startRename(node);
+        if (node && choice === 'cut') handleCutNode(node);
+        if (choice === 'paste') void handlePasteAt(node);
         if (node && choice === 'move') startMove(node);
         if (node && choice === 'edit-path') startEditPath(node);
         if (node && choice === 'duplicate') void handleDuplicateNode(node);
@@ -2339,6 +2400,8 @@ export function NotesScreen({
       handleCreateNote,
       handleCreateFolder,
       startRename,
+      handleCutNode,
+      handlePasteAt,
       startMove,
       startEditPath,
       handleDuplicateNode,
@@ -2453,6 +2516,13 @@ export function NotesScreen({
   // Index O(1) des nœuds de l'arbre (relPath → VaultTreeNode) pour éviter tout
   // parcours complet de l'arbre à chaque événement `dragover`.
   const treeNodeMap = useMemo(() => buildNodeMap(tree), [tree]);
+  const cutClipboard = useMemo(
+    () =>
+      cutClipboardState && cutClipboardState.vaultPath === (vaultPath ?? null)
+        ? pruneClipboardAgainstTree(cutClipboardState.clipboard, treeNodeMap)
+        : null,
+    [cutClipboardState, vaultPath, treeNodeMap],
+  );
   const treeNodeMapRef = useRef(treeNodeMap);
   const collapsedPathsRef = useRef(collapsedPaths);
   const toggleCollapseRef = useRef(toggleCollapse);
@@ -2464,7 +2534,11 @@ export function NotesScreen({
     toggleCollapseRef.current = toggleCollapse;
     performMoveRef.current = performMove;
     fileSortModeRef.current = preferences.fileSortMode;
-  }, [treeNodeMap, collapsedPaths, toggleCollapse, performMove, preferences.fileSortMode]);
+    cutClipboardRef.current = cutClipboard;
+    themeRef.current = theme;
+  }, [treeNodeMap, collapsedPaths, toggleCollapse, performMove, preferences.fileSortMode, cutClipboard, theme]);
+
+
 
   // Glisser pour RÉORDONNER OU DÉPLACER DANS UN DOSSIER (curseur), même
   // mécanisme de délégation que le clic droit ci-dessus : un seul jeu
@@ -2482,6 +2556,7 @@ export function NotesScreen({
     const container = listAreaRef.current as unknown as HTMLElement | null;
     if (!container || !vault) return;
 
+    const dragPreview = createExplorerDragPreview();
     let lastInsertion: DragInsertion | null = null;
     let autoExpandTimer: ReturnType<typeof setTimeout> | null = null;
     let autoExpandTarget: string | null = null;
@@ -2508,6 +2583,7 @@ export function NotesScreen({
     const updateDragOverInsertion = (next: DragInsertion | null) => {
       if (isSameDragInsertion(lastInsertion, next)) return;
       lastInsertion = next;
+      dragPreview.setTarget(formatDragPreviewTarget(next, treeNodeMapRef.current));
       setDragOverInsertion(next);
     };
 
@@ -2626,10 +2702,22 @@ export function NotesScreen({
         return;
       }
       event.dataTransfer?.setData('text/plain', relPath);
-      if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setDragImage(dragPreview.getEmptyDragImage(), 0, 0);
+      }
       resetDragFeedback();
       draggingRelPathRef.current = relPath;
       setDraggingRelPath(relPath);
+      const draggedNode = treeNodeMapRef.current.get(relPath);
+      if (draggedNode) {
+        dragPreview.show({
+          node: draggedNode,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          theme: themeRef.current,
+        });
+      }
     };
 
     const handleDragOver = (event: DragEvent) => {
@@ -2665,6 +2753,7 @@ export function NotesScreen({
     const handleDropAsync = async (event: DragEvent) => {
       const draggedRelPath = draggingRelPathRef.current;
       const insertion = draggedRelPath ? resolveInsertion(event, draggedRelPath) : null;
+      dragPreview.hide();
       draggingRelPathRef.current = null;
       setDraggingRelPath(null);
       resetDragFeedback();
@@ -2734,9 +2823,21 @@ export function NotesScreen({
     };
 
     const handleDragEnd = () => {
+      dragPreview.hide();
       draggingRelPathRef.current = null;
       setDraggingRelPath(null);
       resetDragFeedback();
+    };
+
+    const handleWindowDragOver = (event: DragEvent) => {
+      if (!draggingRelPathRef.current) return;
+      dragPreview.move(event.clientX, event.clientY);
+    };
+
+    const handleWindowEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && draggingRelPathRef.current) {
+        handleDragEnd();
+      }
     };
 
     container.addEventListener('dragstart', handleDragStart);
@@ -2744,14 +2845,23 @@ export function NotesScreen({
     container.addEventListener('dragleave', handleDragLeave);
     container.addEventListener('drop', handleDrop);
     container.addEventListener('dragend', handleDragEnd);
+    window.addEventListener('dragover', handleWindowDragOver);
+    window.addEventListener('dragend', handleDragEnd);
+    window.addEventListener('blur', handleDragEnd);
+    window.addEventListener('keydown', handleWindowEscape);
     return () => {
       clearAutoExpand();
       stopAutoScroll();
+      dragPreview.destroy();
       container.removeEventListener('dragstart', handleDragStart);
       container.removeEventListener('dragover', handleDragOver);
       container.removeEventListener('dragleave', handleDragLeave);
       container.removeEventListener('drop', handleDrop);
       container.removeEventListener('dragend', handleDragEnd);
+      window.removeEventListener('dragover', handleWindowDragOver);
+      window.removeEventListener('dragend', handleDragEnd);
+      window.removeEventListener('blur', handleDragEnd);
+      window.removeEventListener('keydown', handleWindowEscape);
     };
   }, [vault, setTree, setFileSortMode]);
 
@@ -3066,8 +3176,29 @@ export function NotesScreen({
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && cutClipboardRef.current && !isEditableTarget(document.activeElement as HTMLElement | null)) {
+        setCutClipboardState(null);
+        return;
+      }
       if (!(event.metaKey || event.ctrlKey)) return;
-      switch (event.key.toLowerCase()) {
+      const key = event.key.toLowerCase();
+      if (key === 'x' || key === 'v') {
+        const explorerContainer = listAreaRef.current as unknown as HTMLElement | null;
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (!canHandleExplorerClipboardShortcut(activeEl, explorerContainer)) return;
+        const focusedRow = activeEl?.closest ? (activeEl.closest('[data-relpath]') as HTMLElement | null) : null;
+        const focusedRelPath = focusedRow?.getAttribute('data-relpath') ?? null;
+        const focusedNode = focusedRelPath ? treeNodeMapRef.current.get(focusedRelPath) ?? null : null;
+        if (key === 'x' && focusedNode) {
+          event.preventDefault();
+          handleCutNode(focusedNode);
+        } else if (key === 'v' && cutClipboardRef.current) {
+          event.preventDefault();
+          void handlePasteAt(focusedNode);
+        }
+        return;
+      }
+      switch (key) {
         case 's':
           event.preventDefault();
           // Paramètres → Formatage → « Formater à l'enregistrement » :
@@ -3093,7 +3224,7 @@ export function NotesScreen({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [flushSave, handleCreateNote, closeTab, cycleOpenTabs]);
+  }, [flushSave, handleCreateNote, closeTab, cycleOpenTabs, handleCutNode, handlePasteAt]);
 
   // Dernier filet pour la même fenêtre de debouncing : fermer la fenêtre
   // dans les 600 ms suivant une frappe perdait la frappe silencieusement.
@@ -3672,6 +3803,11 @@ export function NotesScreen({
       try {
         const { deleted } = await vault.delete(relPath);
         if (!deleted) continue; // annulé pour CE fichier précis
+        setCutClipboardState((prev) => {
+          if (!prev) return null;
+          const next = pruneClipboardAfterDelete(prev.clipboard, relPath);
+          return next ? { ...prev, clipboard: next } : null;
+        });
         updateOpenTabsAfterPathChange(relPath, null);
         setActiveNote((current) => {
           if (!current) return current;
@@ -3967,6 +4103,7 @@ export function NotesScreen({
               onToggleCollapse={toggleCollapse}
               onOpenNote={handleRowPress}
               selectedRelPaths={selectedRelPaths}
+              cutClipboard={cutClipboard}
               draggingRelPath={draggingRelPath}
               dragOverInsertion={dragOverInsertion}
               rename={

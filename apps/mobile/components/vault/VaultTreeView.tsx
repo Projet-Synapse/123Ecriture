@@ -8,6 +8,7 @@ import { ExplorerHoverHost } from './ExplorerHoverHost';
 import { TREE_ICON_SIZE } from '../../lib/ui/iconBox';
 import { isAiLocked, isDirectlyLocked } from '../../lib/ai/aiLock';
 import { isSameDragInsertion, type DragInsertion } from '../../lib/explorer/dragDrop';
+import { isPathCut, type ExplorerClipboard } from '../../lib/explorer/clipboard';
 
 // ✒️ 123ECRITURE — components/vault/VaultTreeView.tsx — l'arborescence du coffre
 //////////////////////////////////////////////////////////////////////////////
@@ -90,6 +91,7 @@ type Props = {
   onOpenNote: (node: VaultNoteNode, modifiers: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => void;
   rename: RenameState | null;
   selectedRelPaths?: Set<string>;
+  cutClipboard?: ExplorerClipboard | null;
   draggingRelPath?: string | null;
   dragOverInsertion?: DragInsertion | null;
   dragEnabled?: boolean;
@@ -112,6 +114,7 @@ type RowProps = {
   isDragging: boolean;
   isDropInsideTarget: boolean;
   isSelected: boolean;
+  isCut: boolean;
   lockDirect: boolean;
   lockInherited: boolean;
   isRenaming: boolean;
@@ -134,6 +137,7 @@ function vaultTreeRowPropsAreEqual(prev: RowProps, next: RowProps): boolean {
     prev.isDragging === next.isDragging &&
     prev.isDropInsideTarget === next.isDropInsideTarget &&
     prev.isSelected === next.isSelected &&
+    prev.isCut === next.isCut &&
     prev.lockDirect === next.lockDirect &&
     prev.lockInherited === next.lockInherited &&
     prev.dragEnabled === next.dragEnabled &&
@@ -154,6 +158,7 @@ const VaultTreeRow = memo(function VaultTreeRowImpl({
   isDragging,
   isDropInsideTarget,
   isSelected,
+  isCut,
   lockDirect,
   lockInherited,
   isRenaming,
@@ -191,6 +196,7 @@ const VaultTreeRow = memo(function VaultTreeRowImpl({
         isFolderActive && { backgroundColor: ex.activeRow },
         !isRenaming && dragEnabled && styles.rowDraggable,
         isDragging && styles.rowDragging,
+        isCut && !isDragging && styles.rowCut,
         isDropInsideTarget && { backgroundColor: ex.selectedRow, borderRadius: 6 },
         isSelected && { backgroundColor: ex.selectedRow },
       ]}
@@ -270,6 +276,7 @@ function VaultTreeViewImpl({
   onOpenNote,
   rename,
   selectedRelPaths,
+  cutClipboard,
   draggingRelPath,
   dragOverInsertion,
   dragEnabled = true,
@@ -287,6 +294,7 @@ function VaultTreeViewImpl({
     onOpenNote,
     rename,
     selectedRelPaths,
+    cutClipboard,
     draggingRelPath,
     dragOverInsertion,
     dragEnabled,
@@ -303,6 +311,7 @@ function VaultTreeViewImpl({
         const insertionEdge = dragOverInsertion?.relPath === node.relPath ? dragOverInsertion.edge : null;
         const isDropInsideTarget = insertionEdge === 'inside';
         const isSelected = !isFolder && (selectedRelPaths?.has(node.relPath) ?? false);
+        const isCut = isPathCut(node.relPath, cutClipboard);
         const lockDirect = !!aiLockedPaths?.length && isDirectlyLocked(node.relPath, aiLockedPaths);
         const lockInherited = !lockDirect && !!aiLockedPaths?.length && isAiLocked(node.relPath, aiLockedPaths);
         const isFolderActive = isFolder && node.relPath === activeFolderRelPath;
@@ -320,6 +329,7 @@ function VaultTreeViewImpl({
             isDragging={isDragging}
             isDropInsideTarget={isDropInsideTarget}
             isSelected={isSelected}
+            isCut={isCut}
             lockDirect={lockDirect}
             lockInherited={lockInherited}
             isRenaming={isRenaming}
@@ -391,6 +401,7 @@ function vaultTreePropsAreEqual(prev: Props, next: Props): boolean {
     prev.activeFolderRelPath === next.activeFolderRelPath &&
     prev.collapsedPaths === next.collapsedPaths &&
     prev.selectedRelPaths === next.selectedRelPaths &&
+    prev.cutClipboard === next.cutClipboard &&
     prev.draggingRelPath === next.draggingRelPath &&
     isSameDragInsertion(prev.dragOverInsertion, next.dragOverInsertion) &&
     prev.dragEnabled === next.dragEnabled &&
@@ -449,6 +460,9 @@ const styles = StyleSheet.create({
   rowDragging: {
     opacity: 0.4,
     cursor: 'grabbing' as 'pointer',
+  },
+  rowCut: {
+    opacity: 0.45,
   },
   rowDraggable: {
     cursor: 'grab' as 'pointer',
