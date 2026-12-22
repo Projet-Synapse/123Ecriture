@@ -239,7 +239,7 @@ export function resolveLoosePath(wanted: string, visiblePaths: readonly string[]
 export function foldSegmentLoose(segment: string): string {
   const cleaned = foldLoose(segment)
     .replace(/[\u200D\u20E3]/g, '')
-    .replace(/[\p{Extended_Pictographic}\p{So}]/gu, ' ')
+    .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{So}]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   // Retire un préfixe numérique de tri uniquement s'il reste un libellé après.

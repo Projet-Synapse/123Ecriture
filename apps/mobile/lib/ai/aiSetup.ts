@@ -52,7 +52,7 @@ export type AiToolUnit = {
 export const AI_TOOL_UNITS: readonly AiToolUnit[] = [
   { id: 'search', icon: '🔎', label: 'Chercher dans le coffre', description: 'search — noms et contenu des notes.', tools: ['search'], group: 'vault' },
   { id: 'list_files', icon: '📂', label: 'Lister un dossier', description: 'list_files — contenu d’un dossier du coffre.', tools: ['list_files'], group: 'vault' },
-  { id: 'read_file', icon: '📄', label: 'Lire une note', description: 'read_file — lit une note du coffre.', tools: ['read_file'], group: 'vault' },
+  { id: 'read_file', icon: '📄', label: 'Lire des notes', description: 'read_file, read_files — lit une ou plusieurs notes du coffre.', tools: ['read_file', 'read_files'], group: 'vault' },
   { id: 'web_search', icon: '🌐', label: 'Recherche web', description: 'web_search — extraits du web (si activée dans les réglages).', tools: ['web_search'], group: 'web' },
   { id: 'tasks', icon: '✅', label: 'Tâches', description: 'list_tasks — tes listes de tâches.', tools: ['list_tasks'], group: 'source' },
   { id: 'calendar', icon: '📅', label: 'Calendrier', description: 'list_events — tes évènements.', tools: ['list_events'], group: 'source' },

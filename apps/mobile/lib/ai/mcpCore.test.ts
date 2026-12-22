@@ -43,7 +43,7 @@ describe('serveur MCP (lecture seule)', () => {
     const list = (await handleMcpMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, d)) as {
       result: { tools: { name: string }[] };
     };
-    expect(list.result.tools.map((t) => t.name)).toEqual(['list_files', 'read_file', 'search']);
+    expect(list.result.tools.map((t) => t.name)).toEqual(['list_files', 'read_file', 'read_files', 'search']);
     expect(await handleMcpMessage({ jsonrpc: '2.0', method: 'notifications/initialized' }, d)).toBeNull();
   });
 

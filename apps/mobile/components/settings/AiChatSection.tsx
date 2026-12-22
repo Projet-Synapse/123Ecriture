@@ -8,6 +8,9 @@ import {
   assistantOf,
   assistantSubject,
   assistantWithArticle,
+  AI_MAX_TOOL_CALLS_MAX,
+  AI_MAX_TOOL_CALLS_MIN,
+  AI_MAX_TOOL_CALLS_PRESETS,
   DEFAULT_AI_CHAT,
   AI_REPEAT_PENALTY_MAX,
   AI_REPEAT_PENALTY_MIN,
@@ -18,6 +21,8 @@ import {
   AI_TEMPERATURE_SLIDER_PLACEHOLDER,
   AI_TEMPERATURE_STEP,
   normalizeAiChat,
+  normalizeAiMaxToolCalls,
+  resolveAiMaxToolCalls,
   snapAiSample,
   type AiChatProvider,
   type AiChatSettings,
@@ -47,6 +52,8 @@ export function AiChatSection() {
   const [models, setModels] = useState<string[] | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const activeMaxToolCalls = resolveAiMaxToolCalls(chat.maxToolCalls);
+  const [maxToolCallsDraft, setMaxToolCallsDraft] = useState<string | null>(null);
 
   const test = async () => {
     setBusy(true);
@@ -213,6 +220,53 @@ export function AiChatSection() {
         onChange={(repeatPenalty) => save({ repeatPenalty })}
         theme={theme}
       />
+
+      <Text style={[s.label, { color: theme.textMuted }]}>Limite d’appels d’outils par message</Text>
+      <View style={[s.row, { alignItems: 'center' }]}>
+        {AI_MAX_TOOL_CALLS_PRESETS.map((preset) => {
+          const selected = activeMaxToolCalls === preset;
+          return (
+            <Pressable
+              key={preset}
+              onPress={() => {
+                setMaxToolCallsDraft(null);
+                save({ maxToolCalls: preset });
+              }}
+              style={[s.modeButton, { borderColor: selected ? theme.accent : theme.border }]}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+            >
+              <Text style={{ color: selected ? theme.accent : theme.text }}>{preset}</Text>
+            </Pressable>
+          );
+        })}
+        <TextInput
+          value={maxToolCallsDraft ?? String(activeMaxToolCalls)}
+          onChangeText={(raw) => {
+            const digits = raw.replace(/[^0-9]/g, '');
+            setMaxToolCallsDraft(digits);
+            const parsed = Number(digits);
+            if (digits && parsed >= AI_MAX_TOOL_CALLS_MIN && parsed <= AI_MAX_TOOL_CALLS_MAX) {
+              save({ maxToolCalls: parsed });
+            }
+          }}
+          onBlur={() => {
+            if (maxToolCallsDraft !== null) {
+              const clamped = normalizeAiMaxToolCalls(Number(maxToolCallsDraft));
+              if (clamped !== undefined) save({ maxToolCalls: clamped });
+              setMaxToolCallsDraft(null);
+            }
+          }}
+          keyboardType="number-pad"
+          placeholder={String(activeMaxToolCalls)}
+          placeholderTextColor={theme.textMuted}
+          accessibilityLabel="Limite d’appels d’outils par message (4 à 50)"
+          style={[s.input, { color: theme.text, borderColor: theme.border, width: 64, flex: 0, textAlign: 'center' }]}
+        />
+      </View>
+      <Text style={[s.hint, { color: theme.textMuted }]}>
+        Plus élevé = l’IA peut lire davantage de notes en un seul message (recommandé pour les modèles puissants). Valeur entre {AI_MAX_TOOL_CALLS_MIN} et {AI_MAX_TOOL_CALLS_MAX}.
+      </Text>
 
       <SettingsToggle
         label="Raisonnement (réfléchir avant de répondre)"

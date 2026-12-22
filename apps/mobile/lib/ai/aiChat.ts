@@ -45,22 +45,30 @@ import { applySetupToChatSettings, disabledToolNames, normalizeAiSetup, type AiS
 import { resolveSkills } from './aiSkills';
 import { foldLoose, normalizeFolderArg } from './vaultQuery';
 import { isWebSearchEnabled, formatWebResults, runWebSearch, webSearchProviderLabel } from './aiWebSearch';
-import type { AiChatSettings } from './aiSettings';
+import {
+  AI_MAX_TOOL_CALLS_DEFAULT,
+  AI_MAX_TOOL_CALLS_MAX,
+  AI_MAX_TOOL_CALLS_MIN,
+  resolveAiMaxToolCalls,
+  type AiChatSettings,
+} from './aiSettings';
 import { MCP_INDEX_TOOLS, MCP_MAX_READ_BYTES, MCP_TOOLS, MCP_VAULT_LIST_TOOL, MCP_WRITE_TOOLS, runVaultAiToolDetailed, type McpDeps, type McpTrace , type AiInlineConfirmChoice, type AiInlineConfirmRequest, type McpToolRun } from './mcpCore';
 
-// Appels d'outils (réellement exécutés) au plus par réponse, puis réponse
-// finale sans outil. 8 : assez pour lister un dossier, descendre dans deux
-// sous-dossiers et lire quelques notes ; au-delà, un petit modèle local se
-// perd et le temps de réponse explose (chaque tour relit tout le contexte).
-export const AI_MAX_TOOL_CALLS = 8;
+// Plafond par défaut d'appels d'outils par réponse (réglable par l'utilisatrice
+// dans Paramètres → 🤖 IA / Passerelle, de 4 à 50).
+export const AI_MAX_TOOL_CALLS = AI_MAX_TOOL_CALLS_DEFAULT;
 // Appels IDENTIQUES à un appel déjà fait dans le tour : on ne les relance pas
 // (résultat réutilisé) ; au bout de 3, Assistant doit conclure.
 export const AI_MAX_REPEATS = 3;
-// Total de texte d'outils renvoyé au modèle par réponse. Ollama n'alloue par
-// défaut que 4 096 jetons de contexte sur un GPU < 24 Go : au-delà, il jette
-// SILENCIEUSEMENT le début de la conversation (consignes, question) et le modèle
-// se met à tourner en rond (voir docs/assistant-ia.md).
+// Budget de base (pour 8 appels) de texte d'outils renvoyé au modèle par réponse,
+// étendu proportionnellement quand l'utilisatrice relève la limite d'appels.
 export const AI_TOOL_BUDGET_CHARS = 48_000;
+export const AI_TOOL_BUDGET_MAX_CHARS = 180_000;
+
+export function resolveAiToolBudgetChars(maxCalls: number): number {
+  const safeCalls = Math.max(AI_MAX_TOOL_CALLS_MIN, Math.min(AI_MAX_TOOL_CALLS_MAX, Math.round(maxCalls)));
+  return Math.min(AI_TOOL_BUDGET_MAX_CHARS, Math.max(AI_TOOL_BUDGET_CHARS, Math.round(AI_TOOL_BUDGET_CHARS * (safeCalls / 8))));
+}
 const AI_MIN_RESULT_CHARS = 1_500;
 const AI_REPEAT_ECHO_CHARS = 2_000;
 export const AI_NOTE_MAX_CHARS = MCP_MAX_READ_BYTES;
@@ -77,9 +85,17 @@ const LIST_DESCRIPTION =
   'Ne relance jamais deux fois le même dossier.';
 
 const READ_DESCRIPTION =
-  'Lit une note du coffre (chemin complet tel que renvoyé par search ou list_files). Une note longue est tronquée : le message indique alors l’`offset` pour lire la suite. Ne relis jamais deux fois la même note.';
+  'Lit UNE note du coffre (chemin complet tel que renvoyé par search ou list_files). Une note longue est tronquée : le message indique alors l’`offset` pour lire la suite. Pour lire plusieurs notes ou le contenu d’un dossier, utilise plutôt read_files. Ne relis jamais deux fois la même note.';
 
-const DESCRIPTIONS: Record<string, string> = { search: SEARCH_DESCRIPTION, list_files: LIST_DESCRIPTION, read_file: READ_DESCRIPTION };
+const READ_FILES_DESCRIPTION =
+  'Lit PLUSIEURS notes (paramètre paths: [...]) ou toutes les notes texte d’un dossier (paramètre folder, depth 1 ou 2) en UN SEUL appel (max 20 fichiers). Privilégie toujours read_files dès que tu dois lire plusieurs notes ou explorer un dossier, au lieu d’enchaîner des read_file.';
+
+const DESCRIPTIONS: Record<string, string> = {
+  search: SEARCH_DESCRIPTION,
+  list_files: LIST_DESCRIPTION,
+  read_file: READ_DESCRIPTION,
+  read_files: READ_FILES_DESCRIPTION,
+};
 
 // Outils du coffre (mêmes noms que la passerelle MCP).
 export const AI_TOOLS: AiToolDef[] = MCP_TOOLS.map((tool) => ({
@@ -274,7 +290,8 @@ export function buildAiToolsPrompt(options: {
   const vaultUsage = [
     ['search', 'search : cherche dans les noms et le contenu des notes'],
     ['list_files', 'list_files : montre un dossier (depth 2 = ses sous-dossiers aussi)'],
-    ['read_file', 'read_file : lit une note'],
+    ['read_files', 'read_files : lit plusieurs notes (paths) ou tout un dossier (folder, depth 1–2) en UN SEUL appel'],
+    ['read_file', 'read_file : lit une note précise (ou la suite avec offset)'],
   ]
     .filter(([name]) => !off.has(name))
     .map(([, text]) => text);
@@ -287,7 +304,7 @@ export function buildAiToolsPrompt(options: {
     'Règles : si la question porte sur les notes, les personnages, les lieux, le projet de l’utilisatrice, ou si tu ne trouves pas l’information dans le message, CHERCHE dans le coffre avant de répondre (puis lis la note la plus pertinente). ' +
       'Ne dis jamais que tu n’as pas accès au coffre. Ne cherche pas pour une simple salutation. ' +
       'Cherche avec 1 à 3 mots-clés courts, pas avec la phrase de l’utilisatrice. Si search ne trouve rien, NE CONCLUS PAS que la note ou le projet n’existe pas : appelle list_files sans dossier pour voir les dossiers du coffre, puis list_files sur le dossier qui correspond, et lis les notes utiles. ' +
-      'Quand l’utilisatrice parle d’un projet ou d’un dossier, commence par list_files (depth 2) pour voir son organisation. ' +
+      'Quand l’utilisatrice parle d’un projet ou d’un dossier, commence par list_files (depth 2) pour voir son organisation, puis utilise read_files pour lire plusieurs notes ou un sous-dossier en un seul appel plutôt que d’appeler read_file fichier par fichier. ' +
       'Recopie les chemins EXACTEMENT comme les outils te les ont donnés. ';
   lines.push(
     (hasVault ? vaultRules : 'Règles : ') +
@@ -479,8 +496,12 @@ export async function runAiTurn(options: {
     const block = buildSourcesPrompt(activeSourceIds(toolEnv));
     return block ? `\n\n${block}` : '';
   };
+  const maxToolCalls = resolveAiMaxToolCalls(settings.maxToolCalls);
+  const toolBudgetChars = resolveAiToolBudgetChars(maxToolCalls);
   const systemFor = () =>
-    useTools ? `${baseSystem}\n\n${buildAiToolsPrompt({ web: webEnabled, mode, env: toolEnv, disabled })}${sourcesPrompt()}${consulted ? `\n\n${consulted}` : ''}` : baseSystem;
+    useTools
+      ? `${baseSystem}\n\n${buildAiToolsPrompt({ web: webEnabled, mode, maxCalls: maxToolCalls, env: toolEnv, disabled })}${sourcesPrompt()}${consulted ? `\n\n${consulted}` : ''}`
+      : baseSystem;
 
   const messages: AiChatMessage[] = [
     { role: 'system', content: systemFor() },
@@ -522,7 +543,7 @@ export async function runAiTurn(options: {
   const seen = new Map<string, string>();
   const defaultDepth = options.vault.listDepthDefault;
   let last: AiChatDelta = { content: '', toolCalls: [] as AiToolCall[], thinking: '' };
-  for (let round = 0; round < AI_MAX_TOOL_CALLS + AI_MAX_REPEATS + 2; round += 1) {
+  for (let round = 0; round < maxToolCalls + AI_MAX_REPEATS + 2; round += 1) {
     const toolsAllowed = useTools && wrapUp === null;
     toolsOffered = toolsAllowed;
     currentThinking = '';
@@ -648,8 +669,8 @@ export async function runAiTurn(options: {
         results.push({ call, text: `${ALREADY_SEEN}\n${clipText(prior, AI_REPEAT_ECHO_CHARS)}` });
         continue;
       }
-      if (calls >= AI_MAX_TOOL_CALLS) {
-        results.push({ call, text: `Limite de ${AI_MAX_TOOL_CALLS} appels d’outils atteinte : réponds maintenant avec ce que tu as trouvé.` });
+      if (calls >= maxToolCalls) {
+        results.push({ call, text: `Limite de ${maxToolCalls} appels d’outils atteinte : réponds maintenant avec ce que tu as trouvé.` });
         continue;
       }
       calls += 1;
@@ -659,7 +680,7 @@ export async function runAiTurn(options: {
       emitProcess();
       const outcome = await runAiTool(call, { ...options, settings }, webEnabled, disabled);
       // Le texte renvoyé au modèle tient dans ce qui reste du budget de contexte.
-      const room = Math.max(AI_MIN_RESULT_CHARS, AI_TOOL_BUDGET_CHARS - toolChars);
+      const room = Math.max(AI_MIN_RESULT_CHARS, toolBudgetChars - toolChars);
       const clipped = outcome.text.length > room;
       const fitted = clipped ? `${outcome.text.slice(0, room)}\n… (résultat tronqué pour tenir dans le contexte du modèle)` : outcome.text;
       // L'étape dit ce que le modèle a VRAIMENT reçu (lecture coupée pour le contexte = « tronqué »).
@@ -672,9 +693,9 @@ export async function runAiTurn(options: {
       results.push({ call, text: fitted });
     }
     emitProcess();
-    if (calls >= AI_MAX_TOOL_CALLS) wrapUp = 'limit';
+    if (calls >= maxToolCalls) wrapUp = 'limit';
     else if (repeats >= AI_MAX_REPEATS) wrapUp = 'repeats';
-    else if (toolChars >= AI_TOOL_BUDGET_CHARS) wrapUp = 'budget';
+    else if (toolChars >= toolBudgetChars) wrapUp = 'budget';
     if (mode === 'text') {
       messages.push({ role: 'assistant', content: `${spoken ? `${spoken}\n` : ''}[OUTIL] ${calledAs[0].name} ${JSON.stringify(calledAs[0].arguments)}` });
       for (const r of results) {
@@ -684,7 +705,7 @@ export async function runAiTurn(options: {
       messages.push(...toolMessages(calledAs, results, spoken));
     }
     // Plus d'outils : consigne claire de conclure (avec ce qui a été trouvé).
-    if (wrapUp) messages.push({ role: 'user', content: WRAP_UP_MESSAGE[wrapUp](AI_MAX_TOOL_CALLS) });
+    if (wrapUp) messages.push({ role: 'user', content: WRAP_UP_MESSAGE[wrapUp](maxToolCalls) });
     options.onDelta?.('');
   }
   // Un modèle qui s'obstine à écrire un appel d'outil (alors qu'il n'y en a plus)
@@ -748,6 +769,21 @@ export function callKey(name: string, args: Record<string, unknown>, defaultDept
     }
     case 'read_file':
       return `read_file|${foldLoose(normalizeFolderArg(typeof args.path === 'string' ? args.path : '')).replace(/\.mdx?$/i, '')}|${Math.max(0, Math.floor(Number(args.offset)) || 0)}`;
+    case 'read_files': {
+      const folderKey = foldLoose(normalizeFolderArg(typeof args.folder === 'string' ? args.folder : ''));
+      const d = Math.floor(Number(args.depth));
+      const depthKey = d >= 1 ? Math.min(d, 2) : 1;
+      const pathsKey = Array.isArray(args.paths)
+        ? args.paths
+            .filter((p): p is string => typeof p === 'string')
+            .map((p) => foldLoose(normalizeFolderArg(p)).replace(/\.mdx?$/i, ''))
+            .filter(Boolean)
+            .sort()
+            .join(',')
+        : '';
+      const perFile = Math.floor(Number(args.maxCharsPerFile)) || 0;
+      return `read_files|${folderKey}|${depthKey}|${pathsKey}|${perFile}`;
+    }
     case 'search':
     case 'web_search':
       return `${name}|${text(args.query)}|${Math.floor(Number(args.limit)) || 0}`;

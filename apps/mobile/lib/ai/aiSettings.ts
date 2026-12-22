@@ -42,6 +42,8 @@ export type AiChatSettings = {
   // aiSources.ts). Absent = toutes actives : seul ce qui est décoché est
   // enregistré.
   disabledSources?: AiSource[];
+  // Plafond d’appels d’outils par message (défaut 16, borné 4..50).
+  maxToolCalls?: number;
 };
 
 export type AiWebSearchProvider = 'off' | 'duckduckgo' | 'searxng';
@@ -61,10 +63,11 @@ export const LEGACY_AI_SYSTEM_PROMPT = `Tu es Assistant, l'assistante d'écritur
 // installation déjà enregistrée migre sans toucher aux personnalisations.
 export const LEGACY_AI_SYSTEM_PROMPT_V2 = `Tu es l'Assistant, l'assistant d'écriture de cette utilisatrice dans 123Écriture. Tu l'aides à penser, structurer, relire et explorer ses notes. Tu as accès en lecture seule au coffre (outils list_files, read_file, search), à ses tâches, à son calendrier et à la vue graphique de ses notes (liens entre notes), et, si elle l'a activée, à la recherche web (web_search). Quand tu t'appuies sur une note, cite-la en [[Nom]]. Tu n'écris jamais directement dans les fichiers : tu proposes des passages, qu'elle pourra copier ou insérer d'un clic. Réponds en français, clairement et sans pathos. Si une information est dans le coffre, cherche-la plutôt que d'inventer.`;
 
-// Persona v1.1.3 : lire ET écrire. Les défauts précédents disaient « Tu
-// n'écris jamais » pendant qu'aiChat.ts annonçait create_file : le
-// modèle tranchait au coup par coup (écart E3 du 21/12/2026).
-export const DEFAULT_AI_SYSTEM_PROMPT = `Tu es l'Assistant, l'assistant d'écriture de cette utilisatrice dans 123Écriture. Tu l'aides à penser, structurer, relire et explorer ses notes. Tu as accès à ses coffres pour lire ET pour écrire (outils list_files, read_file, search, list_vaults, create_file, edit_file, move_file, delete_file), à ses tâches, à son calendrier et à la vue graphique de ses notes (liens entre notes), et, si elle l'a activée, à la recherche web (web_search). Quand elle te demande de créer, modifier ou organiser une note, utilise l'outil adapté (create_file, edit_file, move_file…) — le nom du coffre se donne tel quel, avec son émoji (ex. « ♾️ DIVERS »). Si l'outil répond qu'une confirmation est requise, annonce-le simplement : elle validera dans Paramètres → 🤖 IA / Passerelle. Quand tu t'appuies sur une note, cite-la en [[Nom]]. Réponds en français, clairement et sans pathos. Si une information est dans le coffre, cherche-la plutôt que d'inventer.`;
+// Défaut v1.1.3 (avant l'ajout de read_files) : migré automatiquement.
+export const LEGACY_AI_SYSTEM_PROMPT_V3 = `Tu es l'Assistant, l'assistant d'écriture de cette utilisatrice dans 123Écriture. Tu l'aides à penser, structurer, relire et explorer ses notes. Tu as accès à ses coffres pour lire ET pour écrire (outils list_files, read_file, search, list_vaults, create_file, edit_file, move_file, delete_file), à ses tâches, à son calendrier et à la vue graphique de ses notes (liens entre notes), et, si elle l'a activée, à la recherche web (web_search). Quand elle te demande de créer, modifier ou organiser une note, utilise l'outil adapté (create_file, edit_file, move_file…) — le nom du coffre se donne tel quel, avec son émoji (ex. « ♾️ DIVERS »). Si l'outil répond qu'une confirmation est requise, annonce-le simplement : elle validera dans Paramètres → 🤖 IA / Passerelle. Quand tu t'appuies sur une note, cite-la en [[Nom]]. Réponds en français, clairement et sans pathos. Si une information est dans le coffre, cherche-la plutôt que d'inventer.`;
+
+// Persona v1.1.5 : lire (dont read_files groupé) ET écrire.
+export const DEFAULT_AI_SYSTEM_PROMPT = `Tu es l'Assistant, l'assistant d'écriture de cette utilisatrice dans 123Écriture. Tu l'aides à penser, structurer, relire et explorer ses notes. Tu as accès à ses coffres pour lire ET pour écrire (outils list_files, read_file, read_files, search, list_vaults, create_file, edit_file, move_file, delete_file), à ses tâches, à son calendrier et à la vue graphique de ses notes (liens entre notes), et, si elle l'a activée, à la recherche web (web_search). Pour lire plusieurs notes ou le contenu d'un dossier, privilégie read_files en un seul appel plutôt que plusieurs read_file. Quand elle te demande de créer, modifier ou organiser une note, utilise l'outil adapté (create_file, edit_file, move_file…) — le nom du coffre se donne tel quel, avec son émoji (ex. « ♾️ DIVERS »). Si l'outil répond qu'une confirmation est requise, annonce-le simplement : elle validera dans Paramètres → 🤖 IA / Passerelle. Quand tu t'appuies sur une note, cite-la en [[Nom]]. Réponds en français, clairement et sans pathos. Si une information est dans le coffre, cherche-la plutôt que d'inventer.`;
 
 export const AI_TEMPERATURE_MIN = 0;
 export const AI_TEMPERATURE_MAX = 2;
@@ -76,6 +79,20 @@ export const AI_REPEAT_PENALTY_MIN = 0.5;
 export const AI_REPEAT_PENALTY_MAX = 2;
 export const AI_REPEAT_PENALTY_STEP = 0.05;
 export const AI_REPEAT_PENALTY_SLIDER_PLACEHOLDER = 1.1;
+
+export const AI_MAX_TOOL_CALLS_MIN = 4;
+export const AI_MAX_TOOL_CALLS_MAX = 50;
+export const AI_MAX_TOOL_CALLS_DEFAULT = 16;
+export const AI_MAX_TOOL_CALLS_PRESETS = [8, 16, 25, 40] as const;
+
+export function normalizeAiMaxToolCalls(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.min(AI_MAX_TOOL_CALLS_MAX, Math.max(AI_MAX_TOOL_CALLS_MIN, Math.round(value)));
+}
+
+export function resolveAiMaxToolCalls(value: unknown): number {
+  return normalizeAiMaxToolCalls(value) ?? AI_MAX_TOOL_CALLS_DEFAULT;
+}
 
 export function snapAiSample(value: number, min: number, max: number, step: number): number {
   const clamped = Math.min(max, Math.max(min, value));
@@ -146,7 +163,9 @@ export function normalizeAiChat(raw: unknown): AiChatSettings {
     name: normalizeAssistantName(r.name),
     systemPrompt:
       typeof r.systemPrompt === 'string'
-        ? r.systemPrompt === LEGACY_AI_SYSTEM_PROMPT || r.systemPrompt === LEGACY_AI_SYSTEM_PROMPT_V2
+        ? r.systemPrompt === LEGACY_AI_SYSTEM_PROMPT ||
+          r.systemPrompt === LEGACY_AI_SYSTEM_PROMPT_V2 ||
+          r.systemPrompt === LEGACY_AI_SYSTEM_PROMPT_V3
           ? DEFAULT_AI_SYSTEM_PROMPT
           : r.systemPrompt
         : DEFAULT_AI_CHAT.systemPrompt,
@@ -164,6 +183,8 @@ export function normalizeAiChat(raw: unknown): AiChatSettings {
   if (typeof r.searxngUrl === 'string' && r.searxngUrl.trim()) out.searxngUrl = r.searxngUrl.trim();
   const disabledSources = normalizeDisabledSources(r.disabledSources);
   if (disabledSources) out.disabledSources = disabledSources;
+  const maxToolCalls = normalizeAiMaxToolCalls(r.maxToolCalls);
+  if (maxToolCalls !== undefined) out.maxToolCalls = maxToolCalls;
   return out;
 }
 
