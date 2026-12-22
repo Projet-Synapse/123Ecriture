@@ -263,8 +263,8 @@ export function AiChatSection() {
       ))}
       <Text style={[s.hint, { color: theme.textMuted }]}>
         Lecture seule, activées par défaut (comme la lecture du coffre, rien ne sort de ton réseau). {assistantSubject(chat.name)} peut alors lister tes tâches, consulter ton calendrier et
-        interroger les liens entre tes notes (vue graphique) pour répondre en citant ses sources. Les notes verrouillées 🔒 et hors des dossiers autorisés restent invisibles,
-        liens compris. Les tâches et le calendrier n’appartiennent à aucun dossier : dès que tu limites l’IA à des « dossiers autorisés », ils lui restent fermés.
+        interroger les liens entre tes notes (vue graphique) pour répondre en citant ses sources. Les notes et dossiers verrouillés 🔒 restent invisibles,
+        liens compris.
       </Text>
 
       <View style={s.row}>

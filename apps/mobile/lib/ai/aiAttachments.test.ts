@@ -69,7 +69,7 @@ describe('autorisation et assemblage', () => {
   it('refuse une note verrouillée, hors dossier autorisé, ou passerelle éteinte', () => {
     expect(canAttachNote({ ...DEFAULT_AI_GATEWAY, enabled: false }, [], 'A.md').ok).toBe(false);
     expect(canAttachNote(enabled, ['Privé'], 'Privé/secret.md').ok).toBe(false);
-    expect(canAttachNote({ ...enabled, allowedFolders: ['Public'] }, [], 'Autre/x.md').ok).toBe(false);
+    expect(canAttachNote({ ...enabled, lockedFolders: ['Autre'] }, [], 'Autre/x.md').ok).toBe(false);
     expect(canAttachNote(enabled, [], 'Public.md')).toEqual({ ok: true });
   });
 

@@ -21,7 +21,7 @@ export function normalizeLockPath(relPath: string): string {
   return relPath.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^\.?\/+|\/+$/g, '');
 }
 
-// Clé de comparaison d'un chemin (verrous ET dossiers autorisés) : NFC, casse
+// Clé de comparaison d'un chemin (verrous ET dossiers verrouillés) : NFC, casse
 // ignorée, sélecteurs de variation emoji U+FE0E / U+FE0F ignorés (« ⚙ » = « ⚙️ »,
 // un modèle les perd souvent en recopiant) et apostrophes typographiques unifiées
 // (’ ‘ ʼ ` ´ → '). Cette clé ne sert QU'À COMPARER : le chemin affiché, journalisé

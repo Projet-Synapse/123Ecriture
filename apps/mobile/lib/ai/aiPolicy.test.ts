@@ -56,11 +56,13 @@ describe('decideAiAction', () => {
     expect(decideAiAction(on, [], { action: 'edit', path: '' }).decision).toBe('deny');
   });
 
-  it('dossiers autorisés', () => {
-    const s: AiGatewaySettings = { ...on, allowedFolders: ['Projets'] };
+  it('dossiers verrouillés (liste noire)', () => {
+    const s: AiGatewaySettings = { ...on, lockedFolders: ['Perso'] };
     expect(decideAiAction(s, [], { action: 'read', path: 'Projets/a.md' }).decision).toBe('allow');
     expect(decideAiAction(s, [], { action: 'read', path: 'Perso/a.md' }).decision).toBe('deny');
+    expect(decideAiAction(s, [], { action: 'read', path: 'Perso/Sous/b.md' }).decision).toBe('deny');
     expect(isVisibleToAi(s, [], 'Projets/a.md')).toBe(true);
+    expect(isVisibleToAi(s, [], 'Perso/a.md')).toBe(false);
     expect(isVisibleToAi(s, ['Projets/Secret'], 'Projets/Secret/a.md')).toBe(false);
   });
 

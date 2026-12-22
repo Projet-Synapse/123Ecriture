@@ -16,7 +16,7 @@
 //
 // Invariants du fichier :
 //   • Aucune écriture, aucune dépendance React/Electron (aiSourceTasks.test.ts).
-//   • Verrous / dossiers autorisés : une tâche ou un évènement n'est pas un
+//   • Verrous / dossiers verrouillés : une tâche ou un évènement n'est pas un
 //     fichier, mais son texte peut citer une note par [[Nom]]. Un lien vers
 //     une note CACHÉE (verrou, dossier non autorisé) est remplacé par
 //     « [note privée] » (maskHiddenLinks) ; jamais ses liens ni son chemin.

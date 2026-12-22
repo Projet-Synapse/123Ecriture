@@ -167,7 +167,7 @@ const runGatewayExtra = (name: string) => async (args: Record<string, unknown>, 
 };
 registerAiTool({
   def: { name: MCP_VAULT_LIST_TOOL.name, description: MCP_VAULT_LIST_TOOL.description, inputSchema: MCP_VAULT_LIST_TOOL.inputSchema },
-  promptHint: 'list_vaults : liste les coffres autorisés (le nom exact donné sert au paramètre « vault » des autres outils)',
+  promptHint: 'list_vaults : liste les coffres autorisés (laisse le paramètre « vault » vide pour le coffre actif, ou utilise un nom donné par list_vaults)',
   enabled: (env) => Boolean(env.vault.callGatewayTool || env.vault.listVaults || env.vault.resolveVault),
   run: runGatewayExtra(MCP_VAULT_LIST_TOOL.name),
 });
@@ -182,7 +182,7 @@ for (const schema of [MCP_INDEX_TOOLS.listProperties, MCP_INDEX_TOOLS.listOccurr
 // 21/12/2026 : le bloc disait « OUTILS (lecture seule) » alors que
 // create_file existait dans les définitions — Murphy refusait d'écrire).
 const WRITE_TOOL_HINTS: Record<string, string> = {
-  create_file: 'create_file : crée une nouvelle note (vault = nom exact du coffre, path = chemin relatif, content = contenu complet)',
+  create_file: 'create_file : crée une nouvelle note (vault optionnel — vide = coffre actif, path = chemin relatif, content = contenu complet)',
   edit_file: 'edit_file : modifie une note existante (mode replace, append ou prepend) avec le contenu voulu',
   move_file: 'move_file : renomme ou déplace une note (path vers destPath)',
   delete_file: 'delete_file : met une note à la corbeille',
@@ -294,7 +294,7 @@ export function buildAiToolsPrompt(options: {
       'NE RÉPÈTE JAMAIS un appel : si tu as déjà listé un dossier, lu une note ou fait une recherche, le résultat est plus haut dans la conversation, utilise-le. Chaque nouvel appel doit apporter quelque chose de nouveau (autre dossier, autre note, autre mot-clé). ' +
       `Tu disposes de ${max} appels d’outils au plus par réponse. Dès que tu as assez d’éléments, ARRÊTE d’appeler des outils et réponds : résume ce que tu as trouvé, et dis franchement ce que tu n’as pas pu vérifier. ` +
       'Quand tu t’appuies sur une note, cite-la avec un lien [[Nom de la note]]. N’invente jamais le contenu d’une note. ' +
-      'Quand l’utilisatrice te demande de CRÉER ou de MODIFIER une note, utilise create_file ou edit_file (vault = nom exact du coffre) : ' +
+      'Quand l’utilisatrice te demande de CRÉER ou de MODIFIER une note, utilise create_file ou edit_file (laisse vault vide pour le coffre actif) : ' +
       'si une confirmation est demandée, une bulle s’affiche directement dans ta réponse pour que l’utilisatrice choisisse Oui, Toujours autoriser ce fichier ou Non.',
   );
   if (options.web) {

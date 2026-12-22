@@ -10,7 +10,7 @@ import type { Theme } from '../../theme';
 //
 // Modale de recherche des notes du coffre, ouverte par le bouton 📎 du
 // compositeur Assistant. Filtre par nom ou chemin (accents ignorés). Une note
-// verrouillée 🔒, hors dossiers autorisés ou interdite par la passerelle
+// verrouillée 🔒 ou interdite par la passerelle
 // n'est pas joignable : le tap renvoie la raison, sans l'ajouter.
 //
 //////////////////////////////////////////////////////////////////////////////

@@ -272,9 +272,9 @@ export function AiGatewaySection() {
   const folderChoices = useMemo(
     () =>
       (entries ?? []).filter(
-        (e) => e.label.startsWith('📁') && !gateway.allowedFolders.some((f) => f.toLowerCase() === e.value.toLowerCase()),
+        (e) => e.label.startsWith('📁') && !gateway.lockedFolders.some((f) => f.toLowerCase() === e.value.toLowerCase()),
       ),
-    [entries, gateway.allowedFolders],
+    [entries, gateway.lockedFolders],
   );
 
   const [freshToken, setFreshToken] = useState<string | null>(null);
@@ -477,27 +477,25 @@ export function AiGatewaySection() {
         </View>
       ))}
 
-      <Text style={[s.label, { color: theme.textMuted }]}>Dossiers autorisés (coffre actif)</Text>
+      <Text style={[s.label, { color: theme.textMuted }]}>Dossiers verrouillés (coffre actif)</Text>
       <Text style={[s.hint, { color: theme.textMuted }]}>
-        {gateway.allowedFolders.length === 0
-          ? 'Aucun : tout le coffre (sauf le verrouillé). Ajoute un dossier pour limiter l’IA à ces dossiers.'
-          : 'L’IA ne voit que ces dossiers (et leurs sous-dossiers), moins le verrouillé.'}
+        Par défaut, l’IA a accès à tout le coffre actif. Ajoute ici uniquement les dossiers (et leurs sous-dossiers) que tu veux lui cacher. Ils se mettent à jour automatiquement si tu les renommes ou les déplaces.
       </Text>
-      {gateway.allowedFolders.map((f) => (
+      {gateway.lockedFolders.map((f) => (
         <View key={f} style={[s.row, { alignItems: 'center' }]}>
           <Text style={{ color: theme.text, flex: 1 }} numberOfLines={1}>
-            📁 {f}
+            🔒 {f}
           </Text>
-          {button('✕ Retirer', () => save({ allowedFolders: gateway.allowedFolders.filter((x) => x !== f) }), `Retirer ${f}`)}
+          {button('✕ Retirer', () => save({ lockedFolders: gateway.lockedFolders.filter((x) => x !== f) }), `Retirer ${f}`)}
         </View>
       ))}
       <View style={s.row}>
         <VaultPicker
           value=""
           choices={folderChoices}
-          placeholder={entries ? 'Ajouter un dossier autorisé…' : 'Chargement…'}
+          placeholder={entries ? 'Ajouter un dossier verrouillé…' : 'Chargement…'}
           onSelect={(path) => {
-            if (path) save({ allowedFolders: [...gateway.allowedFolders, path] });
+            if (path) save({ lockedFolders: [...gateway.lockedFolders, path] });
           }}
         />
       </View>

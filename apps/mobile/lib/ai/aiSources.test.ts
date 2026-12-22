@@ -117,10 +117,10 @@ describe('droits', () => {
     expect(sourceDenied('tasks', enabledGateway, [])).toBeNull();
   });
 
-  it('dossiers autorisés : tâches et calendrier fermés, graphe ouvert (limité à ces dossiers)', () => {
-    const limited = { ...enabledGateway, allowedFolders: ['Roman'] };
-    expect(sourceDenied('tasks', limited, [])).toMatch(/aucun dossier/);
-    expect(sourceDenied('calendar', limited, [])).toMatch(/aucun dossier/);
+  it('dossiers verrouillés : tâches, calendrier et graphe restent ouverts (liens verrouillés masqués)', () => {
+    const limited = { ...enabledGateway, lockedFolders: ['Privé'] };
+    expect(sourceDenied('tasks', limited, [])).toBeNull();
+    expect(sourceDenied('calendar', limited, [])).toBeNull();
     expect(sourceDenied('graph', limited, [])).toBeNull();
   });
 
@@ -137,11 +137,11 @@ describe('droits', () => {
     expect((await runSourceTool('graph_orphans', {}, ctx)).text).toMatch(/^Refusé/);
   });
 
-  it('dossiers autorisés : list_tasks refusé avec la raison', async () => {
-    const { ctx } = setup({ settings: { allowedFolders: ['Roman'] } });
+  it('dossiers verrouillés : list_tasks masque les liens vers les dossiers verrouillés', async () => {
+    const { ctx } = setup({ settings: { lockedFolders: ['Privé'] } });
     const r = await runSourceTool('list_tasks', {}, ctx);
-    expect(r.isError).toBe(true);
-    expect(r.text).toMatch(/aucun dossier/);
+    expect(r.isError).toBe(false);
+    expect(r.text).not.toContain('Secret');
   });
 });
 
@@ -167,11 +167,11 @@ describe('verrous 🔒 et dossiers autorisés', () => {
     expect((await runSourceTool('graph_top', {}, ctx)).text).toContain('sur 2 note(s)');
   });
 
-  it('graphe : dossiers autorisés = seulement ces notes', async () => {
-    const { ctx, reads } = setup({ settings: { allowedFolders: ['Privé'] } });
+  it('graphe : dossiers verrouillés = ces notes ne sont jamais lues', async () => {
+    const { ctx, reads } = setup({ settings: { lockedFolders: ['Privé'] } });
     const r = await runSourceTool('graph_orphans', {}, ctx);
-    expect(r.text).toContain('sur 1 note(s)');
-    expect(reads).toEqual(['Privé/Secret.md']);
+    expect(r.text).toContain('sur 2 note(s)');
+    expect(reads).not.toContain('Privé/Secret.md');
   });
 
   it('sans verrou, tout est visible', async () => {

@@ -68,7 +68,7 @@ describe('resolveSkills', () => {
     const locked = await resolveSkills({ gateway, locked: ['Privé'], paths: ['Privé/Secret.md'], readFile: spy });
     expect(locked.block).toBe('');
     expect(locked.denied[0].relPath).toBe('Privé/Secret.md');
-    const outside = await resolveSkills({ gateway: { ...gateway, allowedFolders: ['Roman'] }, locked: [], paths: ['Skills/Relecture.md'], readFile: spy });
+    const outside = await resolveSkills({ gateway: { ...gateway, lockedFolders: ['Skills'] }, locked: [], paths: ['Skills/Relecture.md'], readFile: spy });
     expect(outside.denied).toHaveLength(1);
     const off = await resolveSkills({ gateway: { ...DEFAULT_AI_GATEWAY, enabled: false }, locked: [], paths: ['Skills/Relecture.md'], readFile: spy });
     expect(off.denied).toHaveLength(1);

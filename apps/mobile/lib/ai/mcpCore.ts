@@ -9,7 +9,7 @@
 //
 // Invariants du fichier :
 //   • CHAQUE chemin passe par decideAiAction / isVisibleToAi (aiPolicy.ts) :
-//     verrouillé, interne, hors dossiers autorisés ou action interdite →
+//     verrouillé, interne, dossier verrouillé ou action interdite →
 //     jamais listé, lu, cherché ni modifié.
 //   • Multi-coffres : si `resolveVault` est fourni, tout outil accepte un
 //     paramètre optionnel `vault` (id ou nom) et vérifie l'autorisation
@@ -49,6 +49,8 @@ import {
   RELAXED_NOTICE,
   relaxedWords,
   resolveLoosePath,
+  resolveParentFolderPath,
+  resolveVaultSegmentPath,
   shouldRelax,
   similarFolders,
   treeOf,
@@ -158,7 +160,8 @@ export type McpToolSchema = {
 
 const VAULT_PROP = {
   type: 'string',
-  description: 'Optionnel : nom ou identifiant du coffre autorisé (défaut : coffre actif s’il est autorisé). Voir list_vaults.',
+  description:
+    'Optionnel : laisse vide (ou omets ce paramètre) pour utiliser le coffre actif. Sinon, indique un nom ou identifiant retourné par list_vaults.',
 };
 
 export const MCP_TOOLS: McpToolSchema[] = [
@@ -528,9 +531,9 @@ export async function runVaultAiToolDetailed(
   const toEntries = (items: McpTraceEntry[]) => items.slice(0, TRACE_ENTRIES_MAX);
 
   // Outils d'index multi-coffres (tâches, calendrier, propriétés, occurrences, graphe).
-  const indexMap: Record<string, { fn?: (a: Record<string, unknown>) => Promise<string>; action: AiAction; requiresFullVault?: boolean }> = {
-    list_tasks: { fn: activeDeps.index?.listTasks, action: 'read', requiresFullVault: true },
-    list_events: { fn: activeDeps.index?.listEvents, action: 'read', requiresFullVault: true },
+  const indexMap: Record<string, { fn?: (a: Record<string, unknown>) => Promise<string>; action: AiAction }> = {
+    list_tasks: { fn: activeDeps.index?.listTasks, action: 'read' },
+    list_events: { fn: activeDeps.index?.listEvents, action: 'read' },
     list_properties: { fn: activeDeps.index?.listProperties, action: 'read' },
     list_occurrences: { fn: activeDeps.index?.listOccurrences, action: 'read' },
     graph_info: { fn: activeDeps.index?.graphInfo, action: 'read' },
@@ -543,11 +546,6 @@ export async function runVaultAiToolDetailed(
     if (d.decision !== 'allow') {
       log(spec.action, name, d.decision, d.reason);
       return denied(base, d.reason);
-    }
-    if (spec.requiresFullVault && settings.allowedFolders.length > 0) {
-      const reason = 'Indisponible lorsque des dossiers autorisés restreignent le coffre.';
-      log(spec.action, name, 'deny', reason);
-      return denied(base, reason);
     }
     const output = await spec.fn(args);
     const indexProof = output.trim() ? `${formatNumberFr(output.length)} car. consultés` : 'Aucune donnée';
@@ -584,27 +582,68 @@ export async function runVaultAiToolDetailed(
       return denied(base, reason);
     }
 
-    const d = decideAiAction(settings, locked, {
+    const preCheck = decideAiAction(settings, locked, {
       action,
       path: reqPath,
       ...(destPath !== undefined ? { destPath } : {}),
     }, targetVaultId);
 
+    if (preCheck.decision === 'deny') {
+      log(action, destPath ? `${reqPath} → ${destPath}` : reqPath, 'deny', preCheck.reason);
+      return denied(base, preCheck.reason);
+    }
+
+    // Résolution souple des chemins (emojis, préfixes numériques, casse, accents)
+    // AVANT re-vérification stricte des verrous et dossiers verrouillés.
+    let resolvedPath = reqPath;
+    let resolvedDestPath = destPath;
+    const allFilesForWrite = await activeDeps.listFiles().catch(() => [] as string[]);
+    if (allFilesForWrite.length > 0) {
+      if (name === 'create_file') {
+        const parentResolved = resolveParentFolderPath(reqPath, allFilesForWrite);
+        if (parentResolved) resolvedPath = parentResolved;
+      } else {
+        if (!allFilesForWrite.includes(reqPath)) {
+          const segMatch = resolveVaultSegmentPath(reqPath, allFilesForWrite, 'file').match;
+          if (segMatch) resolvedPath = segMatch;
+        }
+        if (name === 'move_file' && destPath) {
+          const destParentResolved = resolveParentFolderPath(destPath, allFilesForWrite);
+          if (destParentResolved) resolvedDestPath = destParentResolved;
+        }
+      }
+    }
+
+    const d =
+      resolvedPath !== reqPath || resolvedDestPath !== destPath
+        ? decideAiAction(settings, locked, {
+            action,
+            path: resolvedPath,
+            ...(resolvedDestPath !== undefined ? { destPath: resolvedDestPath } : {}),
+          }, targetVaultId)
+        : preCheck;
+
+    const writeBase: McpTrace = {
+      ...base,
+      path: resolvedPath,
+      ...(resolvedPath !== reqPath ? { correctedFrom: reqPath } : {}),
+    };
+
     if (d.decision === 'deny') {
-      log(action, destPath ? `${reqPath} → ${destPath}` : reqPath, 'deny', d.reason);
-      return denied(base, d.reason);
+      log(action, resolvedDestPath ? `${resolvedPath} → ${resolvedDestPath}` : resolvedPath, 'deny', d.reason);
+      return denied(writeBase, d.reason);
     }
 
     const rawMode = str(args.mode);
     const editMode: AiEditMode = rawMode === 'append' || rawMode === 'prepend' ? rawMode : 'replace';
     const operation: AiWriteOperation =
       name === 'create_file'
-        ? { kind: 'create', path: reqPath, content: args.content as string }
+        ? { kind: 'create', path: resolvedPath, content: args.content as string }
         : name === 'edit_file'
-          ? { kind: 'edit', path: reqPath, content: args.content as string, mode: editMode }
+          ? { kind: 'edit', path: resolvedPath, content: args.content as string, mode: editMode }
           : name === 'move_file'
-            ? { kind: 'move', path: reqPath, destPath: destPath ?? '' }
-            : { kind: 'delete', path: reqPath };
+            ? { kind: 'move', path: resolvedPath, destPath: resolvedDestPath ?? '' }
+            : { kind: 'delete', path: resolvedPath };
 
     const useInline = Boolean(options?.inlineConfirm ?? activeDeps.inlineConfirm);
     const isConfirmed = Boolean(options?.confirmed ?? activeDeps.confirmed);
@@ -616,19 +655,19 @@ export async function runVaultAiToolDetailed(
           tool: name,
           vaultId: targetVaultId,
           vaultName: targetVaultName ?? 'Coffre actif',
-          path: reqPath,
-          ...(destPath ? { destPath } : {}),
+          path: resolvedPath,
+          ...(resolvedDestPath ? { destPath: resolvedDestPath } : {}),
           preview: buildWritePreview(operation),
           reason: d.reason,
         };
         return {
           result: text(`⏳ Confirmation requise : ${d.reason}`),
-          trace: { ...base, confirmationNeeded: confirmReq },
+          trace: { ...writeBase, confirmationNeeded: confirmReq },
         };
       }
       if (!activeDeps.queueWrite) {
-        log(action, reqPath, 'ask', d.reason);
-        return denied(base, d.reason);
+        log(action, resolvedPath, 'ask', d.reason);
+        return denied(writeBase, d.reason);
       }
       const pending = await activeDeps.queueWrite(operation, {
         vaultId: targetVaultId,
@@ -636,22 +675,22 @@ export async function runVaultAiToolDetailed(
         client: activeDeps.client,
         source: activeDeps.source,
       });
-      log(action, destPath ? `${reqPath} → ${destPath}` : reqPath, 'ask', `En attente de confirmation (${pending.id}).`, `En attente de confirmation (#${pending.id})`);
+      log(action, resolvedDestPath ? `${resolvedPath} → ${resolvedDestPath}` : resolvedPath, 'ask', `En attente de confirmation (${pending.id}).`, `En attente de confirmation (#${pending.id})`);
       return {
         result: text(
           `⏳ Confirmation requise (demande #${pending.id}) dans le coffre « ${pending.vaultName} ».\n` +
             `${pending.preview}\n` +
             `L’utilisatrice peut Accepter ou Refuser cette modification dans Paramètres → 🤖 IA / Passerelle.`,
         ),
-        trace: { ...base, pendingId: pending.id },
+        trace: { ...writeBase, pendingId: pending.id },
       };
     }
 
     // d.decision === 'allow'
     if (!activeDeps.write) {
       const reason = 'Écriture indisponible dans ce contexte.';
-      log(action, reqPath, 'deny', reason);
-      return denied(base, reason);
+      log(action, resolvedPath, 'deny', reason);
+      return denied(writeBase, reason);
     }
     try {
       if (operation.kind === 'create') await activeDeps.write.createFile(operation.path, operation.content);
@@ -660,8 +699,8 @@ export async function runVaultAiToolDetailed(
       else await activeDeps.write.deleteFile(operation.path);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      log(action, reqPath, 'error', `Échec : ${msg}`, `Erreur : ${msg.slice(0, 120)}`);
-      return { result: text(`Erreur d’écriture : ${msg}`, true), trace: base };
+      log(action, resolvedPath, 'error', `Échec : ${msg}`, `Erreur : ${msg.slice(0, 120)}`);
+      return { result: text(`Erreur d’écriture : ${msg}`, true), trace: writeBase };
     }
     const summary =
       operation.kind === 'create'
@@ -683,8 +722,8 @@ export async function runVaultAiToolDetailed(
           : operation.kind === 'move'
             ? `Déplacé vers ${operation.destPath}`
             : 'Déplacé vers la corbeille';
-    log(action, destPath ? `${reqPath} → ${destPath}` : reqPath, 'allow', summary, writeProof);
-    return { result: text(`✅ ${summary}`), trace: base };
+    log(action, resolvedDestPath ? `${resolvedPath} → ${resolvedDestPath}` : resolvedPath, 'allow', summary, writeProof);
+    return { result: text(`✅ ${summary}`), trace: writeBase };
   }
 
   if (name === 'list_files' || name === 'search') {
@@ -722,7 +761,20 @@ export async function runVaultAiToolDetailed(
       return { result: text(trace.relaxed ? `${RELAXED_NOTICE}\n${body}` : body), trace };
     }
     const everything = await activeDeps.listFiles();
-    const under = everything.filter((p) => isUnderFolder(folder, p));
+    let effectiveFolder = folder;
+    let under = everything.filter((p) => isUnderFolder(effectiveFolder, p));
+    if (name === 'list_files' && folder.trim() && under.length === 0) {
+      const segRes = resolveVaultSegmentPath(folder, everything, 'folder');
+      if (segRes.match) {
+        const resolvedDecision = decideAiAction(settings, locked, { action: 'read', path: segRes.match }, targetVaultId);
+        if (resolvedDecision.decision !== 'allow') {
+          log('read', segRes.match, resolvedDecision.decision, resolvedDecision.reason);
+          return denied({ ...base, path: segRes.match, correctedFrom: normalizeFolderArg(folder) }, resolvedDecision.reason);
+        }
+        effectiveFolder = segRes.match;
+        under = everything.filter((p) => isUnderFolder(effectiveFolder, p));
+      }
+    }
     const visible = under.filter((p) => isVisibleToAi(settings, locked, p)).sort();
     if (name === 'list_files') {
       const limitArg = Math.floor(Number(args.limit));
@@ -730,11 +782,11 @@ export async function runVaultAiToolDetailed(
       const depthArg = Math.floor(Number(args.depth));
       const depth = depthArg >= 1 ? Math.min(MAX_TREE_DEPTH, depthArg) : activeDeps.listDepthDefault;
       const hidden = under.length - visible.length;
-      const folderKey = foldLoose(normalizeFolderArg(folder));
+      const folderKey = foldLoose(normalizeFolderArg(effectiveFolder));
       const isFileArg = visible.length === 1 && foldLoose(visible[0]) === folderKey;
       if ((visible.length === 0 || isFileArg) && folder.trim()) {
         const all = everything.filter((p) => isVisibleToAi(settings, locked, p));
-        const asFile = resolveLoosePath(folder, all).match;
+        const asFile = resolveVaultSegmentPath(folder, all, 'file').match ?? resolveLoosePath(folder, all).match;
         if (asFile) {
           log('read', label, 'allow', 'Chemin d’une note, pas d’un dossier.');
           return {
@@ -754,9 +806,10 @@ export async function runVaultAiToolDetailed(
         };
       }
       const askedFolder = normalizeFolderArg(folder);
-      const segCount = askedFolder.split('/').filter(Boolean).length;
+      const normEffective = normalizeFolderArg(effectiveFolder);
+      const segCount = normEffective.split('/').filter(Boolean).length;
       const prefixes = new Set(visible.map((p) => p.split('/').slice(0, segCount).join('/')));
-      const realFolder = segCount > 0 && prefixes.size === 1 ? [...prefixes][0] : askedFolder;
+      const realFolder = segCount > 0 && prefixes.size === 1 ? [...prefixes][0] : normEffective;
       const baseReal: McpTrace = { ...base, path: realFolder, ...(realFolder !== askedFolder ? { correctedFrom: askedFolder } : {}) };
       log('read', realFolder, 'allow', `${visible.length} fichier(s) listé(s).`, `${visible.length} élément${visible.length > 1 ? 's' : ''} listé${visible.length > 1 ? 's' : ''}`);
       if (depth !== undefined) {
@@ -883,11 +936,35 @@ export async function runVaultAiToolDetailed(
       content = null;
     }
     if (content === null) {
-      const visibleFiles = (await activeDeps.listFiles()).filter((p) => isVisibleToAi(settings, locked, p));
-      const { match, near } = resolveLoosePath(asked, visibleFiles);
+      const allFiles = await activeDeps.listFiles();
+      const segRes = resolveVaultSegmentPath(asked, allFiles, 'file');
+      const visibleFiles = allFiles.filter((p) => isVisibleToAi(settings, locked, p));
+      const looseRes = segRes.match || segRes.ambiguous ? { match: undefined, near: [] as string[] } : resolveLoosePath(asked, visibleFiles);
+      const match = segRes.match ?? looseRes.match;
+      const near = looseRes.near;
       if (match) {
         const again = decideAiAction(settings, locked, { action: 'read', path: match }, targetVaultId);
-        if (again.decision === 'deny' || (again.decision === 'ask' && !(useInline && isConfirmed))) {
+        if (again.decision === 'deny') {
+          log('read', match, 'deny', again.reason);
+          return denied({ tool: name, path: match, correctedFrom: asked }, again.reason);
+        }
+        if (again.decision === 'ask' && !(useInline && isConfirmed)) {
+          if (useInline) {
+            const confirmReq: AiInlineConfirmRequest = {
+              id: `cf_${Date.now().toString(36)}_${Math.floor(Math.random() * 1e6).toString(36)}`,
+              action: 'read',
+              tool: name,
+              vaultId: targetVaultId,
+              vaultName: targetVaultName ?? 'Coffre actif',
+              path: match,
+              preview: `Ouverture du fichier « ${match} »`,
+              reason: again.reason,
+            };
+            return {
+              result: text(`⏳ Confirmation requise : ${again.reason}`),
+              trace: { ...base, path: match, correctedFrom: asked, confirmationNeeded: confirmReq },
+            };
+          }
           log('read', match, again.decision, again.reason);
           return denied({ tool: name, path: match, correctedFrom: asked }, again.reason);
         }

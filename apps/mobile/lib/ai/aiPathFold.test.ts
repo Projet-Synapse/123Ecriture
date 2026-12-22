@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { foldPathKey, isAiLocked, isDirectlyLocked, lockingPath, normalizeLockedPaths, toggleAiLock } from './aiLock';
-import { allowedFoldersHint, decideAiAction, DEFAULT_AI_GATEWAY, isVisibleToAi, type AiGatewaySettings, type AiJournalEntry } from './aiPolicy';
+import { decideAiAction, DEFAULT_AI_GATEWAY, isVisibleToAi, type AiGatewaySettings, type AiJournalEntry } from './aiPolicy';
 import { denialKind, runVaultAiToolDetailed, type McpDeps } from './mcpCore';
 import { foldLoose, resolveLoosePath } from './vaultQuery';
 
@@ -40,7 +40,6 @@ function setup(settings: AiGatewaySettings, locked: string[] = [], files: Record
   return { deps, journal };
 }
 const out = (run: Awaited<ReturnType<typeof runVaultAiToolDetailed>>) => run.result.content.map((c) => c.text).join('\n');
-const ALLOWED = [BASE, HOMME, '1. 👁️ L’ENCHANTERESSE'];
 
 describe('foldPathKey / verrous : graphies équivalentes', () => {
   it('ignore U+FE0F, U+FE0E, NFC/NFD, casse et apostrophes typographiques', () => {
@@ -65,22 +64,25 @@ describe('foldPathKey / verrous : graphies équivalentes', () => {
   });
 });
 
-describe('decideAiAction : dossiers autorisés', () => {
-  const s = gw({ allowedFolders: ALLOWED });
-  it('F1 / F2 : variantes d’écriture d’un dossier autorisé acceptées', () => {
+describe('decideAiAction : dossiers verrouillés (liste noire)', () => {
+  const s = gw({ lockedFolders: ['Hors liste', 'Privé'] });
+  it('F1 / F2 : tout dossier non verrouillé est accessible', () => {
     expect(decideAiAction(s, [], { action: 'read', path: '0. ⚙ BASE/Règles.md' }).decision).toBe('allow');
     expect(decideAiAction(s, [], { action: 'read', path: '2. 🧑 L’HOMME VOLANT/Intrigue.md' }).decision).toBe('allow');
     expect(decideAiAction(s, [], { action: 'read', path: "1. 👁 L'ENCHANTERESSE/Lieux.md" }).decision).toBe('allow');
   });
-  it('rien de plus n’est autorisé : préfixe sans frontière, autre emoji, accents, autre dossier', () => {
-    for (const path of ['0. ⚙️ BASEMENT/x.md', '2. 🧑 L’HOMME VOLANTS/x.md', '0. 🛠 BASE/x.md', 'Hors liste/x.md', 'Privé/journal.md', '1. L’ENCHANTERESSE/x.md']) {
-      expect(decideAiAction(s, [], { action: 'read', path }).decision, path).toBe('deny');
+  it('un dossier verrouillé bloque lui-même et ses sous-dossiers sous toutes les variantes', () => {
+    const sLock = gw({ lockedFolders: [BASE, HOMME + '/Secret'] });
+    for (const path of ['0. ⚙ BASE/Règles.md', '0. ⚙️ BASE/Sous/a.md', HOMME + '/Secret/Plan.md', '2. 🧑 L’HOMME VOLANT/secret/Plan.md']) {
+      const d = decideAiAction(sLock, [], { action: 'read', path });
+      expect(d.decision, path).toBe('deny');
+      expect(d.reason).toMatch(/verrouillé/);
+      expect(denialKind(d.reason)).toBe('locked');
     }
-    // accents et ZWJ ne sont PAS repliés par la politique
-    expect(decideAiAction(gw({ allowedFolders: ['Privé'] }), [], { action: 'read', path: 'Prive/x.md' }).decision).toBe('deny');
-    expect(decideAiAction(gw({ allowedFolders: ['👩‍💻 Dev'] }), [], { action: 'read', path: '👩💻 Dev/x.md' }).decision).toBe('deny');
+    // frontière de segment respectée
+    expect(decideAiAction(sLock, [], { action: 'read', path: '0. ⚙️ BASEMENT/x.md' }).decision).toBe('allow');
   });
-  it('un verrou l’emporte toujours, sous toutes les graphies, même dans un dossier autorisé', () => {
+  it('un verrou 🔒 l’emporte toujours, sous toutes les graphies', () => {
     const locked = [HOMME + '/Secret'];
     for (const path of [HOMME + '/Secret/Plan.md', '2. 🧑 L’HOMME VOLANT/secret/Plan.md', '2. 🧑\uFE0F L’HOMME VOLANT/Secret\uFE0F/Plan.md']) {
       const d = decideAiAction(s, locked, { action: 'read', path });
@@ -98,44 +100,8 @@ describe('decideAiAction : dossiers autorisés', () => {
   });
 });
 
-describe('refus « hors des dossiers autorisés » : liste des dossiers autorisés', () => {
-  it('liste les dossiers autorisés', () => {
-    const d = decideAiAction(gw({ allowedFolders: ALLOWED }), [], { action: 'read', path: 'Hors liste/x.md' });
-    expect(d.reason).toContain('est hors des dossiers autorisés.');
-    for (const f of ALLOWED) expect(d.reason).toContain('« ' + f + ' »');
-    expect(denialKind(d.reason)).toBe('outside');
-  });
-  it('ne cite jamais un dossier verrouillé, ni rien qui soit dedans', () => {
-    const settings = gw({ allowedFolders: ['Ouvert', 'Coffre fermé', 'Zone/Dedans'] });
-    const locked = ['Coffre fermé', 'Zone'];
-    const d = decideAiAction(settings, locked, { action: 'read', path: 'Ailleurs/x.md' });
-    expect(d.decision).toBe('deny');
-    expect(d.reason).toContain('« Ouvert »');
-    expect(d.reason).not.toContain('Coffre fermé');
-    expect(d.reason).not.toContain('Zone');
-    // un verrou à l'intérieur d'un dossier autorisé n'apparaît pas non plus
-    const d2 = decideAiAction(gw({ allowedFolders: ['A'] }), ['A/Secret'], { action: 'read', path: 'Z/x.md' });
-    expect(d2.reason).toContain('« A »');
-    expect(d2.reason).not.toContain('Secret');
-    // tout est verrouillé : aucune liste
-    expect(allowedFoldersHint(gw({ allowedFolders: ['A'] }), ['A'])).toBe('');
-  });
-  it('un refus pour verrou ne liste pas les dossiers autorisés et reste « locked »', () => {
-    const d = decideAiAction(gw({ allowedFolders: ['A'] }), ['A/Secret'], { action: 'read', path: 'A/Secret/x.md' });
-    expect(d.reason).toMatch(/verrouillé/);
-    expect(d.reason).not.toMatch(/Dossiers autorisés/);
-    expect(denialKind(d.reason)).toBe('locked');
-  });
-  it('la liste est bornée, et un nom de dossier contenant « verrouillé » ne change pas le type du refus', () => {
-    const many = Array.from({ length: 30 }, (_, n) => 'D' + n);
-    expect(allowedFoldersHint(gw({ allowedFolders: many }), [])).toContain('(+18)');
-    const d = decideAiAction(gw({ allowedFolders: ['Zone verrouillée'] }), [], { action: 'read', path: 'X/y.md' });
-    expect(denialKind(d.reason)).toBe('outside');
-  });
-});
-
 describe('outils : le chemin réel du coffre, jamais celui écrit par l’IA', () => {
-  const settings = gw({ allowedFolders: ALLOWED });
+  const settings = gw({ lockedFolders: ['Hors liste', 'Privé', 'Privé-bis'] });
 
   it('F1 list_files « 0. ⚙ BASE » (sans U+FE0F) : autorisé, chemin réel dans le journal, la trace et la liste', async () => {
     const { deps, journal } = setup(settings);
@@ -161,16 +127,14 @@ describe('outils : le chemin réel du coffre, jamais celui écrit par l’IA', (
     expect(out(run)).toBe('CONTENU-ENCHANTERESSE');
     expect(run.trace.path).toBe('1. 👁️ L’ENCHANTERESSE/Lieux.md');
   });
-  it('un refus « hors des dossiers autorisés » liste les dossiers autorisés (pour se corriger)', async () => {
+  it('un refus pour dossier verrouillé ne révèle pas la liste des dossiers verrouillés', async () => {
     const { deps } = setup(settings);
     const run = await runVaultAiToolDetailed('read_file', { path: 'Hors liste/x.md' }, deps);
     expect(run.result.isError).toBe(true);
-    expect(run.trace.denied?.kind).toBe('outside');
-    expect(out(run)).toContain('« ' + BASE + ' »');
+    expect(run.trace.denied?.kind).toBe('locked');
     expect(out(run)).not.toContain('CONTENU-HORS-LISTE');
     const list = await runVaultAiToolDetailed('list_files', { folder: 'Hors liste' }, deps);
-    expect(list.trace.denied?.kind).toBe('outside');
-    expect(out(list)).toContain('Dossiers autorisés');
+    expect(list.trace.denied?.kind).toBe('locked');
   });
 
   // Non-régression de sécurité : la normalisation ne rend rien accessible.

@@ -270,9 +270,7 @@ export function toolUnavailableReason(unit: AiToolUnit, chat: AiChatSettings, ga
   if (unit.group === 'source' && (chat.disabledSources ?? []).includes(unit.id as 'tasks' | 'calendar' | 'graph')) {
     return 'Désactivée dans Paramètres → 🤖 IA / Passerelle.';
   }
-  if (unit.group === 'source' && gateway.allowedFolders.length > 0 && unit.id !== 'graph') {
-    return 'Fermée dès que des dossiers autorisés sont définis.';
-  }
+
   return null;
 }
 

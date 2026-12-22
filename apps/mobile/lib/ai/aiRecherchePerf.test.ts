@@ -71,7 +71,7 @@ describe('outil search de l’Assistant — grand coffre (3 000 notes)', () => {
     expect(lockedReads).toEqual([]);
 
     const allowedOnly = createAiVaultSearch(
-      async () => ({ settings: { ...enabled, allowedFolders: ['Dossier-inexistant'] }, locked: [] }),
+      async () => ({ settings: { ...enabled, lockedFolders: tree.map((n) => n.relPath) }, locked: [] }),
       source,
     );
     expect(await allowedOnly('dragon', 10)).toEqual([]);

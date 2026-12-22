@@ -115,8 +115,8 @@ describe('disponibilité', () => {
     expect(toolUnavailableReason(unit('search'), DEFAULT_AI_CHAT, { ...gateway, permissions: { ...gateway.permissions, search: 'ask' } })).toMatch(/Chercher/);
     expect(toolUnavailableReason(unit('read_file'), DEFAULT_AI_CHAT, { ...gateway, permissions: { ...gateway.permissions, read: 'deny' } })).toMatch(/Lire/);
     expect(toolUnavailableReason(unit('read_file'), DEFAULT_AI_CHAT, { ...DEFAULT_AI_GATEWAY, enabled: false })).toMatch(/désactivée/);
-    expect(toolUnavailableReason(unit('tasks'), DEFAULT_AI_CHAT, { ...gateway, allowedFolders: ['Roman'] })).toMatch(/dossiers autorisés/);
-    expect(toolUnavailableReason(unit('graph'), DEFAULT_AI_CHAT, { ...gateway, allowedFolders: ['Roman'] })).toBeNull();
+    expect(toolUnavailableReason(unit('tasks'), DEFAULT_AI_CHAT, { ...gateway, lockedFolders: ['Privé'] })).toBeNull();
+    expect(toolUnavailableReason(unit('graph'), DEFAULT_AI_CHAT, { ...gateway, lockedFolders: ['Privé'] })).toBeNull();
     expect(toolUnavailableReason(unit('read_file'), DEFAULT_AI_CHAT, gateway)).toBeNull();
   });
 });

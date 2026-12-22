@@ -4,7 +4,7 @@ import { useColorScheme } from 'react-native';
 import { DEFAULT_CANVAS_TOOLBAR_ORDER } from '../lib/editor/canvasToolbarActions';
 import { remapPathsAfterRename } from '../lib/notes/renameTarget';
 import { normalizeLockedPaths, remapAiLocks, toggleAiLock as toggleAiLockPure } from '../lib/ai/aiLock';
-import { normalizeAiGateway, type AiGatewaySettings } from '../lib/ai/aiPolicy';
+import { normalizeAiGateway, remapGatewayFolderPaths, type AiGatewaySettings } from '../lib/ai/aiPolicy';
 import { normalizeAiChat, type AiChatSettings } from '../lib/ai/aiSettings';
 import { DEFAULT_CHART_TOOLBAR_ORDER } from '../lib/editor/chartToolbarActions';
 import { normalizeGraphGroups, type GraphGroup } from '../lib/graph/graphGroups';
@@ -568,18 +568,40 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     (relPath: string) => setAiLockedPaths(toggleAiLockPure(aiLockedRef.current, relPath)),
     [setAiLockedPaths],
   );
-  const remapAiLocksAfterPathChange = useCallback(
-    (oldRelPath: string, newRelPath: string) => {
-      const current = aiLockedRef.current;
-      const next = remapAiLocks(current, oldRelPath, newRelPath);
-      return next === current ? Promise.resolve() : setAiLockedPaths([...next]);
+  const aiGatewayRef = useRef<AiGatewaySettings>(normalizeAiGateway(preferences.aiGateway));
+  useEffect(() => {
+    aiGatewayRef.current = normalizeAiGateway(preferences.aiGateway);
+  }, [preferences.aiGateway]);
+  const setAiGateway = useCallback(
+    (settings: AiGatewaySettings) => {
+      const next = normalizeAiGateway(settings);
+      aiGatewayRef.current = next;
+      return persist({ aiGateway: next });
     },
-    [setAiLockedPaths],
+    [persist],
   );
 
-  const setAiGateway = useCallback(
-    (settings: AiGatewaySettings) => persist({ aiGateway: normalizeAiGateway(settings) }),
-    [persist],
+  const remapAiLocksAfterPathChange = useCallback(
+    (oldRelPath: string, newRelPath: string) => {
+      const currentLocks = aiLockedRef.current;
+      const nextLocks = remapAiLocks(currentLocks, oldRelPath, newRelPath);
+      const locksChanged = nextLocks !== currentLocks;
+      const currentGw = aiGatewayRef.current;
+      const nextGw = remapGatewayFolderPaths(currentGw, oldRelPath, newRelPath, activeVaultId);
+      const gwChanged = nextGw !== currentGw;
+      if (!locksChanged && !gwChanged) return Promise.resolve();
+      const patch: Partial<Preferences> = {};
+      if (locksChanged) {
+        aiLockedRef.current = [...nextLocks];
+        patch.aiLockedPaths = [...nextLocks];
+      }
+      if (gwChanged) {
+        aiGatewayRef.current = nextGw;
+        patch.aiGateway = nextGw;
+      }
+      return persist(patch);
+    },
+    [activeVaultId, persist],
   );
   const setAiChat = useCallback(
     (settings: AiChatSettings) => persist({ aiChat: normalizeAiChat(settings) }),

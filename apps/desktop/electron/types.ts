@@ -290,7 +290,7 @@ export interface Preferences {
   aiGateway?: {
     enabled: boolean;
     permissions: Record<'read' | 'search' | 'create' | 'edit' | 'move' | 'delete' | 'template' | 'format', 'deny' | 'ask' | 'allow'>;
-    allowedFolders: string[];
+    lockedFolders: string[];
     allowedVaultIds?: string[];
     lanEnabled?: boolean;
     lanAllowedIps?: string[];

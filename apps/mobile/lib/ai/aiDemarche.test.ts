@@ -107,10 +107,10 @@ describe('list_files en arborescence (depth)', () => {
     expect(journal.at(-1)).toMatchObject({ decision: 'deny' });
   });
 
-  it('un dossier hors des dossiers autorisés est refusé comme tel', async () => {
-    const { deps } = vault({ settings: { ...enabled, allowedFolders: ['L’homme volant'] }, assistant: true });
+  it('un dossier verrouillé dans la passerelle est refusé comme verrouillé', async () => {
+    const { deps } = vault({ settings: { ...enabled, lockedFolders: ['Autre'] }, assistant: true });
     const run = await runVaultAiToolDetailed('list_files', { folder: 'Autre' }, deps);
-    expect(run.trace.denied?.kind).toBe('outside');
+    expect(run.trace.denied?.kind).toBe('locked');
   });
 
   it('dit qu’un chemin de NOTE n’est pas un dossier (au lieu de « introuvable » en boucle)', async () => {
@@ -422,17 +422,17 @@ describe('démarche : chemins exacts, listes dépliables, refus', () => {
     expect(parseStoredProcess(JSON.parse(stored))?.steps).toEqual(result.process?.steps);
   });
 
-  it('montre les refus : verrouillé, hors dossiers autorisés', async () => {
+  it('montre les refus : verrouillé et dossier verrouillé', async () => {
     const locked = vault({ locked: ['Privé'], assistant: true });
-    const outside = vault({ settings: { ...enabled, allowedFolders: ['L’homme volant'] }, assistant: true });
+    const lockedFolder = vault({ settings: { ...enabled, lockedFolders: ['Autre'] }, assistant: true });
     const { http } = fakeServer([() => toolCall('read_file', { path: 'Privé/journal.md' }), () => say('Non.')]);
     const a = await runTurn(http, locked.deps);
     expect(a.process?.steps[0]).toMatchObject({ status: 'denied', denial: 'locked', label: '📄 Lecture : Privé/journal.md → refusé' });
-    expect(a.process?.steps[0].detail).toBe('🔒 verrouillé pour l’IA');
+
     const { http: http2 } = fakeServer([() => toolCall('list_files', { folder: 'Autre' }), () => say('Non.')]);
-    const b = await runTurn(http2, outside.deps);
-    expect(b.process?.steps[0]).toMatchObject({ status: 'denied', denial: 'outside' });
-    expect(b.process?.steps[0].detail).toBe('⛔ hors des dossiers autorisés');
+    const b = await runTurn(http2, lockedFolder.deps);
+    expect(b.process?.steps[0]).toMatchObject({ status: 'denied', denial: 'locked' });
+    expect(b.process?.steps[0].detail).toBe('🔒 verrouillé pour l’IA');
     expect(JSON.stringify(a.process)).not.toContain('SECRET');
   });
 
