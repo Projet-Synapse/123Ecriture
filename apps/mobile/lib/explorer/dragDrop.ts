@@ -46,6 +46,7 @@ export const SIBLING_FOLDER_BOTTOM_RATIO = 0.75;
 export const AUTO_EXPAND_DELAY_MS = 600;
 export const AUTO_SCROLL_EDGE_PX = 40;
 export const AUTO_SCROLL_MAX_SPEED_PX = 12;
+export const EXPLORER_ROW_HEIGHT = 32;
 
 /**
  * Construit un index `relPath → VaultTreeNode` pour un accès O(1) pendant
@@ -424,4 +425,64 @@ export function applyOptimisticReorder(
 
   const nextTree = visit(tree);
   return updated ? nextTree : null;
+}
+
+export type ExplorerRowCursor = 'pointer' | 'grabbing';
+
+/**
+ * Curseur d'une ligne de l'explorateur :
+ *   • Au repos / simple survol / sélection : `pointer` (jamais `grab`).
+ *   • Pendant un déplacement réel (`dragstart` → `drop`/`dragend`) : `grabbing`.
+ */
+export function resolveExplorerRowCursor(params: {
+  isDraggingRow: boolean;
+  isTreeDragging: boolean;
+}): ExplorerRowCursor {
+  return params.isDraggingRow || params.isTreeDragging ? 'grabbing' : 'pointer';
+}
+
+export type SiblingDropSlot = {
+  /** Index d'interstice dans `siblings` (de `0` avant le 1er élément à `siblings.length` après le dernier). */
+  index: number;
+  /** Cible d'insertion canonique (`above` ou `below`) associée à cet interstice. */
+  insertion: DragInsertion;
+};
+
+/**
+ * Détermine quel interstice visuel ouvrir entre deux éléments frères pendant
+ * un glissement fluide. Retourne `null` si l'insertion cible un autre dossier,
+ * un dépôt `inside` (dans un dossier), ou un emplacement no-op adjacent à
+ * l'élément déjà glissé.
+ */
+export function resolveSiblingDropSlot(params: {
+  siblings: readonly VaultTreeNode[];
+  draggingRelPath: string | null | undefined;
+  dragOverInsertion: DragInsertion | null | undefined;
+}): SiblingDropSlot | null {
+  const { siblings, draggingRelPath, dragOverInsertion } = params;
+  if (!draggingRelPath || !dragOverInsertion || dragOverInsertion.edge === 'inside') {
+    return null;
+  }
+
+  const targetIndex = siblings.findIndex((node) => node.relPath === dragOverInsertion.relPath);
+  if (targetIndex === -1) return null;
+
+  const slotIndex = dragOverInsertion.edge === 'above' ? targetIndex : targetIndex + 1;
+  const draggedIndex = siblings.findIndex((node) => node.relPath === draggingRelPath);
+  if (draggedIndex !== -1 && (slotIndex === draggedIndex || slotIndex === draggedIndex + 1)) {
+    return null;
+  }
+
+  return {
+    index: slotIndex,
+    insertion: dragOverInsertion,
+  };
+}
+
+/**
+ * Hauteur en pixels de l'interstice animé entre deux lignes voisines.
+ */
+export function computeSiblingSlotGapPx(isActiveSlot: boolean, rowHeight = EXPLORER_ROW_HEIGHT): number {
+  if (!isActiveSlot || rowHeight <= 0) return 0;
+  return rowHeight;
 }

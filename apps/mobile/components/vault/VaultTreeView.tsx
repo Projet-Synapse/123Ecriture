@@ -7,7 +7,14 @@ import { ChevronIcon, FolderOpenIcon, FolderClosedIcon, NoteIconByKind } from '.
 import { ExplorerHoverHost } from './ExplorerHoverHost';
 import { TREE_ICON_SIZE } from '../../lib/ui/iconBox';
 import { isAiLocked, isDirectlyLocked } from '../../lib/ai/aiLock';
-import { isSameDragInsertion, type DragInsertion } from '../../lib/explorer/dragDrop';
+import { findNodeByPath } from '../../lib/notes/vaultTree';
+import {
+  computeSiblingSlotGapPx,
+  isSameDragInsertion,
+  resolveExplorerRowCursor,
+  resolveSiblingDropSlot,
+  type DragInsertion,
+} from '../../lib/explorer/dragDrop';
 import { isPathCut, type ExplorerClipboard } from '../../lib/explorer/clipboard';
 
 // ✒️ 123ECRITURE — components/vault/VaultTreeView.tsx — l'arborescence du coffre
@@ -53,6 +60,11 @@ export const DraggablePressable = Pressable as unknown as ComponentType<
   ComponentProps<typeof Pressable> & { draggable?: boolean }
 >;
 
+type DropSlotViewProps = ComponentProps<typeof View> & {
+  dataSet?: { dropSlot?: string; dropRelpath?: string; dropEdge?: string };
+};
+const DropSlotView = View as unknown as ComponentType<DropSlotViewProps>;
+
 //////// 2. Le rendu récursif de l'arborescence //////////////////////////////////////////
 
 export type RenameState = {
@@ -95,6 +107,8 @@ type Props = {
   draggingRelPath?: string | null;
   dragOverInsertion?: DragInsertion | null;
   dragEnabled?: boolean;
+  /** Nœud en cours de glissement (résolu une fois à la racine pour l'aperçu dans l'interstice). */
+  draggingNode?: VaultTreeNode | null;
   // Maintien de doigt (natif) — l'équivalent tactile du clic droit desktop
   // (menu contextuel, voir NotesScreen.showContextMenuFor).
   onNodeLongPress?: (node: VaultTreeNode) => void;
@@ -112,6 +126,7 @@ type RowProps = {
   isFolderActive: boolean;
   isCollapsed: boolean;
   isDragging: boolean;
+  isTreeDragging: boolean;
   isDropInsideTarget: boolean;
   isSelected: boolean;
   isCut: boolean;
@@ -135,6 +150,7 @@ function vaultTreeRowPropsAreEqual(prev: RowProps, next: RowProps): boolean {
     prev.isFolderActive === next.isFolderActive &&
     prev.isCollapsed === next.isCollapsed &&
     prev.isDragging === next.isDragging &&
+    prev.isTreeDragging === next.isTreeDragging &&
     prev.isDropInsideTarget === next.isDropInsideTarget &&
     prev.isSelected === next.isSelected &&
     prev.isCut === next.isCut &&
@@ -156,6 +172,7 @@ const VaultTreeRow = memo(function VaultTreeRowImpl({
   isFolderActive,
   isCollapsed,
   isDragging,
+  isTreeDragging,
   isDropInsideTarget,
   isSelected,
   isCut,
@@ -192,12 +209,17 @@ const VaultTreeRow = memo(function VaultTreeRowImpl({
       dataSet={{ relpath: node.relPath }}
       style={[
         styles.row,
+        { cursor: resolveExplorerRowCursor({ isDraggingRow: isDragging, isTreeDragging }) as 'pointer' },
         isActiveNote && { backgroundColor: ex.activeRow },
         isFolderActive && { backgroundColor: ex.activeRow },
-        !isRenaming && dragEnabled && styles.rowDraggable,
         isDragging && styles.rowDragging,
         isCut && !isDragging && styles.rowCut,
-        isDropInsideTarget && { backgroundColor: ex.selectedRow, borderRadius: 6 },
+        isDropInsideTarget && {
+          backgroundColor: ex.selectedRow,
+          borderRadius: 6,
+          borderWidth: 1,
+          borderColor: theme.accent,
+        },
         isSelected && { backgroundColor: ex.selectedRow },
       ]}
     >
@@ -259,6 +281,63 @@ const VaultTreeRow = memo(function VaultTreeRowImpl({
   );
 }, vaultTreeRowPropsAreEqual);
 
+type SiblingDropSlotProps = {
+  isActive: boolean;
+  insertion: DragInsertion | null;
+  draggingNode: VaultTreeNode | null;
+  depth: number;
+  theme: Theme;
+  ex: ExplorerColors;
+};
+
+function SiblingDropSlot({ isActive, insertion, draggingNode, depth, theme, ex }: SiblingDropSlotProps) {
+  const gapHeight = computeSiblingSlotGapPx(isActive);
+  const dataSet: { dropSlot: string; dropRelpath?: string; dropEdge?: string } = isActive && insertion
+    ? { dropSlot: '1', dropRelpath: insertion.relPath, dropEdge: insertion.edge }
+    : { dropSlot: '1' };
+
+  return (
+    <DropSlotView
+      dataSet={dataSet}
+      style={[
+        styles.dropSlot,
+        depth === 0 && styles.dropSlotTopLevel,
+        {
+          height: gapHeight,
+          opacity: isActive ? 1 : 0,
+          marginVertical: isActive ? 2 : 0,
+        },
+      ]}
+    >
+      {isActive && draggingNode ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.dropSlotGhost,
+            {
+              marginLeft: depth === 0 ? 3 : 6 + depth * 16,
+              backgroundColor: `${theme.accent}1A`,
+              borderColor: theme.accent,
+            },
+          ]}
+        >
+          {draggingNode.type === 'folder' ? (
+            <FolderClosedIcon size={TREE_ICON_SIZE} />
+          ) : (
+            <NoteIconByKind kind={draggingNode.kind} relPath={draggingNode.relPath} size={TREE_ICON_SIZE} />
+          )}
+          <Text style={{ color: ex.text, fontSize: 13, opacity: 0.9, flexShrink: 1 }} numberOfLines={1} ellipsizeMode="tail">
+            {draggingNode.name}
+            {draggingNode.type === 'note' ? (
+              <Text style={{ color: ex.textMuted, fontSize: 11 }}>{extensionOf(draggingNode)}</Text>
+            ) : null}
+          </Text>
+        </View>
+      ) : null}
+    </DropSlotView>
+  );
+}
+
 // Mémoïsé (voir vaultTreePropsAreEqual en bas de fichier) : chaque FRAPPE
 // re-rend NotesScreen en entier (le contenu de la note est son state) et ce
 // sous-arbre représente des centaines de lignes sur un gros coffre — le
@@ -278,12 +357,27 @@ function VaultTreeViewImpl({
   selectedRelPaths,
   cutClipboard,
   draggingRelPath,
+  draggingNode,
   dragOverInsertion,
   dragEnabled = true,
   onNodeLongPress,
   aiLockedPaths,
 }: Props) {
   const ex = theme.explorer ?? buildExplorerColors(theme);
+  const resolvedDraggingNode =
+    draggingNode !== undefined
+      ? draggingNode
+      : draggingRelPath
+        ? findNodeByPath(nodes, draggingRelPath)
+        : null;
+  const isTreeDragging = Boolean(draggingRelPath);
+  const isDraggingInThisList = Boolean(
+    draggingRelPath && nodes.some((node) => node.relPath === draggingRelPath),
+  );
+  const activeSlot = isDraggingInThisList
+    ? resolveSiblingDropSlot({ siblings: nodes, draggingRelPath, dragOverInsertion })
+    : null;
+
   const childProps: Omit<Props, 'nodes' | 'depth'> = {
     theme,
     activeRelPath,
@@ -296,6 +390,7 @@ function VaultTreeViewImpl({
     selectedRelPaths,
     cutClipboard,
     draggingRelPath,
+    draggingNode: resolvedDraggingNode,
     dragOverInsertion,
     dragEnabled,
     onNodeLongPress,
@@ -303,7 +398,7 @@ function VaultTreeViewImpl({
   };
   return (
     <>
-      {nodes.map((node) => {
+      {nodes.map((node, index) => {
         const isRenaming = rename?.relPath === node.relPath;
         const isFolder = node.type === 'folder';
         const isCollapsed = isFolder && collapsedPaths.has(node.relPath);
@@ -327,6 +422,7 @@ function VaultTreeViewImpl({
             isFolderActive={isFolderActive}
             isCollapsed={isCollapsed}
             isDragging={isDragging}
+            isTreeDragging={isTreeDragging}
             isDropInsideTarget={isDropInsideTarget}
             isSelected={isSelected}
             isCut={isCut}
@@ -342,48 +438,51 @@ function VaultTreeViewImpl({
           />
         );
 
+        const slotBefore = isDraggingInThisList ? (
+          <SiblingDropSlot
+            isActive={activeSlot?.index === index}
+            insertion={activeSlot?.index === index ? activeSlot.insertion : null}
+            draggingNode={resolvedDraggingNode}
+            depth={depth}
+            theme={theme}
+            ex={ex}
+          />
+        ) : null;
+
         if (depth === 0 && isFolder) {
           return (
             <Fragment key={node.relPath}>
-              {insertionEdge === 'above' && (
-                <View style={styles.insertionLine}>
-                  <View style={[styles.insertionLineBar, { backgroundColor: theme.accent }]} />
-                </View>
-              )}
+              {slotBefore}
               <View style={[styles.topContainer, { borderColor: ex.guide, backgroundColor: `${theme.accent}1A` }]}>
                 {row}
                 {isFolder && !isCollapsed && (
                   <VaultTreeViewImpl {...childProps} nodes={node.children} depth={depth + 1} />
                 )}
               </View>
-              {insertionEdge === 'below' && (
-                <View style={styles.insertionLine}>
-                  <View style={[styles.insertionLineBar, { backgroundColor: theme.accent }]} />
-                </View>
-              )}
             </Fragment>
           );
         }
 
         return (
           <Fragment key={node.relPath}>
-            {insertionEdge === 'above' && (
-              <View style={[styles.insertionLine, { paddingLeft: 12 + depth * 16 }]}>
-                <View style={[styles.insertionLineBar, { backgroundColor: theme.accent }]} />
-              </View>
-            )}
+            {slotBefore}
             {row}
-            {insertionEdge === 'below' && (
-              <View style={[styles.insertionLine, { paddingLeft: 12 + depth * 16 }]}>
-                <View style={[styles.insertionLineBar, { backgroundColor: theme.accent }]} />
-              </View>
-            )}
             {isFolder && !isCollapsed && (
               <VaultTreeViewImpl {...childProps} nodes={node.children} depth={depth + 1} />
             )}
           </Fragment>
         );
       })}
+      {isDraggingInThisList && (
+        <SiblingDropSlot
+          isActive={activeSlot?.index === nodes.length}
+          insertion={activeSlot?.index === nodes.length ? activeSlot.insertion : null}
+          draggingNode={resolvedDraggingNode}
+          depth={depth}
+          theme={theme}
+          ex={ex}
+        />
+      )}
     </>
   );
 }
@@ -458,23 +557,29 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   rowDragging: {
-    opacity: 0.4,
+    opacity: 0.35,
     cursor: 'grabbing' as 'pointer',
   },
   rowCut: {
     opacity: 0.45,
   },
-  rowDraggable: {
-    cursor: 'grab' as 'pointer',
-  },
-  insertionLine: {
-    height: 0,
+  dropSlot: {
     paddingRight: 12,
     justifyContent: 'center',
+    overflow: 'hidden',
   },
-  insertionLineBar: {
-    height: 2,
-    borderRadius: 1,
+  dropSlotTopLevel: {
+    paddingRight: 3,
+  },
+  dropSlotGhost: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 28,
+    paddingHorizontal: 8,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderRadius: 6,
   },
   renameInput: {
     flex: 1,

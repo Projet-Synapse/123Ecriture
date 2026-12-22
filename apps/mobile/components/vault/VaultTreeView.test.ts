@@ -41,10 +41,31 @@ describe('VaultTreeView & ExplorerHoverHost — point 6 (survol et curseurs)', (
     expect(hoverSource).toMatch(/if \(isDraggingRef\.current \|\| domDraggingRef\.current\) return;/);
   });
 
-  it('applique les curseurs grab et grabbing sur les lignes déplaçables', () => {
-    expect(hoverSource).toContain('cursor: grab;');
-    expect(hoverSource).toContain('cursor: grabbing;');
-    expect(source).toMatch(/rowDraggable:\s*\{[\s\S]*?cursor:\s*'grab'/);
+  it('n’affiche jamais le curseur grab au repos et réserve grabbing au déplacement réel', () => {
+    expect(hoverSource).not.toContain('cursor: grab;');
+    expect(hoverSource).not.toContain(':active');
+    expect(hoverSource).toContain('cursor: pointer;');
+    expect(hoverSource).toMatch(/\[data-explorer-dragging="1"\][\s\S]*cursor: grabbing/);
+    expect(source).not.toContain("cursor: 'grab'");
+    expect(source).toMatch(/resolveExplorerRowCursor/);
     expect(source).toMatch(/rowDragging:\s*\{[\s\S]*?cursor:\s*'grabbing'/);
+  });
+
+  it('écarte fluidement les voisins via SiblingDropSlot animé (sans régression du dépôt inside)', () => {
+    expect(hoverSource).toContain('[data-drop-slot]');
+    expect(hoverSource).toContain('transition: height');
+    expect(source).toContain('SiblingDropSlot');
+    expect(source).toContain('resolveSiblingDropSlot');
+    expect(source).toContain('dropRelpath');
+  });
+});
+
+describe('AiSection — retrait des demandes d’écriture en attente', () => {
+  const aiSectionSource = readFileSync(join(__dirname, '../settings/AiSection.tsx'), 'utf8');
+
+  it('ne contient plus le bloc Demandes d’écriture en attente ni usePendingWrites', () => {
+    expect(aiSectionSource).not.toContain('Demandes d’écriture en attente');
+    expect(aiSectionSource).not.toContain('usePendingWrites');
+    expect(aiSectionSource).not.toContain('Aucune modification en attente');
   });
 });

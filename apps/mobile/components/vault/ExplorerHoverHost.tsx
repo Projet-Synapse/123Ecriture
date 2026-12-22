@@ -68,9 +68,10 @@ function ensureHoverCss(color: string) {
     document.head.appendChild(style);
   }
   style.textContent = [
+    `[data-explorer-tree] [data-relpath] { cursor: pointer; transition: background-color 120ms ease, opacity 140ms ease, box-shadow 120ms ease; }`,
     `[data-explorer-tree] [data-relpath]:hover { background-color: ${color}; }`,
-    `[data-explorer-tree] [data-relpath][draggable="true"] { cursor: grab; }`,
-    `[data-explorer-tree] [data-relpath][draggable="true"]:active, [data-explorer-tree][data-explorer-dragging="1"] [data-relpath][draggable="true"] { cursor: grabbing; }`,
+    `[data-explorer-tree][data-explorer-dragging="1"], [data-explorer-tree][data-explorer-dragging="1"] [data-relpath], [data-explorer-tree][data-explorer-dragging="1"] [data-drop-slot] { cursor: grabbing !important; }`,
+    `[data-explorer-tree] [data-drop-slot] { transition: height 150ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease, margin-top 150ms cubic-bezier(0.22, 1, 0.36, 1), margin-bottom 150ms cubic-bezier(0.22, 1, 0.36, 1); overflow: hidden; }`,
   ].join('\n');
 }
 
