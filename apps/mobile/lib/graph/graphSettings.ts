@@ -59,6 +59,9 @@ export type GraphSettings = {
   // Types de liens masqués (lib/graph/graphLinkTypes.ts) : nom de propriété
   // en minuscules, ou « texte » pour les liens du corps.
   hiddenLinkTypes?: string[];
+  // Noms personnalisés des fils de liaison (arêtes entre deux notes), indexés
+  // par clé canonique `edgeLabelKey(source, target)`.
+  edgeLabels?: Record<string, string>;
   // Mise en évidence de la note active (lib/graph/graphHighlight.ts) —
   // activée par défaut, n'est enregistrée que désactivée (false).
   highlightActive?: false;
@@ -112,6 +115,20 @@ function readPin(value: unknown): GraphPin | null {
   return { x: clamp(x), y: clamp(y) };
 }
 
+export const MAX_EDGE_LABEL_LENGTH = 80;
+
+// Clé canonique non orientée d'un fil de liaison entre deux notes (indépendante
+// de l'ordre source/target, stable à travers rechargements et synchronisation).
+export function edgeLabelKey(a: string, b: string): string {
+  return a < b ? `${a}\u2194${b}` : `${b}\u2194${a}`;
+}
+
+export function normalizeEdgeLabel(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const clean = value.replace(/[\r\n]+/g, ' ').trim().slice(0, MAX_EDGE_LABEL_LENGTH);
+  return clean.length > 0 ? clean : null;
+}
+
 export function normalizeGraphSettings(raw: unknown): GraphSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const rec = raw as Record<string, unknown>;
@@ -133,6 +150,8 @@ export function normalizeGraphSettings(raw: unknown): GraphSettings {
   if (rec.searchMode === 'highlight') out.searchMode = 'highlight';
   const hiddenLinkTypes = normalizeHiddenLinkTypes(rec.hiddenLinkTypes);
   if (hiddenLinkTypes) out.hiddenLinkTypes = hiddenLinkTypes;
+  const edgeLabels = readRecord(rec.edgeLabels, normalizeEdgeLabel);
+  if (edgeLabels) out.edgeLabels = edgeLabels;
   const localGraph = normalizeLocalGraphSettings(rec.localGraph);
   if (localGraph) out.localGraph = localGraph;
   const views = readRecord(rec.views, readView);
@@ -249,6 +268,29 @@ export function withLinkTypeHidden(settings: GraphSettings, type: string, hidden
   const list = normalizeHiddenLinkTypes([...current]);
   if (list) next.hiddenLinkTypes = list;
   else delete next.hiddenLinkTypes;
+  return next;
+}
+
+export function getEdgeLabel(settings: GraphSettings, source: string, target: string): string | undefined {
+  if (!source || !target) return undefined;
+  return settings.edgeLabels?.[edgeLabelKey(source, target)];
+}
+
+export function withEdgeLabel(
+  settings: GraphSettings,
+  source: string,
+  target: string,
+  label: string | null,
+): GraphSettings {
+  if (!source || !target || source === target) return settings;
+  const key = edgeLabelKey(source, target);
+  const clean = label === null ? null : normalizeEdgeLabel(label);
+  const table = { ...(settings.edgeLabels ?? {}) };
+  if (clean === null) delete table[key];
+  else table[key] = clean;
+  const next: GraphSettings = { ...settings };
+  if (Object.keys(table).length === 0) delete next.edgeLabels;
+  else next.edgeLabels = table;
   return next;
 }
 

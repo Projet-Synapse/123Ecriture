@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyPins, applyView, captureView, isActiveViewModified, newViewId, normalizeGraphSettings, resolveNodeShape, withGlobalShape, withNoteShape, withFilter, withFocus, withLinkTypeHidden, withPin, withoutPins, withSavedView, type GraphSettings } from './graphSettings';
+import { applyPins, applyView, captureView, edgeLabelKey, getEdgeLabel, isActiveViewModified, MAX_EDGE_LABEL_LENGTH, newViewId, normalizeGraphSettings, resolveNodeShape, withEdgeLabel, withGlobalShape, withNoteShape, withFilter, withFocus, withLinkTypeHidden, withPin, withoutPins, withSavedView, type GraphSettings } from './graphSettings';
 
 describe('normalizeGraphSettings', () => {
   it('lecture tolérante', () => {
@@ -202,5 +202,39 @@ describe('highlightOpen / searchMode', () => {
   it('lecture tolérante', () => {
     expect(normalizeGraphSettings({ highlightOpen: false, searchMode: 'highlight' })).toEqual({ highlightOpen: false, searchMode: 'highlight' });
     expect(normalizeGraphSettings({ highlightOpen: true, searchMode: 'filter' })).toEqual({});
+  });
+});
+
+
+describe('noms des fils de liaison (edgeLabels)', () => {
+  it('produit une clé canonique indépendante de l’ordre source/target', () => {
+    expect(edgeLabelKey('Persos/A.md', 'Persos/B.md')).toBe(edgeLabelKey('Persos/B.md', 'Persos/A.md'));
+  });
+
+  it('ajoute, modifie, normalise et supprime un nom de lien sans laisser d’objet vide', () => {
+    let settings: GraphSettings = {};
+    settings = withEdgeLabel(settings, 'B.md', 'A.md', '  frère de\n  ');
+    expect(getEdgeLabel(settings, 'A.md', 'B.md')).toBe('frère de');
+    expect(getEdgeLabel(settings, 'B.md', 'A.md')).toBe('frère de');
+
+    // Édition + tronquage à MAX_EDGE_LABEL_LENGTH
+    const longText = 'x'.repeat(MAX_EDGE_LABEL_LENGTH + 25);
+    settings = withEdgeLabel(settings, 'A.md', 'B.md', longText);
+    expect(getEdgeLabel(settings, 'A.md', 'B.md')?.length).toBe(MAX_EDGE_LABEL_LENGTH);
+
+    // Persistance via normalizeGraphSettings (tolérant aux valeurs invalides)
+    const reloaded = normalizeGraphSettings({
+      edgeLabels: {
+        ...settings.edgeLabels,
+        'invalide': '   ',
+        'nombre': 42,
+      },
+    });
+    expect(getEdgeLabel(reloaded, 'A.md', 'B.md')?.length).toBe(MAX_EDGE_LABEL_LENGTH);
+    expect(Object.keys(reloaded.edgeLabels ?? {})).toHaveLength(1);
+
+    // Suppression nettoie edgeLabels quand vide
+    const cleared = withEdgeLabel(reloaded, 'B.md', 'A.md', null);
+    expect(cleared.edgeLabels).toBeUndefined();
   });
 });

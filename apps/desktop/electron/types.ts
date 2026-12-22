@@ -285,7 +285,7 @@ export interface Preferences {
   };
   templateRules?: { folder: string; template: string }[];
   aiLockedPaths?: string[];
-  graphGroups?: { id: string; query: string; color: string; shape?: string }[];
+  graphGroups?: { id: string; query: string; color: string; shape?: string; hidden?: boolean; parentId?: string }[];
   graphSettings?: Record<string, unknown>;
   aiGateway?: {
     enabled: boolean;

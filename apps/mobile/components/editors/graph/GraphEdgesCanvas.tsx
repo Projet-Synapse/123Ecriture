@@ -1,22 +1,29 @@
 import { useLayoutEffect, useRef } from 'react';
 
-import { drawEdgeSegments, type EdgeSegment, type ScreenRect } from '../../../lib/graph/graphRender';
+import {
+  drawEdgeLabels,
+  drawEdgeSegments,
+  drawHighlightedEdge,
+  type EdgeLabelSegment,
+  type EdgeSegment,
+  type ScreenRect,
+} from '../../../lib/graph/graphRender';
 import { drawGroupBubbles, type ScreenGroupBubble } from '../../../lib/graph/groupBubbles';
 
-// ✒️ 123ECRITURE — components/editors/graph/GraphEdgesCanvas.tsx — arêtes du graphe sur canvas (web / Electron)
+// ✒️ 123ECRITURE — components/editors/graph/GraphEdgesCanvas.tsx — arêtes, bulles imbriquées et noms de liens sur canvas (web / Electron)
 //////////////////////////////////////////////////////////////////////////////
 //
-// Calque <canvas> 2D posé SOUS le <Svg> des nœuds : les arêtes y sont
-// tracées à chaque rendu (une image de la simulation, un zoom…) par
-// drawEdgeSegments (lib/graph/graphRender.ts, où est notée la mesure qui a
-// motivé ce calque : le <Path> SVG de milliers de segments saturait la
-// rastérisation et figeait l'interface pendant le placement).
+// Calque <canvas> 2D posé SOUS le <Svg> des nœuds :
+//   1. Bulles de groupes (de l'extérieur vers l'intérieur, top-down),
+//   2. Arêtes par lots (drawEdgeSegments),
+//   3. Arête survolée / sélectionnée en surbrillance,
+//   4. Pilules des noms de liens au milieu des fils visibles.
 //
 // Invariants :
 //   • WEB SEULEMENT (élément DOM) : GraphView ne le monte que si
 //     Platform.OS === 'web' ; Android garde le <Path> SVG.
 //   • Aucun évènement : pointerEvents none, les gestes restent ceux du
-//     cadre du graphe (même test de clic sur les nœuds qu'avant).
+//     cadre du graphe.
 //   • Netteté : taille interne × devicePixelRatio, coordonnées en px CSS.
 //
 //////////////////////////////////////////////////////////////////////////////
@@ -24,6 +31,11 @@ import { drawGroupBubbles, type ScreenGroupBubble } from '../../../lib/graph/gro
 export function GraphEdgesCanvas({
   segments,
   bubbles = [],
+  highlightedSegment = null,
+  highlightColor,
+  edgeLabels = [],
+  labelColors,
+  zoom = 1,
   rect,
   width,
   height,
@@ -32,6 +44,11 @@ export function GraphEdgesCanvas({
 }: {
   segments: readonly EdgeSegment[];
   bubbles?: readonly ScreenGroupBubble[];
+  highlightedSegment?: EdgeSegment | null;
+  highlightColor?: string;
+  edgeLabels?: readonly EdgeLabelSegment[];
+  labelColors?: { background: string; border: string; text: string; accent: string };
+  zoom?: number;
   rect: ScreenRect | null;
   width: number;
   height: number;
@@ -55,6 +72,13 @@ export function GraphEdgesCanvas({
     if (bubbles.length > 0) drawGroupBubbles(ctx, bubbles, rect);
     ctx.lineCap = 'butt';
     drawEdgeSegments(ctx, segments, rect, color, widthCap);
+    if (highlightedSegment && highlightColor) {
+      ctx.lineCap = 'round';
+      drawHighlightedEdge(ctx, highlightedSegment, highlightColor);
+    }
+    if (edgeLabels.length > 0 && labelColors) {
+      drawEdgeLabels(ctx, edgeLabels, rect, labelColors, zoom);
+    }
   });
   return (
     <canvas

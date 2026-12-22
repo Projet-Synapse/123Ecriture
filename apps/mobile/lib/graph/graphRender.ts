@@ -129,6 +129,112 @@ export function drawEdgeSegments(
   return drawn;
 }
 
+export type EdgeLabelSegment = {
+  key: string;
+  mx: number;
+  my: number;
+  label: string;
+  length: number;
+  dimmed?: boolean;
+  highlighted?: boolean;
+};
+
+export type EdgeLabelCanvasContext = EdgeCanvasContext & {
+  fillStyle: unknown;
+  font: string;
+  textAlign: 'left' | 'right' | 'center' | 'start' | 'end';
+  textBaseline: 'top' | 'hanging' | 'middle' | 'alphabetic' | 'ideographic' | 'bottom';
+  measureText: (text: string) => { width: number };
+  fillText: (text: string, x: number, y: number) => void;
+  fill: () => void;
+  closePath: () => void;
+  quadraticCurveTo: (cpx: number, cpy: number, x: number, y: number) => void;
+};
+
+export function drawHighlightedEdge(
+  ctx: EdgeCanvasContext,
+  segment: EdgeSegment,
+  color: string,
+): void {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(segment.width + 1.5, 2.5);
+  ctx.globalAlpha = 0.95;
+  ctx.beginPath();
+  ctx.moveTo(segment.x1, segment.y1);
+  ctx.lineTo(segment.x2, segment.y2);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
+export const EDGE_LABEL_MIN_ZOOM = 0.35;
+export const EDGE_LABEL_MIN_LENGTH = 28;
+
+export function shouldShowEdgeLabel(length: number, zoom: number, highlighted = false): boolean {
+  if (highlighted) return true;
+  return zoom >= EDGE_LABEL_MIN_ZOOM && length >= EDGE_LABEL_MIN_LENGTH;
+}
+
+function roundedRectPath(ctx: EdgeLabelCanvasContext, x: number, y: number, w: number, h: number, r: number): void {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+export function drawEdgeLabels(
+  ctx: EdgeLabelCanvasContext,
+  labels: readonly EdgeLabelSegment[],
+  rect: ScreenRect | null,
+  colors: { background: string; border: string; text: string; accent: string },
+  zoom: number,
+): number {
+  let drawn = 0;
+  const fontSize = Math.round(Math.max(10, Math.min(12, 10 + Math.log2(Math.max(0.5, zoom) + 0.5) * 1.1)));
+  ctx.font = `500 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  for (const item of labels) {
+    if (!item.label) continue;
+    if (!shouldShowEdgeLabel(item.length, zoom, item.highlighted)) continue;
+    if (rect && !pointInRect(item.mx, item.my, rect)) continue;
+
+    const textW = ctx.measureText(item.label).width;
+    const padX = 6;
+    const padY = 3;
+    const pillW = textW + padX * 2;
+    const pillH = fontSize + padY * 2;
+    const x = item.mx - pillW / 2;
+    const y = item.my - pillH / 2;
+    const baseOpacity = item.dimmed && !item.highlighted ? 0.25 : 1;
+
+    roundedRectPath(ctx, x, y, pillW, pillH, pillH / 2);
+    ctx.fillStyle = colors.background;
+    ctx.globalAlpha = 0.88 * baseOpacity;
+    ctx.fill();
+
+    ctx.strokeStyle = item.highlighted ? colors.accent : colors.border;
+    ctx.lineWidth = item.highlighted ? 1.5 : 1;
+    ctx.globalAlpha = (item.highlighted ? 0.95 : 0.7) * baseOpacity;
+    ctx.stroke();
+
+    ctx.fillStyle = item.highlighted ? colors.accent : colors.text;
+    ctx.globalAlpha = baseOpacity;
+    ctx.fillText(item.label, item.mx, item.my + 0.5);
+    drawn += 1;
+  }
+  ctx.globalAlpha = 1;
+  return drawn;
+}
+
 // BUDGET DE DESSIN ADAPTATIF : pendant le placement, la simulation demande
 // un dessin toutes les PUBLISH_MS (50 ms). Si un dessin (rendu React +
 // mise à jour du DOM / des vues natives) coûte plus que le tiers de cet

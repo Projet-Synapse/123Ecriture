@@ -1,9 +1,20 @@
-// ✒️ 123ECRITURE — lib/graph/graphGroups.ts — « Groupes » de la vue graphique (couleurs par requête)
+// ✒️ 123ECRITURE — lib/graph/graphGroups.ts — « Groupes » de la vue graphique (couleurs & bulles imbriquées par requête)
 //////////////////////////////////////////////////////////////////////////////
 //
-// Comme Obsidian : une liste ordonnée de groupes `{ requête, couleur }`.
-// Un nœud du graphe prend la couleur du PREMIER groupe dont la requête le
-// reconnaît ; aucun groupe ne le reconnaît → couleur par défaut du graphe.
+// Liste ordonnée de groupes `{ requête, couleur, parentId? }`.
+//   • Un nœud peut appartenir à plusieurs groupes (ex. un groupe large et un
+//     sous-groupe plus restreint, quels que soient leurs filtres : path:,
+//     tag:, [propriété], file:, etc.) : il participe à TOUTES les bulles
+//     visibles qui le contiennent.
+//   • Hiérarchie d'imbrication :
+//       1. parent explicite (`parentId`), protégé contre les cycles ;
+//       2. détection automatique d'inclusion stricte (si tous les nœuds d'un
+//          groupe B visible sont inclus dans un groupe A plus grand et que B
+//          n'a pas de `parentId` explicite, B est automatiquement imbriqué
+//          dans A — multi-niveaux possibles).
+//   • Couleur et forme du nœud : le sous-groupe le plus profond / spécifique
+//     qui contient le nœud gagne ; à profondeur égale, l'ordre des groupes
+//     tranche (premier gagnant, comme Obsidian).
 //
 // Invariants du fichier :
 //   • Module PUR (aucun import React/RN), testé dans graphGroups.test.ts.
@@ -22,9 +33,9 @@
 //     pendant la frappe.
 //
 // SOMMAIRE :
-//   1. Le modèle (type, normalisation, couleurs)
+//   1. Le modèle (type, normalisation, couleurs, hiérarchie anti-cycle)
 //   2. Compilation et évaluation des requêtes
-//   3. Résolution : quel groupe pour quel nœud
+//   3. Résolution : hiérarchie et groupes par nœud
 //
 //////////////////////////////////////////////////////////////////////////////
 
@@ -38,7 +49,27 @@ import { createSlicer, type SliceControl } from '../search/yieldToEventLoop';
 
 // `shape` : forme des nœuds du groupe (lib/graph/graphShapes.ts) ; absente =
 // celle des réglages globaux du graphe.
-export type GraphGroup = { id: string; query: string; color: string; shape?: NodeShape; hidden?: boolean };
+// `parentId` : identifiant facultatif d'un groupe parent dans lequel imbriquer
+// visuellement ce groupe (protégé contre les cycles).
+export type GraphGroup = {
+  id: string;
+  query: string;
+  color: string;
+  shape?: NodeShape;
+  hidden?: boolean;
+  parentId?: string;
+};
+
+export type GroupHierarchy = {
+  // Pour chaque rang de groupe : rang du parent immédiat (null = racine).
+  parentByGroup: (number | null)[];
+  // Pour chaque rang de groupe : rangs des enfants directs.
+  childrenByGroup: number[][];
+  // Profondeur d'imbrication (0 = racine, 1 = enfant, 2 = petit-enfant…).
+  depthByGroup: number[];
+  // true si le groupe ou l'un de ses ancêtres explicites (`parentId`) est masqué.
+  effectivelyHidden: boolean[];
+};
 
 export const MAX_GRAPH_GROUPS = 30;
 
@@ -60,9 +91,90 @@ function newId(taken: Set<string>): string {
   return id;
 }
 
+// Vérifie si affecter `candidateParentId` comme parent de `childId` créerait un cycle.
+export function wouldCreateGroupCycle(
+  groups: readonly GraphGroup[],
+  childId: string,
+  candidateParentId: string | undefined,
+): boolean {
+  if (!candidateParentId) return false;
+  if (candidateParentId === childId) return true;
+  const byId = new Map(groups.map((g) => [g.id, g]));
+  let cursor: string | undefined = candidateParentId;
+  const visited = new Set<string>([childId]);
+  while (cursor) {
+    if (visited.has(cursor)) return true;
+    visited.add(cursor);
+    cursor = byId.get(cursor)?.parentId;
+  }
+  return false;
+}
+
+// Nettoie les `parentId` invalides (cible absente, auto-référence, cycles).
+export function sanitizeGroupParentIds(groups: readonly GraphGroup[]): GraphGroup[] {
+  const validIds = new Set(groups.map((g) => g.id));
+  const out = groups.map((g) => {
+    const pid = typeof g.parentId === 'string' && g.parentId && g.parentId !== g.id && validIds.has(g.parentId) ? g.parentId : undefined;
+    if (pid === g.parentId) return { ...g };
+    const copy = { ...g };
+    if (pid) copy.parentId = pid;
+    else delete copy.parentId;
+    return copy;
+  });
+  const byId = new Map(out.map((g) => [g.id, g]));
+  for (const g of out) {
+    if (!g.parentId) continue;
+    const seen = new Set<string>([g.id]);
+    let cursor: string | undefined = g.parentId;
+    let cyclic = false;
+    while (cursor) {
+      if (seen.has(cursor)) {
+        cyclic = true;
+        break;
+      }
+      seen.add(cursor);
+      cursor = byId.get(cursor)?.parentId;
+    }
+    if (cyclic) delete g.parentId;
+  }
+  return out;
+}
+
+// Ordre d'affichage indenté pour l'éditeur de groupes (parents suivis de leurs enfants).
+export function orderedGroupDisplayEntries(groups: readonly GraphGroup[]): { index: number; depth: number }[] {
+  const indexById = new Map(groups.map((g, i) => [g.id, i]));
+  const children = new Map<number, number[]>();
+  const roots: number[] = [];
+  for (let i = 0; i < groups.length; i++) {
+    const pid = groups[i].parentId;
+    const pi = pid ? indexById.get(pid) : undefined;
+    if (pi !== undefined && pi !== i) {
+      const list = children.get(pi) ?? [];
+      list.push(i);
+      children.set(pi, list);
+    } else {
+      roots.push(i);
+    }
+  }
+  const result: { index: number; depth: number }[] = [];
+  const visited = new Set<number>();
+  const visit = (idx: number, depth: number) => {
+    if (visited.has(idx)) return;
+    visited.add(idx);
+    result.push({ index: idx, depth });
+    for (const child of children.get(idx) ?? []) visit(child, depth + 1);
+  };
+  for (const r of roots) visit(r, 0);
+  for (let i = 0; i < groups.length; i++) {
+    if (!visited.has(i)) visit(i, 0);
+  }
+  return result;
+}
+
 // Lecture tolérante des préférences (fichier édité à la main, version
 // ancienne, synchro) : entrées invalides écartées, identifiants uniques,
-// couleur invalide remplacée par celle du cycle, plafond MAX_GRAPH_GROUPS.
+// couleur invalide remplacée par celle du cycle, plafond MAX_GRAPH_GROUPS,
+// `parentId` assainis contre les références invalides et les cycles.
 export function normalizeGraphGroups(raw: unknown): GraphGroup[] {
   if (!Array.isArray(raw)) return [];
   const out: GraphGroup[] = [];
@@ -80,9 +192,10 @@ export function normalizeGraphGroups(raw: unknown): GraphGroup[] {
     const entry: GraphGroup = { id, query, color };
     if (isNodeShape(rec.shape)) entry.shape = rec.shape;
     if (rec.hidden === true) entry.hidden = true;
+    if (typeof rec.parentId === 'string' && rec.parentId.trim()) entry.parentId = rec.parentId.trim();
     out.push(entry);
   }
-  return out;
+  return sanitizeGroupParentIds(out);
 }
 
 export function createGraphGroup(existing: readonly GraphGroup[]): GraphGroup {
@@ -300,7 +413,141 @@ export function classifyGraphEntry(
   return -1;
 }
 
-//////// 3. Résolution : quel groupe pour quel nœud ////////////////////////
+//////// 3. Résolution : hiérarchie et groupes par nœud ////////////////////
+
+function isStrictSubset(small: ReadonlySet<string>, large: ReadonlySet<string>): boolean {
+  if (small.size === 0 || small.size >= large.size) return false;
+  for (const item of small) {
+    if (!large.has(item)) return false;
+  }
+  return true;
+}
+
+function createsIndexCycle(parentByGroup: readonly (number | null)[], child: number, candidateParent: number): boolean {
+  let cursor: number | null = candidateParent;
+  const visited = new Set<number>([child]);
+  while (cursor !== null) {
+    if (visited.has(cursor)) return true;
+    visited.add(cursor);
+    cursor = parentByGroup[cursor] ?? null;
+  }
+  return false;
+}
+
+// Calcule la hiérarchie d'imbrication des groupes (multi-niveaux) :
+//   • `parentId` explicite prioritaire (avec protection anti-cycle),
+//   • sinon détection automatique d'inclusion stricte (indépendant du type
+//     de filtre : path:, tag:, [propriété], file:, etc.), en choisissant le
+//     sur-ensemble le plus étroit comme parent immédiat,
+//   • un groupe parent masqué (`hidden: true`) masque de façon cohérente ses
+//     enfants explicites (`effectivelyHidden`).
+export function resolveGroupHierarchy(
+  groups: readonly GraphGroup[],
+  matches?: readonly (ReadonlySet<string> | null)[],
+): GroupHierarchy {
+  const n = groups.length;
+  const indexById = new Map(groups.map((g, i) => [g.id, i]));
+  const parentByGroup: (number | null)[] = new Array(n).fill(null);
+  const childrenByGroup: number[][] = Array.from({ length: n }, () => []);
+  const depthByGroup: number[] = new Array(n).fill(0);
+
+  // 1. Propagation de la visibilité le long des `parentId` explicites.
+  const explicitParent: (number | null)[] = new Array(n).fill(null);
+  for (let i = 0; i < n; i++) {
+    const pid = groups[i].parentId;
+    const pi = pid ? indexById.get(pid) : undefined;
+    if (pi !== undefined && pi !== i && !createsIndexCycle(explicitParent, i, pi)) {
+      explicitParent[i] = pi;
+    }
+  }
+  const effectivelyHidden: boolean[] = new Array(n).fill(false);
+  for (let i = 0; i < n; i++) {
+    let cursor: number | null = i;
+    const seen = new Set<number>();
+    while (cursor !== null && !seen.has(cursor)) {
+      seen.add(cursor);
+      if (groups[cursor].hidden) {
+        effectivelyHidden[i] = true;
+        break;
+      }
+      cursor = explicitParent[cursor];
+    }
+  }
+
+  // 2. Groupes actifs (visibles, requête non vide, et contenant au moins un
+  //    nœud si `matches` est fourni — ou ayant un descendant explicite actif).
+  const hasMatches = (i: number) => !matches || (matches[i]?.size ?? 0) > 0;
+  const active: boolean[] = new Array(n).fill(false);
+  for (let i = 0; i < n; i++) {
+    if (!effectivelyHidden[i] && groups[i].query.trim() !== '' && hasMatches(i)) {
+      active[i] = true;
+    }
+  }
+  // Un parent explicite visible (avec requête non vide) reste actif s'il a un
+  // enfant explicite actif, pour pouvoir l'englober visuellement.
+  for (let i = 0; i < n; i++) {
+    if (!active[i]) continue;
+    let p = explicitParent[i];
+    const seen = new Set<number>([i]);
+    while (p !== null && !seen.has(p)) {
+      seen.add(p);
+      if (!effectivelyHidden[p] && groups[p].query.trim() !== '') active[p] = true;
+      p = explicitParent[p];
+    }
+  }
+
+  // 3. Applique d'abord les parents explicites valides entre groupes actifs.
+  for (let i = 0; i < n; i++) {
+    if (!active[i]) continue;
+    const p = explicitParent[i];
+    if (p !== null && active[p] && !createsIndexCycle(parentByGroup, i, p)) {
+      parentByGroup[i] = p;
+    }
+  }
+
+  // 4. Détection automatique d'imbrication par inclusion stricte d'ensembles
+  //    pour tout groupe actif SANS `parentId` explicite.
+  if (matches) {
+    for (let b = 0; b < n; b++) {
+      if (!active[b] || explicitParent[b] !== null) continue;
+      const setB = matches[b];
+      if (!setB || setB.size === 0) continue;
+      let bestParent: number | null = null;
+      let bestSize = Infinity;
+      for (let a = 0; a < n; a++) {
+        if (a === b || !active[a]) continue;
+        const setA = matches[a];
+        if (!setA) continue;
+        if (!isStrictSubset(setB, setA)) continue;
+        if (createsIndexCycle(parentByGroup, b, a)) continue;
+        if (setA.size < bestSize) {
+          bestSize = setA.size;
+          bestParent = a;
+        }
+      }
+      if (bestParent !== null) parentByGroup[b] = bestParent;
+    }
+  }
+
+  // 5. Enfants et profondeurs.
+  for (let i = 0; i < n; i++) {
+    const p = parentByGroup[i];
+    if (p !== null) childrenByGroup[p].push(i);
+  }
+  for (let i = 0; i < n; i++) {
+    let depth = 0;
+    let p = parentByGroup[i];
+    const seen = new Set<number>([i]);
+    while (p !== null && !seen.has(p)) {
+      seen.add(p);
+      depth += 1;
+      p = parentByGroup[p];
+    }
+    depthByGroup[i] = depth;
+  }
+
+  return { parentByGroup, childrenByGroup, depthByGroup, effectivelyHidden };
+}
 
 // Rang du PREMIER groupe qui reconnaît le nœud (−1 = aucun).
 export function resolveGroupIndex(relPath: string, matches: readonly (Set<string> | null)[]): number {
@@ -310,9 +557,10 @@ export function resolveGroupIndex(relPath: string, matches: readonly (Set<string
   return -1;
 }
 
-// Couleur (et forme, si le groupe en a une) de chaque nœud reconnu (les autres sont absents de la table) et
-// effectif par groupe (nœuds dont CE groupe est le premier gagnant — sert
-// à la légende).
+// Couleur (et forme, si le groupe en a une) de chaque nœud reconnu,
+// appartenance multi-groupes pour les bulles imbriquées (`groupIndicesByPath`),
+// hiérarchie d'imbrication (`hierarchy`), effectifs exclusifs (`counts`) et
+// effectifs totaux par bulle (`memberCounts`).
 export function resolveGroupColors(
   relPaths: readonly string[],
   groups: readonly GraphGroup[],
@@ -321,24 +569,75 @@ export function resolveGroupColors(
   colorByPath: Map<string, string>;
   shapeByPath: Map<string, NodeShape>;
   counts: number[];
+  memberCounts: number[];
   groupIndexByPath: Map<string, number>;
+  groupIndicesByPath: Map<string, number[]>;
   hiddenPaths: Set<string>;
+  hierarchy: GroupHierarchy;
 } {
+  const hierarchy = resolveGroupHierarchy(groups, matches);
   const colorByPath = new Map<string, string>();
   const shapeByPath = new Map<string, NodeShape>();
   const groupIndexByPath = new Map<string, number>();
+  const groupIndicesByPath = new Map<string, number[]>();
   const hiddenPaths = new Set<string>();
   const counts = groups.map(() => 0);
+  const memberCounts = groups.map(() => 0);
+
   for (const relPath of relPaths) {
-    const index = resolveGroupIndex(relPath, matches);
-    if (index < 0 || index >= groups.length) continue;
-    const group = groups[index];
-    groupIndexByPath.set(relPath, index);
+    let firstHidden = -1;
+    const matchedVisible: number[] = [];
+    for (let i = 0; i < groups.length; i += 1) {
+      if (!matches[i]?.has(relPath)) continue;
+      if (hierarchy.effectivelyHidden[i]) {
+        if (firstHidden === -1) firstHidden = i;
+      } else {
+        matchedVisible.push(i);
+      }
+    }
+    if (firstHidden !== -1) {
+      const group = groups[firstHidden];
+      groupIndexByPath.set(relPath, firstHidden);
+      colorByPath.set(relPath, group.color);
+      if (group.shape) shapeByPath.set(relPath, group.shape);
+      hiddenPaths.add(relPath);
+      counts[firstHidden] += 1;
+      continue;
+    }
+    if (matchedVisible.length === 0) continue;
+
+    // Appartenance multi-groupes pour les bulles : le nœud participe à TOUTES
+    // les bulles visibles qui le contiennent.
+    groupIndicesByPath.set(relPath, matchedVisible);
+    for (const gi of matchedVisible) memberCounts[gi] += 1;
+
+    // Couleur & forme du nœud : le sous-groupe le plus profond / spécifique
+    // gagne, puis l'ordre des groupes en cas d'égalité de profondeur.
+    let winner = matchedVisible[0];
+    let bestDepth = hierarchy.depthByGroup[winner] ?? 0;
+    for (let k = 1; k < matchedVisible.length; k += 1) {
+      const gi = matchedVisible[k];
+      const d = hierarchy.depthByGroup[gi] ?? 0;
+      if (d > bestDepth) {
+        bestDepth = d;
+        winner = gi;
+      }
+    }
+    const group = groups[winner];
+    groupIndexByPath.set(relPath, winner);
     colorByPath.set(relPath, group.color);
-    // La forme vient du MÊME groupe que la couleur (le premier gagnant).
     if (group.shape) shapeByPath.set(relPath, group.shape);
-    if (group.hidden) hiddenPaths.add(relPath);
-    counts[index] += 1;
+    counts[winner] += 1;
   }
-  return { colorByPath, shapeByPath, counts, groupIndexByPath, hiddenPaths };
+
+  return {
+    colorByPath,
+    shapeByPath,
+    counts,
+    memberCounts,
+    groupIndexByPath,
+    groupIndicesByPath,
+    hiddenPaths,
+    hierarchy,
+  };
 }

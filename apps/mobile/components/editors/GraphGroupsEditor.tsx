@@ -9,8 +9,11 @@ import {
   appendQueryToken,
   createGraphGroup,
   moveGraphGroup,
+  orderedGroupDisplayEntries,
   propertyQueryToken,
+  sanitizeGroupParentIds,
   tagQueryToken,
+  wouldCreateGroupCycle,
   type GraphGroup,
 } from '../../lib/graph/graphGroups';
 import { applyPathSuggestion, pathQueryAt, suggestPaths, type FolderSuggestion } from '../../lib/graph/pathSuggestions';
@@ -56,6 +59,9 @@ function GroupRow({
   group,
   index,
   total,
+  depth,
+  candidateParents,
+  parentGroup,
   count,
   facets,
   folders,
@@ -67,16 +73,20 @@ function GroupRow({
   group: GraphGroup;
   index: number;
   total: number;
+  depth: number;
+  candidateParents: readonly GraphGroup[];
+  parentGroup?: GraphGroup;
   count: number;
   facets: FacetIndex | undefined;
   folders: readonly FolderSuggestion[];
   theme: Theme;
-  onChange: (patch: Partial<Pick<GraphGroup, 'query' | 'color' | 'shape' | 'hidden'>>) => void;
+  onChange: (patch: Partial<Pick<GraphGroup, 'query' | 'color' | 'shape' | 'hidden' | 'parentId'>>) => void;
   onRemove: () => void;
   onMove: (delta: number) => void;
 }) {
   const [draft, setDraft] = useState(group.query);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [parentOpen, setParentOpen] = useState(false);
   const inputRef = useRef<TextInput>(null);
   const committed = useRef(group.query);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -154,8 +164,19 @@ function GroupRow({
   };
 
   return (
-    <View style={{ gap: 4 }}>
+    <View
+      style={[
+        { gap: 4 },
+        depth > 0 && {
+          marginLeft: Math.min(depth, 4) * 14,
+          paddingLeft: 8,
+          borderLeftWidth: 2,
+          borderLeftColor: parentGroup?.color ?? theme.border,
+        },
+      ]}
+    >
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        {depth > 0 && <Text style={{ color: parentGroup?.color ?? theme.textMuted, fontSize: 12 }}>↳</Text>}
         <TextInput
           ref={inputRef}
           value={draft}
@@ -251,6 +272,76 @@ function GroupRow({
           defaultLabel="Défaut"
         />
       </View>
+      {(candidateParents.length > 0 || Boolean(group.parentId)) && (
+        <View style={{ gap: 4, paddingLeft: 2 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Text style={{ color: theme.textMuted, fontSize: 11 }}>Dans</Text>
+            <Pressable
+              onPress={() => setParentOpen((open) => !open)}
+              accessibilityRole="button"
+              accessibilityLabel={`Groupe parent du groupe ${index + 1}`}
+              accessibilityState={{ expanded: parentOpen }}
+              style={[styles.chip, { borderColor: group.parentId ? theme.accent : theme.border, flexDirection: 'row', alignItems: 'center', gap: 5 }]}
+            >
+              {parentGroup && (
+                <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: parentGroup.color }} />
+              )}
+              <Text numberOfLines={1} style={{ color: theme.text, fontSize: 11, maxWidth: 160 }}>
+                {parentGroup ? parentGroup.query.trim() || 'Groupe sans requête' : 'Auto (imbrication libre)'}
+              </Text>
+              <Text style={{ color: theme.textMuted, fontSize: 10 }}>{parentOpen ? '▲' : '▼'}</Text>
+            </Pressable>
+          </View>
+          {parentOpen && (
+            <View style={[styles.chips, { paddingLeft: 32 }]}>
+              <Pressable
+                onPress={() => {
+                  onChange({ parentId: undefined });
+                  setParentOpen(false);
+                }}
+                accessibilityRole="button"
+                style={[
+                  styles.chip,
+                  {
+                    borderColor: !group.parentId ? theme.accent : theme.border,
+                    backgroundColor: !group.parentId ? `${theme.accent}22` : 'transparent',
+                  },
+                ]}
+              >
+                <Text style={{ color: theme.text, fontSize: 11 }}>Auto (aucun parent forcé)</Text>
+              </Pressable>
+              {candidateParents.map((cand) => {
+                const active = group.parentId === cand.id;
+                return (
+                  <Pressable
+                    key={cand.id}
+                    onPress={() => {
+                      onChange({ parentId: cand.id });
+                      setParentOpen(false);
+                    }}
+                    accessibilityRole="button"
+                    style={[
+                      styles.chip,
+                      {
+                        borderColor: active ? theme.accent : theme.border,
+                        backgroundColor: active ? `${theme.accent}22` : 'transparent',
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                      },
+                    ]}
+                  >
+                    <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: cand.color }} />
+                    <Text numberOfLines={1} style={{ color: theme.text, fontSize: 11, maxWidth: 140 }}>
+                      {cand.query.trim() || 'Groupe sans requête'}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
+        </View>
+      )}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 2 }}>
         <Pressable
           onPress={() => onMove(-1)}
@@ -360,21 +451,36 @@ export function GraphGroupsEditor({
           Colore les fichiers qui correspondent à une requête (path:, file:, tag:, [propriété]…). Le premier groupe qui correspond l’emporte.
         </Text>
       )}
-      {groups.map((group, index) => (
-        <GroupRow
-          key={group.id}
-          group={group}
-          index={index}
-          total={groups.length}
-          count={counts[index] ?? 0}
-          facets={facets}
-          folders={folders}
-          theme={theme}
-          onChange={(patch) => onChange(groups.map((g) => (g.id === group.id ? { ...g, ...patch } : g)))}
-          onRemove={() => onChange(groups.filter((g) => g.id !== group.id))}
-          onMove={(delta) => onChange(moveGraphGroup(groups, index, delta))}
-        />
-      ))}
+      {orderedGroupDisplayEntries(groups).map(({ index, depth }) => {
+        const group = groups[index];
+        const parentGroup = group.parentId ? groups.find((g) => g.id === group.parentId) : undefined;
+        const candidateParents = groups.filter((cand) => cand.id !== group.id && !wouldCreateGroupCycle(groups, group.id, cand.id));
+        return (
+          <GroupRow
+            key={group.id}
+            group={group}
+            index={index}
+            total={groups.length}
+            depth={depth}
+            candidateParents={candidateParents}
+            parentGroup={parentGroup}
+            count={counts[index] ?? 0}
+            facets={facets}
+            folders={folders}
+            theme={theme}
+            onChange={(patch) =>
+              onChange(sanitizeGroupParentIds(groups.map((g) => (g.id === group.id ? { ...g, ...patch } : g))))
+            }
+            onRemove={() => {
+              const next = groups
+                .filter((g) => g.id !== group.id)
+                .map((g) => (g.parentId === group.id ? { ...g, parentId: group.parentId } : g));
+              onChange(sanitizeGroupParentIds(next));
+            }}
+            onMove={(delta) => onChange(moveGraphGroup(groups, index, delta))}
+          />
+        );
+      })}
       <Pressable
         onPress={() => onChange([...groups, createGraphGroup(groups)])}
         disabled={groups.length >= MAX_GRAPH_GROUPS}

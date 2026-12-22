@@ -2,9 +2,10 @@
 //////////////////////////////////////////////////////////////////////////////
 //
 // Construit un fichier SVG AUTONOME à partir de ce que dessine la vue
-// graphique (liens, nœuds avec leur forme/couleur/taille/opacité, épingles,
-// étiquettes). Le cadre est calculé sur le contenu (marge comprise) : on
-// exporte tout le graphe visible, quel que soit le zoom/déplacement courant.
+// graphique (bulles imbriquées, liens + noms de liens, nœuds avec leur
+// forme/couleur/taille/opacité, épingles, étiquettes). Le cadre est calculé
+// sur le contenu (marge comprise) : on exporte tout le graphe visible, quel
+// que soit le zoom/déplacement courant.
 //
 // Invariants du fichier :
 //   • Module PUR (aucun import React/RN), testé dans graphExport.test.ts.
@@ -17,10 +18,11 @@
 
 import { shapeVertices, verticesToPoints, type NodeShape } from './graphShapes';
 import {
-  BUBBLE_FILL_OPACITY,
   BUBBLE_LABEL_OPACITY,
-  BUBBLE_STROKE_OPACITY,
   BUBBLE_STROKE_WIDTH,
+  bubbleFillOpacity,
+  bubbleStrokeOpacity,
+  resolveBubbleLabelPositions,
 } from './groupBubbles';
 
 export type ExportNode = {
@@ -38,9 +40,27 @@ export type ExportNode = {
   strokeWidth?: number;
 };
 
-export type ExportEdge = { x1: number; y1: number; x2: number; y2: number; width: number; opacity: number; color: string };
+export type ExportEdge = {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  width: number;
+  opacity: number;
+  color: string;
+  label?: string;
+};
 
-export type ExportBubble = { x: number; y: number; r: number; color: string; label?: string };
+export type ExportBubble = {
+  x: number;
+  y: number;
+  r: number;
+  color: string;
+  label?: string;
+  depth?: number;
+  labelX?: number;
+  labelY?: number;
+};
 
 export type GraphSvg = { svg: string; width: number; height: number };
 
@@ -61,8 +81,30 @@ export function buildGraphSvg(input: {
   bubbles?: readonly ExportBubble[];
   background: string;
   textColor: string;
+  surfaceColor?: string;
+  borderColor?: string;
 }): GraphSvg {
-  const { nodes, edges, bubbles = [], background, textColor } = input;
+  const { nodes, edges, bubbles = [], background, textColor, surfaceColor = background, borderColor = '#c98a9a' } = input;
+
+  // Positions d'étiquettes sans chevauchement pour les bulles (si non déjà fournies).
+  const autoLabels = resolveBubbleLabelPositions(
+    bubbles.map((b) => ({
+      sx: b.x,
+      sy: b.y,
+      sr: b.r,
+      label: b.label ?? '',
+      fontSize: Math.max(10, LABEL_FONT_SIZE + 1 - Math.min(2, b.depth ?? 0)),
+      depth: b.depth ?? 0,
+    })),
+  );
+  const resolvedBubbles = bubbles.map((b, i) => ({
+    ...b,
+    depth: b.depth ?? 0,
+    labelX: b.labelX ?? autoLabels[i].labelX,
+    labelY: b.labelY ?? autoLabels[i].labelY,
+    fontSize: Math.max(10, LABEL_FONT_SIZE + 1 - Math.min(2, b.depth ?? 0)),
+  }));
+
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -74,12 +116,22 @@ export function buildGraphSvg(input: {
     maxX = Math.max(maxX, n.x + Math.max(n.r, labelW));
     maxY = Math.max(maxY, n.y + Math.max(n.r, LABEL_FONT_SIZE));
   }
-  for (const b of bubbles) {
+  for (const b of resolvedBubbles) {
     const labelHalf = b.label ? (b.label.length * CHAR_WIDTH) / 2 : 0;
-    minX = Math.min(minX, b.x - Math.max(b.r, labelHalf));
-    minY = Math.min(minY, b.y - b.r - (b.label ? LABEL_FONT_SIZE + 10 : 0));
-    maxX = Math.max(maxX, b.x + Math.max(b.r, labelHalf));
-    maxY = Math.max(maxY, b.y + b.r);
+    minX = Math.min(minX, b.x - b.r, b.labelX - labelHalf);
+    minY = Math.min(minY, b.y - b.r, b.label ? b.labelY - b.fontSize - 4 : b.y - b.r);
+    maxX = Math.max(maxX, b.x + b.r, b.labelX + labelHalf);
+    maxY = Math.max(maxY, b.y + b.r, b.label ? b.labelY + 2 : b.y + b.r);
+  }
+  for (const e of edges) {
+    if (!e.label) continue;
+    const mx = (e.x1 + e.x2) / 2;
+    const my = (e.y1 + e.y2) / 2;
+    const halfW = (e.label.length * CHAR_WIDTH) / 2 + 8;
+    minX = Math.min(minX, mx - halfW);
+    maxX = Math.max(maxX, mx + halfW);
+    minY = Math.min(minY, my - 10);
+    maxY = Math.max(maxY, my + 10);
   }
   if (!Number.isFinite(minX)) {
     minX = 0;
@@ -95,17 +147,17 @@ export function buildGraphSvg(input: {
   out.push(`<?xml version="1.0" encoding="UTF-8"?>`);
   out.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="sans-serif">`);
   out.push(`<rect width="100%" height="100%" fill="${escapeXml(background)}"/>`);
-  if (bubbles.length > 0) {
+  if (resolvedBubbles.length > 0) {
     out.push(`<g>`);
-    for (const b of bubbles) {
+    for (const b of resolvedBubbles) {
       const cx = b.x + ox;
       const cy = b.y + oy;
       out.push(
-        `<circle cx="${n2(cx)}" cy="${n2(cy)}" r="${n2(b.r)}" fill="${escapeXml(b.color)}" fill-opacity="${BUBBLE_FILL_OPACITY}" stroke="${escapeXml(b.color)}" stroke-opacity="${BUBBLE_STROKE_OPACITY}" stroke-width="${BUBBLE_STROKE_WIDTH}"/>`,
+        `<circle cx="${n2(cx)}" cy="${n2(cy)}" r="${n2(b.r)}" fill="${escapeXml(b.color)}" fill-opacity="${n2(bubbleFillOpacity(b.depth))}" stroke="${escapeXml(b.color)}" stroke-opacity="${n2(bubbleStrokeOpacity(b.depth))}" stroke-width="${BUBBLE_STROKE_WIDTH}"/>`,
       );
       if (b.label) {
         out.push(
-          `<text x="${n2(cx)}" y="${n2(cy - b.r - 6)}" text-anchor="middle" font-size="${LABEL_FONT_SIZE + 1}" font-weight="600" fill="${escapeXml(b.color)}" opacity="${BUBBLE_LABEL_OPACITY}">${escapeXml(b.label)}</text>`,
+          `<text x="${n2(b.labelX + ox)}" y="${n2(b.labelY + oy)}" text-anchor="middle" font-size="${b.fontSize}" font-weight="600" fill="${escapeXml(b.color)}" opacity="${BUBBLE_LABEL_OPACITY}">${escapeXml(b.label)}</text>`,
         );
       }
     }
@@ -118,6 +170,26 @@ export function buildGraphSvg(input: {
     );
   }
   out.push(`</g>`);
+  const labelledEdges = edges.filter((e) => Boolean(e.label));
+  if (labelledEdges.length > 0) {
+    out.push(`<g>`);
+    for (const e of labelledEdges) {
+      const label = e.label;
+      if (!label) continue;
+      const mx = (e.x1 + e.x2) / 2 + ox;
+      const my = (e.y1 + e.y2) / 2 + oy;
+      const pillW = Math.max(24, label.length * (LABEL_FONT_SIZE - 1) * 0.62 + 12);
+      const pillH = LABEL_FONT_SIZE + 5;
+      const opacityAttr = e.opacity < 0.2 ? ' opacity="0.25"' : '';
+      out.push(
+        `<rect x="${n2(mx - pillW / 2)}" y="${n2(my - pillH / 2)}" width="${n2(pillW)}" height="${n2(pillH)}" rx="${n2(pillH / 2)}" fill="${escapeXml(surfaceColor)}" fill-opacity="0.88" stroke="${escapeXml(borderColor)}" stroke-opacity="0.7" stroke-width="1"${opacityAttr}/>`,
+      );
+      out.push(
+        `<text x="${n2(mx)}" y="${n2(my + 3.5)}" text-anchor="middle" font-size="${LABEL_FONT_SIZE - 1}" font-weight="500" fill="${escapeXml(textColor)}"${opacityAttr}>${escapeXml(label)}</text>`,
+      );
+    }
+    out.push(`</g>`);
+  }
   for (const n of nodes) {
     const cx = n.x + ox;
     const cy = n.y + oy;
