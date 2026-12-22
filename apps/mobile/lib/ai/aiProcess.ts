@@ -170,7 +170,7 @@ function plural(n: number, one: string, many = `${one}s`): string {
 
 const DENIAL_TEXT: Record<AiStepDenial, string> = {
   locked: '🔒 verrouillé pour l’IA',
-  outside: '⛔ hors des dossiers autorisés',
+  outside: '⛔ hors du périmètre autorisé',
   permission: '⛔ permission refusée dans les réglages de l’IA',
   disabled: '⛔ passerelle IA désactivée',
   other: '⛔ refusé',
@@ -238,7 +238,7 @@ registerStepPresenter('list_files', {
     const details: string[] = [];
     if (t.depth && t.depth > 1) details.push(`${t.depth} niveaux`);
     if (t.truncated) details.push('liste tronquée (relancer sur un sous-dossier)');
-    if (t.hidden) details.push(`${plural(t.hidden, 'élément masqué', 'éléments masqués')} (🔒 verrouillés ou hors dossiers autorisés)`);
+    if (t.hidden) details.push(`${plural(t.hidden, 'élément masqué', 'éléments masqués')} (🔒 verrouillés pour l’IA)`);
     return {
       status: 'done',
       label: `${LIST_PREFIX}${where} → ${plural(total, 'élément')}${parts.length ? ` (${parts.join(', ')})` : ''}`,

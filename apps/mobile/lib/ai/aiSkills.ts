@@ -14,7 +14,7 @@
 //
 // Invariants du fichier :
 //   • Mêmes garde-fous qu'une note jointe 📎 (canAttachNote) : une skill dans
-//     un dossier verrouillé 🔒 / hors des dossiers autorisés / sans
+//     un dossier verrouillé 🔒 / sans
 //     permission « Lire » n'est JAMAIS lue ; la raison est renvoyée.
 //   • Contenu borné (par skill et au total) : tronqué avec avertissement.
 //   • Le texte d'une skill vient de l'utilisatrice : c'est une consigne, pas

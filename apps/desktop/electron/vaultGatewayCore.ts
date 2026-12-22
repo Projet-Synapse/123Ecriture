@@ -12,7 +12,7 @@
 //   • Multi-coffres sans JAMAIS changer le coffre actif de l'application.
 //   • Autorisation coffre par coffre (isVaultAllowedForAi) vérifiée à chaque
 //     requête ; `list_vaults` ne renvoie que les coffres autorisés.
-//   • Verrous (`aiLockedPaths`) et dossiers autorisés lus dans le coffre
+//   • Verrous (`aiLockedPaths`) et dossiers verrouillés lus dans le coffre
 //     CIBLE (`<coffre>/.123ecriture/preferences.json`).
 //   • Toute écriture passe par `decideAiAction` + `resolveInVaultSafe`
 //     (confinement strict + refus des liens symboliques sortants) ; la
@@ -56,6 +56,10 @@ import {
   TASK_LISTS_FILE,
   TASKS_FILE,
 } from '../../mobile/lib/ai/aiSourceTasks';
+import {
+  resolveVaultMatch,
+  resolveVaultSegmentPath,
+} from '../../mobile/lib/ai/vaultQuery';
 import {
   runVaultAiToolDetailed,
   type McpDeps,
@@ -229,7 +233,7 @@ export function createVaultGateway(host: VaultGatewayHost) {
   }
 
   // Politique applicable à un coffre cible : réglages globaux de la passerelle
-  // + verrous et dossiers autorisés propres à CE coffre.
+  // + verrous et dossiers verrouillés propres à CE coffre.
   function loadVaultPolicy(vault: VaultRegistryEntry): { settings: AiGatewaySettings; locked: string[] } {
     const global = loadGlobalSettings();
     const vaultPrefs = readVaultPreferencesFile(vault.path);
@@ -241,7 +245,7 @@ export function createVaultGateway(host: VaultGatewayHost) {
     };
     const settings: AiGatewaySettings = {
       ...global.settings,
-      allowedFolders: vaultGw ? vaultGw.allowedFolders : global.activeVault?.id === vault.id ? global.settings.allowedFolders : [],
+      lockedFolders: vaultGw ? vaultGw.lockedFolders : global.activeVault?.id === vault.id ? global.settings.lockedFolders : [],
       ...(Object.keys(mergedAlwaysAllowed).length > 0 ? { alwaysAllowedFiles: mergedAlwaysAllowed } : {}),
     };
     return { settings, locked };
@@ -507,7 +511,9 @@ export function createVaultGateway(host: VaultGatewayHost) {
           }
           if (mode === 'links' || mode === 'neighbors') {
             if (!reqPath) return 'Paramètre « path » requis pour mode links / neighbors.';
-            const found = visibleNotes.find((p) => p.toLowerCase() === reqPath.toLowerCase());
+            const found =
+              visibleNotes.find((p) => p.toLowerCase() === reqPath.toLowerCase()) ??
+              resolveVaultSegmentPath(reqPath, visibleNotes, 'file').match;
             if (!found) return `Note introuvable ou non accessible : « ${reqPath} ».`;
             if (mode === 'links') {
               const out = [...(index.out.get(found) ?? [])];
@@ -546,7 +552,9 @@ export function createVaultGateway(host: VaultGatewayHost) {
     const activeId = host.getActiveVaultId();
     const authorized = vaults.filter((v) => isVaultAllowedForAi(v.id, activeId, settings));
 
-    if (!vaultArg) {
+    const matched = resolveVaultMatch(vaultArg, authorized);
+
+    if (matched.kind === 'active') {
       const active = vaults.find((v) => v.id === activeId);
       if (!active) return { error: 'Aucun coffre actif. Utilise list_vaults pour choisir un coffre autorisé.' };
       if (!isVaultAllowedForAi(active.id, activeId, settings)) {
@@ -555,16 +563,23 @@ export function createVaultGateway(host: VaultGatewayHost) {
       return { id: active.id, name: active.name, deps: buildSingleVaultDeps(active, client, source) };
     }
 
-    const q = vaultArg.trim().toLowerCase();
-    const target = vaults.find((v) => v.id.toLowerCase() === q || v.name.trim().toLowerCase() === q);
-    if (!target || !isVaultAllowedForAi(target.id, activeId, settings)) {
-      const hint =
-        authorized.length > 0
-          ? ` Coffres autorisés : ${authorized.map((v) => `« ${v.name} »`).join(', ')}.`
-          : ' Aucun coffre n’est autorisé pour l’IA.';
-      return { error: `Coffre « ${vaultArg} » introuvable ou non autorisé pour l’IA.${hint}` };
+    if (matched.kind === 'match') {
+      const target = matched.vault;
+      return { id: target.id, name: target.name, deps: buildSingleVaultDeps(target, client, source) };
     }
-    return { id: target.id, name: target.name, deps: buildSingleVaultDeps(target, client, source) };
+
+    if (matched.kind === 'ambiguous') {
+      const list = matched.candidates.map((v) => `« ${v.name} »`).join(', ');
+      return {
+        error: `Le nom de coffre « ${vaultArg} » correspond à plusieurs coffres (${list}). Laisse le paramètre « vault » vide pour le coffre actif, ou précise un nom exact (voir list_vaults).`,
+      };
+    }
+
+    const hint =
+      authorized.length > 0
+        ? ` Laisse le paramètre « vault » vide pour utiliser le coffre actif, ou choisis parmi : ${authorized.map((v) => `« ${v.name} »`).join(', ')}.`
+        : ' Aucun coffre n’est autorisé pour l’IA.';
+    return { error: `Coffre « ${vaultArg} » introuvable ou non autorisé pour l’IA.${hint}` };
   }
 
   function createMcpDeps(client?: string, source?: AiJournalSource): McpDeps {

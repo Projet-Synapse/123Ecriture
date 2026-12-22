@@ -80,8 +80,8 @@ describe('serveur MCP (lecture seule)', () => {
     expect(ask.journal[0].decision).toBe('ask');
   });
 
-  it('dossiers autorisés', async () => {
-    const { d } = deps({ allowedFolders: ['Notes'] });
+  it('dossiers verrouillés', async () => {
+    const { d } = deps({ lockedFolders: ['Projets'] });
     expect((await call(d, 'list_files', {})).text).toBe('Notes/Idées.md\nNotes/image.png');
     expect((await call(d, 'read_file', { path: 'Projets/Roman.md' })).isError).toBe(true);
   });
@@ -109,7 +109,7 @@ describe('options de l’Assistant (recherche riche, plafonds)', () => {
     expect(res.text).not.toContain('Privé');
     expect(journal.at(-1)).toMatchObject({ action: 'search', decision: 'allow', reason: '2 résultat(s).' });
 
-    const restricted = deps({ allowedFolders: ['Projets'] });
+    const restricted = deps({ lockedFolders: ['Notes'] });
     restricted.d.search = d.search;
     const only = await call(restricted.d, 'search', { query: 'dragon' });
     expect(only.text).toBe('Projets/Roman.md\n  Le dragon dort');

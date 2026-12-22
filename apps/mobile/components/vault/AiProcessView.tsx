@@ -19,7 +19,7 @@ import type { Theme } from '../../theme';
 // Chaque étape montre le CHEMIN EXACT consulté (dossier listé, note lue),
 // cliquable pour l'ouvrir ; une liste dépliable donne les éléments listés ou
 // les résultats d'une recherche ; les refus disent pourquoi (🔒 verrouillé,
-// hors dossiers autorisés). Jamais le contenu lu.
+// dossier verrouillé). Jamais le contenu lu.
 //
 //////////////////////////////////////////////////////////////////////////////
 

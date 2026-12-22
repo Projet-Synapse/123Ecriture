@@ -19,7 +19,7 @@
 //     la vue graphique, son nombre de VOISINS distincts (A→B et B→A = 1).
 //   • Seules les notes passées en entrée existent : l'appelant filtre ce que
 //     l'IA a le droit de voir AVANT de construire l'index (verrous 🔒,
-//     dossiers autorisés) — un lien vers une note cachée n'apparaît jamais.
+//     dossiers verrouillés) — un lien vers une note cachée n'apparaît jamais.
 //
 // SOMMAIRE :
 //   1. Lecture des liens — extractWikiLinks

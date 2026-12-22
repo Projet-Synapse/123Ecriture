@@ -363,8 +363,8 @@ describe('Assistant cherche d’elle-même dans le coffre', () => {
     const hits = await search('dragon', 10);
     expect(hits.map((h) => h.relPath)).toEqual(['Public.md']);
     expect(reads).toEqual(['Public.md']);
-    // Dossiers autorisés : seul « Public.md » est hors de « Autorisé ».
-    const restricted = createAiVaultSearch(async () => ({ settings: { ...enabled, allowedFolders: ['Autorisé'] }, locked: [] }), {
+    // Dossiers verrouillés : « Privé » est verrouillé dans la passerelle.
+    const restricted = createAiVaultSearch(async () => ({ settings: { ...enabled, lockedFolders: ['Privé', 'Public.md'] }, locked: [] }), {
       listTree: async () => tree,
       readNote: async (p) => {
         reads.push(p);

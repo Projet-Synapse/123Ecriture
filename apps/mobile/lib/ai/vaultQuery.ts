@@ -17,7 +17,7 @@
 //   • Module PUR (aucun import React/RN/Electron).
 //   • Comparaison « repliée » : casse, accents et apostrophes typographiques
 //     ignorés (« L’homme volant » = « l'homme volant »).
-//   • Aucun accès au coffre ici : les droits (verrous, dossiers autorisés)
+//   • Aucun accès au coffre ici : les droits (verrous, dossiers verrouillés)
 //     restent appliqués par l'appelant sur chaque chemin.
 //
 //////////////////////////////////////////////////////////////////////////////
@@ -225,4 +225,189 @@ export function resolveLoosePath(wanted: string, visiblePaths: readonly string[]
     }
   }
   return { near: exact.length > 1 ? exact.slice(0, 5) : near };
+}
+
+//////// Résolution souple (coffres & segments de chemin) ///////////////////
+
+// Normalise un segment de chemin ou un nom de coffre en ignorant :
+//   • les emojis, pictogrammes et symboles décoratifs ;
+//   • les sélecteurs de variation emoji / ZWJ ;
+//   • les préfixes numériques de tri (« 0. », « 1. », « 2. », « 01 - », « 1) »)
+//     s'il reste du texte après ;
+//   • la casse, les accents (NFC/NFD), les apostrophes typographiques et les
+//     espaces multiples.
+export function foldSegmentLoose(segment: string): string {
+  const cleaned = foldLoose(segment)
+    .replace(/[\u200D\u20E3]/g, '')
+    .replace(/[\p{Extended_Pictographic}\p{So}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // Retire un préfixe numérique de tri uniquement s'il reste un libellé après.
+  const withoutPrefix = cleaned.replace(/^\d+\s*[.)\-_:]\s*(?=\S)/, '').trim();
+  return withoutPrefix || cleaned;
+}
+
+const ACTIVE_VAULT_PLACEHOLDERS = new Set([
+  'coffre',
+  'actif',
+  'active',
+  'default',
+  'defaut',
+  'current',
+  'courant',
+  'ce coffre',
+  'coffre actif',
+  'coffre courant',
+  'coffre par defaut',
+  'mon coffre',
+  'vault',
+  'active vault',
+  'current vault',
+  'default vault',
+  'main',
+  'principal',
+  'local',
+]);
+
+// Forme normalisée d'un nom de coffre pour comparaison tolérante.
+export function foldVaultName(raw: string): string {
+  return foldSegmentLoose(raw)
+    .replace(/[^\p{L}\p{N}'\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isActiveVaultPlaceholder(raw: string): boolean {
+  const key = foldVaultName(raw);
+  return key.length === 0 || ACTIVE_VAULT_PLACEHOLDERS.has(key);
+}
+
+export type VaultMatchResult<T> =
+  | { kind: 'active' }
+  | { kind: 'match'; vault: T }
+  | { kind: 'not_found' }
+  | { kind: 'ambiguous'; candidates: T[] };
+
+// Résout le paramètre `vault` parmi les coffres autorisés :
+//   1. vide / absent → coffre actif ;
+//   2. correspondance exacte (id ou nom, casse ignorée) → ce coffre ;
+//   3. placeholder générique LLM (« coffre », « actif », « default », …) → coffre actif ;
+//   4. correspondance souple (emojis, casse, accents, espaces ignorés) →
+//      ce coffre s'il est UNIQUE.
+export function resolveVaultMatch<T extends { id: string; name: string }>(
+  vaultArg: string | undefined,
+  authorized: readonly T[],
+): VaultMatchResult<T> {
+  const trimmed = (vaultArg ?? '').trim();
+  if (!trimmed) return { kind: 'active' };
+
+  const lower = trimmed.toLowerCase();
+  const exact = authorized.find((v) => v.id.toLowerCase() === lower || v.name.trim().toLowerCase() === lower);
+  if (exact) return { kind: 'match', vault: exact };
+
+  if (isActiveVaultPlaceholder(trimmed)) return { kind: 'active' };
+
+  const folded = foldVaultName(trimmed);
+  if (!folded) return { kind: 'active' };
+
+  const looseMatches = authorized.filter((v) => foldVaultName(v.name) === folded);
+  if (looseMatches.length === 1) return { kind: 'match', vault: looseMatches[0] };
+  if (looseMatches.length > 1) return { kind: 'ambiguous', candidates: looseMatches };
+
+  return { kind: 'not_found' };
+}
+
+function stripNoteExt(name: string): string {
+  return name.replace(/\.(md|mdx)$/i, '');
+}
+
+function matchSegmentAtTier(
+  wantedSeg: string,
+  candidates: readonly string[],
+  allowStripExt: boolean,
+  tier: 'exact' | 'loose' | 'segment',
+): string[] {
+  if (tier === 'exact') {
+    return candidates.filter((c) => c === wantedSeg);
+  }
+  const fn = tier === 'loose' ? foldLoose : foldSegmentLoose;
+  const target = fn(wantedSeg);
+  const targetNoExt = allowStripExt ? fn(stripNoteExt(wantedSeg)) : '';
+  if (!target && !targetNoExt) return [];
+  return candidates.filter((c) => {
+    if (fn(c) === target) return true;
+    if (allowStripExt && targetNoExt && fn(stripNoteExt(c)) === targetNoExt) return true;
+    return false;
+  });
+}
+
+// Résout un chemin approximatif segment par segment dans le coffre réel
+// (ex. « L'Homme Volant/Storytelling » → « 2. 🦸 L'HOMME VOLANT/📖 STORYTELLING »).
+// Règles strictes :
+//   • rejette les chemins absolus, `..`, `.` et les segments cachés (`.git`, `.123ecriture`) ;
+//   • ne résout QUE s'il existe une correspondance UNIQUE à chaque segment ;
+//   • l'appelant DOIT appliquer decideAiAction / verrous APRÈS résolution sur le chemin réel.
+export function resolveVaultSegmentPath(
+  wanted: string,
+  allFiles: readonly string[],
+  kind: 'file' | 'folder' | 'any' = 'any',
+): { match?: string; ambiguous?: boolean } {
+  const raw = wanted.trim();
+  if (!raw || /^([a-z]:|\/|\\)/i.test(raw)) return {};
+  const norm = normalizeFolderArg(raw);
+  if (!norm) return {};
+  const wantedSegs = norm.split('/').filter(Boolean);
+  if (wantedSegs.length === 0) return {};
+  if (wantedSegs.some((s) => s === '..' || s === '.' || s.startsWith('.'))) return {};
+
+  // Découpe les fichiers une seule fois pour cette résolution.
+  let pool = allFiles.map((p) => p.split('/'));
+  const resolvedSegs: string[] = [];
+
+  for (let i = 0; i < wantedSegs.length; i += 1) {
+    const isLast = i === wantedSegs.length - 1;
+    const uniqueSegs = new Set<string>();
+    for (const segs of pool) {
+      if (kind === 'folder') {
+        if (segs.length > i + 1) uniqueSegs.add(segs[i]);
+      } else if (kind === 'file') {
+        if (isLast ? segs.length === i + 1 : segs.length > i + 1) uniqueSegs.add(segs[i]);
+      } else {
+        if (segs.length >= i + 1) uniqueSegs.add(segs[i]);
+      }
+    }
+    const segList = [...uniqueSegs];
+    if (segList.length === 0) return {};
+
+    const allowStripExt = isLast && kind !== 'folder';
+    let picked: string | null = null;
+    for (const tier of ['exact', 'loose', 'segment'] as const) {
+      const hits = matchSegmentAtTier(wantedSegs[i], segList, allowStripExt, tier);
+      if (hits.length === 1) {
+        picked = hits[0];
+        break;
+      }
+      if (hits.length > 1) {
+        return { ambiguous: true };
+      }
+    }
+    if (!picked) return {};
+    resolvedSegs.push(picked);
+    pool = pool.filter((segs) => segs[i] === picked);
+  }
+
+  return { match: resolvedSegs.join('/') };
+}
+
+// Résout le dossier parent d'un nouveau fichier (create_file / destination move_file)
+// sans toucher au nom du fichier final.
+export function resolveParentFolderPath(wantedFilePath: string, allFiles: readonly string[]): string | null {
+  const norm = normalizeFolderArg(wantedFilePath);
+  const slash = norm.lastIndexOf('/');
+  if (slash <= 0) return null;
+  const dir = norm.slice(0, slash);
+  const file = norm.slice(slash + 1);
+  if (!file || file === '.' || file === '..' || file.startsWith('.')) return null;
+  const res = resolveVaultSegmentPath(dir, allFiles, 'folder');
+  return res.match ? `${res.match}/${file}` : null;
 }

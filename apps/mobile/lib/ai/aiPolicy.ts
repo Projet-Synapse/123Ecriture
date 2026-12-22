@@ -12,7 +12,7 @@
 //      .123ecriture, .trash, .git…) → refus ;
 //   3. élément VERROUILLÉ (lib/ai/aiLock.ts), source OU destination →
 //      refus, TOUJOURS, quelles que soient les autorisations ;
-//   4. dossiers autorisés renseignés et chemin hors de ces dossiers →
+//   4. dossier verrouillé dans la passerelle (lockedFolders) →
 //      refus ;
 //   5. autorisation du type d'action : Interdit / Demander / Toujours.
 //
@@ -35,8 +35,9 @@ export type AiDecision = { decision: AiPermission; reason: string };
 export type AiGatewaySettings = {
   enabled: boolean;
   permissions: Record<AiAction, AiPermission>;
-  // Vide = tout le coffre (moins les éléments verrouillés).
-  allowedFolders: string[];
+  // Dossiers verrouillés pour l'IA (coffre actif) — vide = tout le coffre actif est accessible
+  // (moins les éléments verrouillés 🔒 et les dossiers internes).
+  lockedFolders: string[];
   // Autorisation coffre par coffre (IDs des coffres supplémentaires autorisés).
   // Le coffre actif est autorisé par défaut, sauf s'il figure dans excludedVaultIds.
   allowedVaultIds?: string[];
@@ -85,7 +86,7 @@ export const DEFAULT_AI_GATEWAY: AiGatewaySettings = {
     template: 'ask',
     format: 'ask',
   },
-  allowedFolders: [],
+  lockedFolders: [],
   lanEnabled: false,
   lanAllowedIps: [],
 };
@@ -272,7 +273,8 @@ export function normalizeAiGateway(raw: unknown): AiGatewaySettings {
   const out: AiGatewaySettings = {
     enabled: typeof r.enabled === 'boolean' ? r.enabled : DEFAULT_AI_GATEWAY.enabled,
     permissions,
-    allowedFolders: normalizeLockedPaths(r.allowedFolders),
+    // Migration : les anciens `allowedFolders` ne bloquent plus le coffre actif.
+    lockedFolders: normalizeLockedPaths(r.lockedFolders),
     lanEnabled: r.lanEnabled === true,
     lanAllowedIps: normalizeAllowedIps(r.lanAllowedIps),
   };
@@ -297,10 +299,68 @@ function isInvalidOrInternal(path: string): boolean {
   return segments.some((s) => s === '..' || s === '.' || s.startsWith('.'));
 }
 
-function insideAllowed(path: string, allowedFolders: readonly string[]): boolean {
-  if (allowedFolders.length === 0) return true;
-  // Même règle d'inclusion (héritage, casse) que le verrouillage.
-  return isAiLocked(path, allowedFolders);
+function remapPathList(list: readonly string[], oldRelPath: string, newRelPath: string): { next: string[]; changed: boolean } {
+  const oldNorm = normalizeLockPath(oldRelPath);
+  const newNorm = normalizeLockPath(newRelPath);
+  if (!oldNorm || !newNorm || foldPathKey(oldNorm) === foldPathKey(newNorm)) {
+    return { next: [...list], changed: false };
+  }
+  const oldSegs = oldNorm.split('/').filter(Boolean);
+  const oldFolded = oldSegs.map((s) => foldPathKey(s));
+  let changed = false;
+  const mapped = list.map((raw) => {
+    const norm = normalizeLockPath(raw);
+    if (!norm) return raw;
+    const segs = norm.split('/').filter(Boolean);
+    if (segs.length < oldSegs.length) return raw;
+    const matches = oldFolded.every((seg, i) => foldPathKey(segs[i]) === seg);
+    if (!matches) return raw;
+    changed = true;
+    const tail = segs.slice(oldSegs.length);
+    return tail.length === 0 ? newNorm : `${newNorm}/${tail.join('/')}`;
+  });
+  return changed ? { next: normalizeLockedPaths(mapped), changed: true } : { next: [...list], changed: false };
+}
+
+// Met à jour automatiquement `lockedFolders` et `alwaysAllowedFiles` après
+// renommage ou déplacement d'un dossier (ou d'un fichier). Renvoie la même
+// référence d'objet si rien ne change (évite une écriture inutile).
+export function remapGatewayFolderPaths(
+  settings: AiGatewaySettings,
+  oldRelPath: string,
+  newRelPath: string,
+  vaultId?: string | null,
+): AiGatewaySettings {
+  const oldNorm = normalizeLockPath(oldRelPath);
+  const newNorm = normalizeLockPath(newRelPath);
+  if (!oldNorm || !newNorm || foldPathKey(oldNorm) === foldPathKey(newNorm)) return settings;
+
+  const foldersRes = remapPathList(settings.lockedFolders, oldNorm, newNorm);
+  let alwaysChanged = false;
+  let nextAlways = settings.alwaysAllowedFiles;
+
+  if (settings.alwaysAllowedFiles) {
+    const targetKeys = vaultId
+      ? new Set([vaultId.trim(), 'default'].filter(Boolean))
+      : new Set(Object.keys(settings.alwaysAllowedFiles));
+    const updatedMap: Record<string, string[]> = { ...settings.alwaysAllowedFiles };
+    for (const [key, paths] of Object.entries(settings.alwaysAllowedFiles)) {
+      if (!targetKeys.has(key)) continue;
+      const res = remapPathList(paths, oldNorm, newNorm);
+      if (res.changed) {
+        alwaysChanged = true;
+        updatedMap[key] = res.next;
+      }
+    }
+    if (alwaysChanged) nextAlways = updatedMap;
+  }
+
+  if (!foldersRes.changed && !alwaysChanged) return settings;
+  return {
+    ...settings,
+    ...(foldersRes.changed ? { lockedFolders: foldersRes.next } : {}),
+    ...(alwaysChanged ? { alwaysAllowedFiles: nextAlways } : {}),
+  };
 }
 
 export type AiRequest = {
@@ -311,19 +371,6 @@ export type AiRequest = {
   // Destination d'un renommage / déplacement.
   destPath?: string;
 };
-
-const ALLOWED_HINT_MAX = 12;
-
-// Aide à se corriger après un refus « hors des dossiers autorisés » : les dossiers
-// autorisés à l'IA. Jamais un dossier verrouillé (ni rien dedans) : le refus ne doit
-// pas révéler ce qui est verrouillé.
-export function allowedFoldersHint(settings: AiGatewaySettings, lockedPaths: readonly string[]): string {
-  const open = settings.allowedFolders.filter((f) => f && !isAiLocked(f, lockedPaths));
-  if (open.length === 0) return '';
-  const shown = open.slice(0, ALLOWED_HINT_MAX).map((f) => `« ${f} »`);
-  const more = open.length > shown.length ? ` (+${open.length - shown.length})` : '';
-  return ` Dossiers autorisés : ${shown.join(', ')}${more}. Recopie un chemin qui commence par l’un d’eux.`;
-}
 
 export function decideAiAction(
   settings: AiGatewaySettings,
@@ -339,8 +386,8 @@ export function decideAiAction(
     if (isRoot) continue;
     if (!p || isInvalidOrInternal(raw)) return { decision: 'deny', reason: `Chemin refusé : « ${raw} ».` };
     if (isAiLocked(p, lockedPaths)) return { decision: 'deny', reason: `« ${p} » est verrouillé pour l’IA.` };
-    if (!insideAllowed(p, settings.allowedFolders)) {
-      return { decision: 'deny', reason: `« ${p} » est hors des dossiers autorisés.${allowedFoldersHint(settings, lockedPaths)}` };
+    if (isAiLocked(p, settings.lockedFolders)) {
+      return { decision: 'deny', reason: `« ${p} » est dans un dossier verrouillé pour l’IA.` };
     }
   }
   const permission = settings.permissions[request.action] ?? 'deny';

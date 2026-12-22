@@ -137,7 +137,7 @@ describe('search : une phrase longue trouve quand même le dossier', () => {
     const r1b = await run(onlyProject.deps, 'search', { query: LONG_QUERY });
     expect(r1b.text).not.toContain(HV);
     expect(r1b.text).toContain('Privé/Homme volant secret.md');
-    const restricted = makeDeps({ ...enabled, allowedFolders: ['L’ENCHANTERESSE'] }, []);
+    const restricted = makeDeps({ ...enabled, lockedFolders: [HV, 'Privé'] }, []);
     const r2 = await run(restricted.deps, 'search', { query: LONG_QUERY });
     expect(r2.text).toMatch(/^Aucun résultat/);
   });

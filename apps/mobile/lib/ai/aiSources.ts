@@ -18,10 +18,8 @@
 //   • Droits : passerelle activée ET permission « Lire » accordée (« Demander »
 //     = refus, comme partout) ET case de la source cochée (Paramètres → IA /
 //     Passerelle, `disabledSources` : absent = tout activé).
-//   • TÂCHES et CALENDRIER n'appartiennent à aucun dossier : dès que des
-//     « dossiers autorisés » sont renseignés, ils restent fermés à l'IA
-//     (refus expliqué). Les [[liens]] qu'ils contiennent vers une note
-//     verrouillée / hors dossiers autorisés sont masqués.
+//   • TÂCHES et CALENDRIER : les [[liens]] qu'ils contiennent vers une note
+//     verrouillée 🔒 ou un dossier verrouillé sont masqués.
 //   • GRAPHE : l'index n'est construit que sur les notes VISIBLES pour l'IA
 //     (lecture de ces seules notes, comme read_file).
 //   • Chaque appel est JOURNALISÉ (deps.log), refus compris.
@@ -136,12 +134,9 @@ export function buildSourcesPrompt(sources: readonly AiSource[], now: Date = new
 //////// 3. Droits ///////////////////////////////////////////////////////////
 
 // null = autorisé ; sinon la raison du refus (affichée à l’Assistant et dans le journal).
-export function sourceDenied(source: AiSource, settings: AiGatewaySettings, locked: readonly string[]): string | null {
+export function sourceDenied(_source: AiSource, settings: AiGatewaySettings, locked: readonly string[]): string | null {
   const read = decideAiAction(settings, locked, { action: 'read', path: '' });
   if (read.decision !== 'allow') return read.reason;
-  if ((source === 'tasks' || source === 'calendar') && settings.allowedFolders.length > 0) {
-    return `les ${source === 'tasks' ? 'tâches' : 'évènements'} n’appartiennent à aucun dossier : l’IA est limitée à des dossiers autorisés, elles restent fermées.`;
-  }
   return null;
 }
 
