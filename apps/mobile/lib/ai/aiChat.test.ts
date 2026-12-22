@@ -327,7 +327,7 @@ describe('Assistant cherche d’elle-même dans le coffre', () => {
     const system = (sent[0].body.messages as { content: string }[])[0].content;
     expect(system.startsWith('Tu es Marnus.')).toBe(true);
     expect(system).toContain('OUTILS :');
-    expect((sent[0].body.tools as { function: { name: string } }[]).map((t) => t.function.name)).toEqual(['list_files', 'read_file', 'search']);
+    expect((sent[0].body.tools as { function: { name: string } }[]).map((t) => t.function.name)).toEqual(['list_files', 'read_file', 'read_files', 'search']);
   });
 
   it('refuse un résultat de recherche verrouillé, même si le moteur le renvoie', async () => {
@@ -388,7 +388,7 @@ describe('Assistant cherche d’elle-même dans le coffre', () => {
   it(`s’arrête après ${AI_MAX_TOOL_CALLS} appels d’outils puis répond sans outil`, async () => {
     const { deps } = vault([], { 'A.md': 'a' });
     const { http, sent } = fakeServer([
-      ...Array.from({ length: 12 }, (_, n) => () => ({ text: toolCall('search', { query: `encore ${n}` }) })),
+      ...Array.from({ length: AI_MAX_TOOL_CALLS + 4 }, (_, n) => () => ({ text: toolCall('search', { query: `encore ${n}` }) })),
     ]);
     // Après la limite, le serveur factice « insiste » encore : le dernier tour n'a plus d'outils.
     const finalAnswer = say('Voici ce que j’ai.');
@@ -412,7 +412,7 @@ describe('Assistant cherche d’elle-même dans le coffre', () => {
   it('exécute au plus la limite d’appels même si le modèle en demande beaucoup d’un coup', async () => {
     const { deps } = vault([], { 'A.md': 'a' });
     const many = JSON.stringify({
-      message: { content: '', tool_calls: Array.from({ length: 8 }, (_, n) => ({ function: { name: 'search', arguments: { query: `q${n}` } } })) },
+      message: { content: '', tool_calls: Array.from({ length: AI_MAX_TOOL_CALLS + 4 }, (_, n) => ({ function: { name: 'search', arguments: { query: `q${n}` } } })) },
     });
     const { http } = fakeServer([() => ({ text: many }), () => ({ text: say('fini') })]);
     const result = await runTurn(http, deps);

@@ -71,7 +71,7 @@ export type AiLiveProcess = {
   phase: AiLivePhase;
 };
 
-export const AI_STEPS_MAX = 24;
+export const AI_STEPS_MAX = 64;
 export const AI_STEP_ENTRIES_MAX = 40;
 export const AI_REASONING_STORED_MAX = 6000;
 const DETAIL_MAX = 200;
@@ -286,6 +286,55 @@ registerStepPresenter('read_file', {
   },
 });
 
+function formatReadSizeFr(chars: number): string {
+  if (chars >= 1000) return `${(chars / 1000).toFixed(1).replace('.', ',')} ko`;
+  return plural(chars, 'caractère');
+}
+
+registerStepPresenter('read_files', {
+  start: (args) => {
+    const folder = normalizePath(argText(args, 'folder'));
+    const paths = Array.isArray(args.paths) ? args.paths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0) : [];
+    const target = folder || (paths.length > 0 ? plural(paths.length, 'fichier') : '');
+    return {
+      kind: 'vault_read',
+      label: target ? `📚 Lecture groupée : ${target}` : '📚 Lecture groupée',
+      liveLabel: folder ? `📚 Lit les notes de ${folder}` : paths.length > 0 ? `📚 Lit ${plural(paths.length, 'note')}…` : '📚 Lit plusieurs notes…',
+      ...(folder ? { path: folder, folder: true } : {}),
+    };
+  },
+  finish: (o, args) => {
+    const t = o.trace;
+    const folder = normalizePath(argText(args, 'folder'));
+    const paths = Array.isArray(args.paths) ? args.paths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0) : [];
+    const target = clip(t?.path || folder || (paths.length > 0 ? plural(paths.length, 'fichier') : 'sélection'), PATH_MAX);
+    if (!t) return null;
+    if (t.denied) return deniedPatch('📚 Lecture groupée : ', target, t, o.text, Boolean(folder));
+    if (t.notFound) {
+      return {
+        status: 'error',
+        label: `📚 Lecture groupée : ${target} → introuvable`,
+        detail: t.entries?.length ? 'Dossiers ou notes proches proposés à l’Assistant' : undefined,
+        ...entriesOf(t),
+      };
+    }
+    const total = t.total ?? 0;
+    const chars = t.chars ?? 0;
+    const details: string[] = [];
+    if (t.correctedFrom) details.push(`Chemin corrigé (demandé : ${clip(t.correctedFrom, 120)})`);
+    if (t.truncated) details.push('au moins une note tronquée');
+    if (t.hidden) details.push(`${plural(t.hidden, 'élément masqué', 'éléments masqués')} (🔒 verrouillés pour l’IA)`);
+    return {
+      status: total > 0 ? 'done' : 'error',
+      label: `📚 Lecture groupée : ${target} → ${plural(total, 'fichier lu', 'fichiers lus')}${chars > 0 ? ` (${formatReadSizeFr(chars)})` : ''}`,
+      detail: details.join(' · ') || undefined,
+      truncated: t.truncated || undefined,
+      ...(folder ? { path: t.path || folder, folder: true } : {}),
+      ...entriesOf(t),
+    };
+  },
+});
+
 registerStepPresenter('search', {
   start: (args) => {
     const q = clip(argText(args, 'query'), 80);
@@ -367,6 +416,14 @@ export function summarizeToolResult(name: string, text: string, isError: boolean
   if (name === 'read_file') {
     const truncated = /… \(tronqué/.test(text);
     return { status: 'done', detail: `${text.length.toLocaleString('fr-FR')} caractères lus${truncated ? ' (tronqué)' : ''}` };
+  }
+  if (name === 'read_files') {
+    const count = (text.match(/^=== .+ ===$/gm) ?? []).length;
+    const truncated = /… \(tronqué/.test(text);
+    return {
+      status: 'done',
+      detail: `${plural(count, 'fichier lu', 'fichiers lus')} (${formatReadSizeFr(text.length)})${truncated ? ', tronqué' : ''}`,
+    };
   }
   if (name === 'list_files') {
     const lines = text.split('\n').filter((l) => l && !l.startsWith('…') && !l.startsWith('ℹ️'));
@@ -509,9 +566,14 @@ export function consultedPaths(processes: readonly (AiStoredProcess | undefined 
   const notes: string[] = [];
   for (const p of processes) {
     for (const s of p?.steps ?? []) {
-      if (s.status !== 'done' || !s.path || s.repeated) continue;
-      if (s.kind === 'vault_list' && !folders.includes(s.path)) folders.push(s.path);
-      if (s.kind === 'vault_read' && !notes.includes(s.path)) notes.push(s.path);
+      if (s.status !== 'done' || s.repeated) continue;
+      if (s.kind === 'vault_list' && s.path && !folders.includes(s.path)) folders.push(s.path);
+      if (s.kind === 'vault_read') {
+        if (s.path && !s.folder && !notes.includes(s.path)) notes.push(s.path);
+        for (const e of s.entries ?? []) {
+          if (!e.folder && e.path && !notes.includes(e.path)) notes.push(e.path);
+        }
+      }
     }
   }
   return { folders: folders.slice(-max), notes: notes.slice(-max) };
@@ -538,7 +600,14 @@ export function fallbackSummary(steps: readonly AiStep[], reason: 'limit' | 'emp
       ? 'J’ai atteint ma limite d’appels d’outils avant de pouvoir rédiger une vraie réponse. Voici ce que j’ai consulté :'
       : 'Je n’ai pas réussi à rédiger de réponse après mes recherches. Voici ce que j’ai consulté :';
   const lines = done.map((s) => `- ${s.label}${s.detail && s.status !== 'done' ? ` (${s.detail})` : ''}`);
-  const links = [...new Set(done.filter((s) => s.kind === 'vault_read' && s.status === 'done' && s.path).map((s) => s.path as string))]
-    .map((p) => `[[${baseName(p).replace(/\.mdx?$/i, '')}]]`);
+  const readNotePaths: string[] = [];
+  for (const s of done) {
+    if (s.kind !== 'vault_read' || s.status !== 'done') continue;
+    if (s.path && !s.folder) readNotePaths.push(s.path);
+    for (const e of s.entries ?? []) {
+      if (!e.folder && e.path) readNotePaths.push(e.path);
+    }
+  }
+  const links = [...new Set(readNotePaths)].map((p) => `[[${baseName(p).replace(/\.mdx?$/i, '')}]]`);
   return [head, ...lines, ...(links.length > 0 ? [`Notes lues : ${links.join(', ')}.`] : []), 'Dis-moi quelle note ou quel dossier approfondir et je continue.'].join('\n');
 }

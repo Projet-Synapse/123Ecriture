@@ -83,7 +83,7 @@ describe('registre et réglage', () => {
 
   it('aiToolDefs ajoute les sources sans toucher aux outils existants', () => {
     const base = aiToolDefs(false).map((d) => d.name);
-    expect(base).toEqual(['list_files', 'read_file', 'search']);
+    expect(base).toEqual(['list_files', 'read_file', 'read_files', 'search']);
     const env = (disabledSources: AiSource[], withSources = true) => ({
       settings: { ...DEFAULT_AI_CHAT, disabledSources },
       vault: (withSources ? { sources: setup().ctx.sources } : {}) as McpDeps,
@@ -329,7 +329,7 @@ describe('Assistant raisonne sur plusieurs sources', () => {
     delete deps.sources;
     const { http, sent } = server([say('ok')]);
     await runAiTurn({ settings: DEFAULT_AI_CHAT, gateway: enabledGateway, history: [], userText: 'x', includeNote: false, note: null, http, vault: deps });
-    expect((sent[0].tools ?? []).map((t) => t.function.name)).toEqual(['list_files', 'read_file', 'search']);
+    expect((sent[0].tools ?? []).map((t) => t.function.name)).toEqual(['list_files', 'read_file', 'read_files', 'search']);
   });
 
   it('createRendererAiVault fournit le pont de sources', () => {

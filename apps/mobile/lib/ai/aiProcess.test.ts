@@ -64,7 +64,7 @@ describe('enregistrement', () => {
     });
     expect(stored?.steps[1]).toMatchObject({ status: 'error', detail: 'interrompu' });
     expect(stored?.reasoning?.length).toBeLessThan(AI_REASONING_STORED_MAX + 40);
-    const many = toStoredProcess({ steps: Array.from({ length: 30 }, (_, i) => ({ id: `s${i}`, kind: 'other' as const, label: 'x', status: 'done' as const })) });
+    const many = toStoredProcess({ steps: Array.from({ length: AI_STEPS_MAX + 10 }, (_, i) => ({ id: `s${i}`, kind: 'other' as const, label: 'x', status: 'done' as const })) });
     expect(many?.steps).toHaveLength(AI_STEPS_MAX);
     expect(toStoredProcess({ steps: [], reasoning: '  ' })).toBeUndefined();
   });

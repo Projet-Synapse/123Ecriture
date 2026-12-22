@@ -67,10 +67,10 @@ describe('outils coupés pour la conversation', () => {
     await turn(a.http, deps);
     const b = server([say('ok')]);
     await turn(b.http, deps, {});
-    expect(toolNames(a.sent[0]).sort()).toEqual(['list_files', 'read_file', 'search']);
+    expect(toolNames(a.sent[0]).sort()).toEqual(['list_files', 'read_file', 'read_files', 'search']);
     expect(toolNames(b.sent[0])).toEqual(toolNames(a.sent[0]));
     expect(systemOf(b.sent[0])).toBe(systemOf(a.sent[0]));
-    expect(systemOf(a.sent[0])).toContain('- search : cherche dans les noms et le contenu des notes ; list_files : montre un dossier (depth 2 = ses sous-dossiers aussi) ; read_file : lit une note.');
+    expect(systemOf(a.sent[0])).toContain('- search : cherche dans les noms et le contenu des notes ; list_files : montre un dossier (depth 2 = ses sous-dossiers aussi) ; read_files : lit plusieurs notes (paths) ou tout un dossier (folder, depth 1–2) en UN SEUL appel ; read_file : lit une note précise (ou la suite avec offset).');
     expect(systemOf(a.sent[0])).not.toContain('Outils désactivés');
   });
 
@@ -78,9 +78,9 @@ describe('outils coupés pour la conversation', () => {
     const { deps } = vault();
     const s = server([say('ok')]);
     await turn(s.http, deps, { disabledTools: ['search'] });
-    expect(toolNames(s.sent[0]).sort()).toEqual(['list_files', 'read_file']);
+    expect(toolNames(s.sent[0]).sort()).toEqual(['list_files', 'read_file', 'read_files']);
     const system = systemOf(s.sent[0]);
-    expect(system).toContain('- list_files : montre un dossier (depth 2 = ses sous-dossiers aussi) ; read_file : lit une note.');
+    expect(system).toContain('- list_files : montre un dossier (depth 2 = ses sous-dossiers aussi) ; read_files : lit plusieurs notes (paths) ou tout un dossier (folder, depth 1–2) en UN SEUL appel ; read_file : lit une note précise (ou la suite avec offset).');
     expect(system).not.toContain('search : cherche');
     expect(system).toMatch(/Outils désactivés par l’utilisatrice pour cette conversation .*: search\./);
   });

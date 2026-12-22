@@ -58,6 +58,9 @@ import {
 
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
 export const MCP_MAX_READ_BYTES = 512 * 1024;
+export const MCP_BATCH_READ_MAX_FILES = 20;
+export const MCP_BATCH_READ_MAX_DEPTH = 2;
+const MCP_BATCH_READ_MIN_PER_FILE = 200;
 const MAX_LIST = 2000;
 const MAX_SEARCH_FILES = 5000;
 const SEARCHABLE = /\.(md|mdx|txt|canvas|csv|json|ya?ml)$/i;
@@ -181,7 +184,8 @@ export const MCP_TOOLS: McpToolSchema[] = [
   },
   {
     name: 'read_file',
-    description: 'Lit le contenu texte (Markdown ou texte) d’un fichier d’un coffre 123Ecriture, avec pagination optionnelle (offset, limit).',
+    description:
+      'Lit le contenu texte (Markdown ou texte) d’un fichier d’un coffre 123Ecriture, avec pagination optionnelle (offset, limit). Pour lire plusieurs notes ou le contenu d’un dossier, préfère read_files.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -191,6 +195,34 @@ export const MCP_TOOLS: McpToolSchema[] = [
         limit: { type: 'number', description: 'Nombre maximum de caractères à lire à partir d’offset.' },
       },
       required: ['path'],
+    },
+  },
+  {
+    name: 'read_files',
+    description:
+      'Lit plusieurs notes (via paths) ou les notes texte d’un dossier (via folder) en UN SEUL appel (jusqu’à 20 fichiers, avec répartition équitable du budget de caractères). Préfère cet outil à plusieurs read_file.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vault: VAULT_PROP,
+        paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Liste de chemins relatifs de fichiers à lire d’un coup (max 20). Ex. ["Projets/A.md", "Projets/B.md"].',
+        },
+        folder: {
+          type: 'string',
+          description: 'Optionnel : dossier relatif dont lire les notes texte/Markdown accessibles (max 20 fichiers).',
+        },
+        depth: {
+          type: 'number',
+          description: 'Avec folder : profondeur de lecture (1 = fichiers directs par défaut, 2 = inclut les sous-dossiers directs).',
+        },
+        maxCharsPerFile: {
+          type: 'number',
+          description: 'Optionnel : plafond de caractères par fichier.',
+        },
+      },
     },
   },
   {
@@ -361,6 +393,39 @@ function text(t: string, isError = false): ToolResult {
 
 function str(v: unknown): string {
   return typeof v === 'string' ? v : '';
+}
+
+function formatBatchSizeFr(chars: number): string {
+  if (chars >= 1000) return `${(chars / 1000).toFixed(1).replace('.', ',')} ko`;
+  return `${formatNumberFr(chars)} car.`;
+}
+
+// Répartition équitable (« water-filling ») du budget total entre plusieurs fichiers :
+// les notes courtes prennent exactement leur taille, laissant plus de place aux notes longues.
+function allocateBatchChars(lengths: readonly number[], totalBudget: number, maxPerFile?: number): number[] {
+  const n = lengths.length;
+  if (n === 0) return [];
+  const capped = lengths.map((len) => (maxPerFile !== undefined ? Math.min(len, maxPerFile) : len));
+  const order = capped.map((len, idx) => ({ len, idx })).sort((a, b) => a.len - b.len);
+  const alloc = new Array<number>(n).fill(0);
+  let remaining = Math.max(0, totalBudget);
+  for (let i = 0; i < n; i += 1) {
+    const left = n - i;
+    const share = Math.floor(remaining / left);
+    const take = Math.min(order[i].len, share);
+    alloc[order[i].idx] = take;
+    remaining -= take;
+  }
+  return alloc;
+}
+
+function depthInFolder(folder: string, filePath: string): number {
+  const normFolder = normalizeFolderArg(folder);
+  const normFile = filePath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!normFolder) return normFile.split('/').filter(Boolean).length;
+  const folderSegs = normFolder.split('/').filter(Boolean).length;
+  const fileSegs = normFile.split('/').filter(Boolean).length;
+  return Math.max(1, fileSegs - folderSegs);
 }
 
 function snippetAround(content: string, index: number, length: number): string {
@@ -1007,6 +1072,316 @@ export async function runVaultAiToolDetailed(
     };
   }
 
+  if (name === 'read_files') {
+    const rawPaths = Array.isArray(args.paths)
+      ? args.paths
+          .filter((p): p is string => typeof p === 'string')
+          .map((p) => p.trim().replace(/\\/g, '/').replace(/^\/+/, ''))
+          .filter(Boolean)
+      : [];
+    const rawFolder = str(args.folder).trim();
+    const depthArg = Math.floor(Number(args.depth));
+    const depth = depthArg >= 1 ? Math.min(MCP_BATCH_READ_MAX_DEPTH, depthArg) : 1;
+    const perFileArg = Math.floor(Number(args.maxCharsPerFile));
+    const explicitPerFile = perFileArg >= 1 ? Math.min(MCP_MAX_READ_BYTES, Math.max(MCP_BATCH_READ_MIN_PER_FILE, perFileArg)) : undefined;
+
+    const label = rawFolder
+      ? normalizeFolderArg(rawFolder)
+      : rawPaths.length === 1
+        ? rawPaths[0]
+        : `${rawPaths.length} fichiers`;
+    const base: McpTrace = {
+      tool: name,
+      ...(rawFolder ? { path: normalizeFolderArg(rawFolder) } : {}),
+      ...(targetVaultName ? { vault: targetVaultName } : {}),
+    };
+
+    if (rawPaths.length === 0 && !rawFolder) {
+      const reason = 'Paramètre « paths » (liste non vide) ou « folder » requis pour read_files.';
+      log('read', '', 'deny', reason);
+      return { result: text(reason, true), trace: base };
+    }
+
+    const globalRead = decideAiAction(settings, locked, { action: 'read', path: '' }, targetVaultId);
+    if (globalRead.decision !== 'allow') {
+      log('read', label, globalRead.decision, globalRead.reason);
+      return denied(base, globalRead.reason);
+    }
+
+    let allFilesCache: string[] | null = null;
+    let visibleFilesCache: string[] | null = null;
+    const getAllFiles = async () => {
+      if (!allFilesCache) allFilesCache = await activeDeps.listFiles();
+      return allFilesCache;
+    };
+    const getVisibleFiles = async () => {
+      if (!visibleFilesCache) visibleFilesCache = (await getAllFiles()).filter((p) => isVisibleToAi(settings, locked, p));
+      return visibleFilesCache;
+    };
+
+    type ReadOk = { kind: 'ok'; asked: string; path: string; content: string };
+    type ReadSkipped = { kind: 'locked' | 'not_found' | 'binary'; asked: string; path?: string; reason: string };
+    const entries: (ReadOk | ReadSkipped)[] = [];
+    const seenPaths = new Set<string>();
+    let hiddenInFolder = 0;
+    let omittedCount = 0;
+    let effectiveFolder = normalizeFolderArg(rawFolder);
+    let correctedFrom: string | undefined;
+
+    // 1. Chemins explicitement demandés dans `paths` (plafonnés à MCP_BATCH_READ_MAX_FILES).
+    const dedupAsked: string[] = [];
+    const seenAsked = new Set<string>();
+    for (const p of rawPaths) {
+      const k = foldLoose(p);
+      if (!seenAsked.has(k)) {
+        seenAsked.add(k);
+        dedupAsked.push(p);
+      }
+    }
+    if (dedupAsked.length > MCP_BATCH_READ_MAX_FILES) {
+      omittedCount += dedupAsked.length - MCP_BATCH_READ_MAX_FILES;
+    }
+    const requestedPaths = dedupAsked.slice(0, MCP_BATCH_READ_MAX_FILES);
+
+    for (const asked of requestedPaths) {
+      const d = decideAiAction(settings, locked, { action: 'read', path: asked }, targetVaultId);
+      if (d.decision !== 'allow') {
+        entries.push({ kind: 'locked', asked, reason: d.reason });
+        continue;
+      }
+      let resolvedPath = asked;
+      let content: string | null = null;
+      try {
+        content = await activeDeps.readFile(resolvedPath);
+      } catch {
+        content = null;
+      }
+      if (content === null) {
+        const allFiles = await getAllFiles();
+        const segRes = resolveVaultSegmentPath(asked, allFiles, 'file');
+        const visibleFiles = await getVisibleFiles();
+        const looseRes = segRes.match || segRes.ambiguous ? { match: undefined } : resolveLoosePath(asked, visibleFiles);
+        const match = segRes.match ?? looseRes.match;
+        if (match) {
+          const again = decideAiAction(settings, locked, { action: 'read', path: match }, targetVaultId);
+          if (again.decision !== 'allow') {
+            entries.push({ kind: 'locked', asked, path: match, reason: again.reason });
+            continue;
+          }
+          try {
+            content = await activeDeps.readFile(match);
+            resolvedPath = match;
+          } catch {
+            content = null;
+          }
+        }
+      }
+      if (content === null) {
+        entries.push({ kind: 'not_found', asked, reason: 'Fichier introuvable.' });
+        continue;
+      }
+      if (content.includes('\u0000')) {
+        entries.push({ kind: 'binary', asked, path: resolvedPath, reason: 'Fichier binaire : lecture refusée.' });
+        continue;
+      }
+      if (!seenPaths.has(resolvedPath)) {
+        seenPaths.add(resolvedPath);
+        entries.push({ kind: 'ok', asked, path: resolvedPath, content });
+      }
+    }
+
+    // 2. Fichiers d'un dossier demandé dans `folder`.
+    if (rawFolder) {
+      const folderDecision = decideAiAction(settings, locked, { action: 'read', path: rawFolder }, targetVaultId);
+      if (folderDecision.decision !== 'allow') {
+        if (rawPaths.length === 0) {
+          log('read', rawFolder, folderDecision.decision, folderDecision.reason);
+          return denied(base, folderDecision.reason);
+        }
+        entries.push({ kind: 'locked', asked: rawFolder, reason: folderDecision.reason });
+      } else {
+        const allFiles = await getAllFiles();
+        let under = allFiles.filter((p) => isUnderFolder(effectiveFolder, p));
+        if (effectiveFolder && under.length === 0) {
+          const segRes = resolveVaultSegmentPath(rawFolder, allFiles, 'folder');
+          if (segRes.match) {
+            const resolvedDecision = decideAiAction(settings, locked, { action: 'read', path: segRes.match }, targetVaultId);
+            if (resolvedDecision.decision !== 'allow') {
+              if (rawPaths.length === 0) {
+                log('read', segRes.match, resolvedDecision.decision, resolvedDecision.reason);
+                return denied({ ...base, path: segRes.match, correctedFrom: normalizeFolderArg(rawFolder) }, resolvedDecision.reason);
+              }
+              entries.push({ kind: 'locked', asked: rawFolder, path: segRes.match, reason: resolvedDecision.reason });
+              under = [];
+            } else {
+              correctedFrom = normalizeFolderArg(rawFolder);
+              effectiveFolder = segRes.match;
+              under = allFiles.filter((p) => isUnderFolder(effectiveFolder, p));
+            }
+          }
+        }
+        const visibleUnder = under.filter((p) => isVisibleToAi(settings, locked, p)).sort();
+        hiddenInFolder = under.length - visibleUnder.length;
+
+        if (rawPaths.length === 0 && visibleUnder.length === 0) {
+          const visibleAll = await getVisibleFiles();
+          const asFile = resolveVaultSegmentPath(rawFolder, visibleAll, 'file').match ?? resolveLoosePath(rawFolder, visibleAll).match;
+          if (asFile) {
+            log('read', rawFolder, 'allow', 'Chemin d’une note, pas d’un dossier.');
+            return {
+              result: text(`« ${asFile} » est une NOTE, pas un dossier : lis-la avec read_file (path: « ${asFile} ») ou read_files (paths: [« ${asFile} »]).`),
+              trace: { ...base, notFound: true },
+            };
+          }
+          const near = similarFolders(rawFolder, visibleAll);
+          log('read', rawFolder, 'allow', 'Dossier introuvable ou vide.');
+          return {
+            result: text(
+              near.length
+                ? `Dossier introuvable : « ${rawFolder} ». Dossiers proches :\n${near.map((n) => `📁 ${n}/`).join('\n')}`
+                : `(aucune note lisible dans « ${rawFolder} » : dossier introuvable, vide ou verrouillé)`,
+              true,
+            ),
+            trace: { ...base, notFound: true, hidden: hiddenInFolder || undefined, entries: toEntries(near.map((n) => ({ path: n, folder: true }))), total: 0 },
+          };
+        }
+
+        const segCount = effectiveFolder.split('/').filter(Boolean).length;
+        const prefixes = new Set(visibleUnder.map((p) => p.split('/').slice(0, segCount).join('/')));
+        const realFolder = segCount > 0 && prefixes.size === 1 ? [...prefixes][0] : effectiveFolder;
+        if (realFolder && realFolder !== normalizeFolderArg(rawFolder) && !correctedFrom) {
+          correctedFrom = normalizeFolderArg(rawFolder);
+        }
+        effectiveFolder = realFolder;
+
+        const candidates = visibleUnder.filter(
+          (p) => SEARCHABLE.test(p) && depthInFolder(effectiveFolder, p) <= depth && !seenPaths.has(p),
+        );
+        const remainingSlots = Math.max(0, MCP_BATCH_READ_MAX_FILES - entries.filter((e) => e.kind === 'ok').length);
+        if (candidates.length > remainingSlots) {
+          omittedCount += candidates.length - remainingSlots;
+        }
+        for (const p of candidates.slice(0, remainingSlots)) {
+          const d = decideAiAction(settings, locked, { action: 'read', path: p }, targetVaultId);
+          if (d.decision !== 'allow') {
+            hiddenInFolder += 1;
+            continue;
+          }
+          try {
+            const content = await activeDeps.readFile(p);
+            if (content.includes('\u0000')) continue;
+            seenPaths.add(p);
+            entries.push({ kind: 'ok', asked: p, path: p, content });
+          } catch {
+            // Fichier illisible ignoré silencieusement dans un scan de dossier.
+          }
+        }
+      }
+    }
+
+    const okEntries = entries.filter((e): e is ReadOk => e.kind === 'ok');
+    const lockedEntries = entries.filter((e): e is ReadSkipped => e.kind === 'locked');
+    const skippedEntries = entries.filter((e): e is ReadSkipped => e.kind !== 'ok');
+
+    if (okEntries.length === 0) {
+      const onlyLocked = lockedEntries.length > 0 && lockedEntries.length === skippedEntries.length;
+      if (onlyLocked) {
+        const reason = lockedEntries.length === 1 ? lockedEntries[0].reason : `${lockedEntries.length} fichiers verrouillés ou inaccessibles.`;
+        log('read', label, 'deny', reason, `Refusé (${lockedEntries.length} verrouillé${lockedEntries.length > 1 ? 's' : ''})`);
+        return denied({ ...base, path: effectiveFolder || base.path, hidden: lockedEntries.length + hiddenInFolder }, reason);
+      }
+      const blocks = skippedEntries.map((e) =>
+        e.kind === 'locked'
+          ? `=== ${e.asked} ===\n[Verrouillé / inaccessible : ${e.reason}]`
+          : `=== ${e.asked} ===\n[${e.reason}]`,
+      );
+      const msg =
+        blocks.length > 0
+          ? blocks.join('\n\n')
+          : `Aucune note texte lisible trouvée${effectiveFolder ? ` dans « ${effectiveFolder} » (profondeur ${depth})` : ''}.`;
+      log('read', effectiveFolder || label, 'allow', 'Aucun fichier lu.', '0 fichier lu');
+      return {
+        result: text(msg, true),
+        trace: {
+          ...base,
+          path: effectiveFolder || base.path,
+          ...(correctedFrom ? { correctedFrom } : {}),
+          total: 0,
+          chars: 0,
+          hidden: lockedEntries.length + hiddenInFolder || undefined,
+          notFound: lockedEntries.length === 0 && skippedEntries.length > 0 ? true : undefined,
+        },
+      };
+    }
+
+    const totalBudget = activeDeps.maxReadChars ?? MCP_MAX_READ_BYTES;
+    const allocs = allocateBatchChars(
+      okEntries.map((e) => e.content.length),
+      totalBudget,
+      explicitPerFile,
+    );
+    const allocByPath = new Map<string, number>();
+    okEntries.forEach((e, i) => allocByPath.set(e.path, allocs[i]));
+
+    let totalChars = 0;
+    let anyTruncated = false;
+    const traceEntries: McpTraceEntry[] = [];
+    const blocks: string[] = [];
+
+    for (const item of entries) {
+      if (item.kind === 'ok') {
+        const cap = allocByPath.get(item.path) ?? item.content.length;
+        const truncated = item.content.length > cap;
+        if (truncated) anyTruncated = true;
+        const slice = item.content.slice(0, cap);
+        totalChars += slice.length;
+        const resume = truncated
+          ? `\n… (tronqué : ${item.content.length - cap} caractères restants, suite avec read_file path: « ${item.path} », offset: ${cap})`
+          : '';
+        blocks.push(`=== ${item.path} ===\n${slice}${resume}`);
+        traceEntries.push({
+          path: item.path,
+          info: `${formatNumberFr(slice.length)} car.${truncated ? ' (tronqué)' : ''}`,
+        });
+      } else if (item.kind === 'locked') {
+        blocks.push(`=== ${item.asked} ===\n[Verrouillé / inaccessible : ${item.reason}]`);
+      } else {
+        blocks.push(`=== ${item.asked} ===\n[${item.reason}]`);
+      }
+    }
+
+    const notes: string[] = [];
+    if (omittedCount > 0) {
+      notes.push(`ℹ️ Plafond de ${MCP_BATCH_READ_MAX_FILES} fichiers par appel atteint (${omittedCount} autre${omittedCount > 1 ? 's' : ''} fichier${omittedCount > 1 ? 's' : ''} non lu${omittedCount > 1 ? 's' : ''}).`);
+    }
+    if (hiddenInFolder > 0) {
+      notes.push(`ℹ️ ${hiddenInFolder} fichier${hiddenInFolder > 1 ? 's' : ''} verrouillé${hiddenInFolder > 1 ? 's' : ''} ignoré${hiddenInFolder > 1 ? 's' : ''}.`);
+    }
+    const output = notes.length > 0 ? `${blocks.join('\n\n')}\n\n${notes.join('\n')}` : blocks.join('\n\n');
+
+    const totalLocked = lockedEntries.length + hiddenInFolder;
+    const otherSkipped = skippedEntries.length - lockedEntries.length;
+    const summaryParts = [`${okEntries.length} fichier${okEntries.length > 1 ? 's' : ''} lu${okEntries.length > 1 ? 's' : ''} (${formatBatchSizeFr(totalChars)})`];
+    if (totalLocked > 0) summaryParts.push(`${totalLocked} verrouillé${totalLocked > 1 ? 's' : ''}`);
+    if (otherSkipped > 0) summaryParts.push(`${otherSkipped} ignoré${otherSkipped > 1 ? 's' : ''}`);
+    const resultSummary = summaryParts.join(', ');
+
+    log('read', effectiveFolder || label, 'allow', `${okEntries.length} fichier(s) lu(s).`, resultSummary);
+    return {
+      result: text(output),
+      trace: {
+        ...base,
+        path: effectiveFolder || (okEntries.length === 1 ? okEntries[0].path : base.path),
+        ...(correctedFrom ? { correctedFrom } : {}),
+        total: okEntries.length,
+        chars: totalChars,
+        truncated: anyTruncated || undefined,
+        hidden: totalLocked > 0 ? totalLocked : undefined,
+        entries: toEntries(traceEntries),
+      },
+    };
+  }
+
   return { result: text(`Outil inconnu : ${name}`, true), trace: { tool: name } };
 }
 
@@ -1024,7 +1399,7 @@ export async function handleMcpMessage(msg: JsonRpcRequest, deps: McpDeps): Prom
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: '123ecriture', version: '1.1.0' },
         instructions:
-          'Passerelle unifiée multi-coffres 123Ecriture. Commence par list_vaults pour voir les coffres autorisés, puis utilise list_files, search, read_file, list_tasks, list_events, list_properties, list_occurrences, graph_info et les outils d’écriture selon les autorisations. Les dossiers verrouillés sont toujours inaccessibles.',
+          'Passerelle unifiée multi-coffres 123Ecriture. Commence par list_vaults pour voir les coffres autorisés, puis utilise list_files, search, read_files (pour lire plusieurs notes ou un dossier d’un coup), read_file, list_tasks, list_events, list_properties, list_occurrences, graph_info et les outils d’écriture selon les autorisations. Les dossiers verrouillés sont toujours inaccessibles.',
       });
     case 'ping':
       return ok({});

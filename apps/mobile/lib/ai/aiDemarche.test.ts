@@ -211,9 +211,9 @@ function fakeServer(script: ((sent: Sent) => string)[]) {
 const toolCall = (name: string, args: Record<string, unknown>) => JSON.stringify({ message: { content: '', tool_calls: [{ function: { name, arguments: args } }] } });
 const say = (content: string) => `${JSON.stringify({ message: { content } })}\n`;
 
-function runTurn(http: AiHttp, deps: McpDeps, extra: { consulted?: string; onProcess?: (p: AiLiveProcess) => void; onDelta?: (t: string) => void } = {}) {
+function runTurn(http: AiHttp, deps: McpDeps, extra: { consulted?: string; settings?: typeof DEFAULT_AI_CHAT; onProcess?: (p: AiLiveProcess) => void; onDelta?: (t: string) => void } = {}) {
   return runAiTurn({
-    settings: DEFAULT_AI_CHAT,
+    settings: extra.settings ?? DEFAULT_AI_CHAT,
     gateway: enabled,
     history: [],
     userText: 'parle-moi de l’homme volant',
@@ -304,7 +304,7 @@ describe('boucles : le même appel n’est jamais relancé', () => {
     const deltas: string[] = [];
     const result = await runTurn(http, deps, { onDelta: (t) => deltas.push(t) });
     expect(result.process?.steps).toHaveLength(AI_MAX_TOOL_CALLS);
-    expect(sent.at(-1)?.body.messages.at(-1)?.content).toMatch(/limite de 8 appels.*Réponds maintenant/s);
+    expect(sent.at(-1)?.body.messages.at(-1)?.content).toMatch(new RegExp(`limite de ${AI_MAX_TOOL_CALLS} appels.*Réponds maintenant`, 's'));
     expect(result.content).toMatch(/J’ai atteint ma limite d’appels/);
     expect(result.content).toContain('Recherche : « mot7 »');
     expect(deltas.at(-1)).toBe(result.content);
@@ -357,7 +357,7 @@ describe('boucles : le même appel n’est jamais relancé', () => {
       () => toolCall('read_file', { path: 'Gros/n1.md' }),
       () => say('Résumé.'),
     ]);
-    const result = await runTurn(http, deps);
+    const result = await runTurn(http, deps, { settings: { ...DEFAULT_AI_CHAT, maxToolCalls: 8 } });
     const total = sent.at(-1)!.body.messages.filter((m) => m.role === 'tool').reduce((n, m) => n + m.content.length, 0);
     expect(total).toBeLessThan(50_000);
     expect(result.process?.steps[1].truncated).toBe(true); // tronqué pour le contexte : le dire
