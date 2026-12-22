@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from 'react-native';
-import Svg, { Circle, ClipPath, Defs, Image as SvgImage, Path, Text as SvgText } from 'react-native-svg';
+import Svg, { Circle, ClipPath, Defs, Image as SvgImage, Line, Path, Rect, Text as SvgText } from 'react-native-svg';
 
 import { extractWikiLinks } from '../../lib/graph/linkIndex';
 import {
@@ -31,7 +31,9 @@ import {
   serializePositions,
   placeNearNeighbors,
   settleOffscreen,
+  shouldShowEdgeLabel,
   spiralLayout,
+  type EdgeLabelSegment,
   type EdgeSegment,
 } from '../../lib/graph/graphRender';
 import type { LinkIndexSnapshot } from '../../lib/linkIndex/vaultLinkIndex';
@@ -48,11 +50,14 @@ import {
   screenToWorld,
   type Viewport,
 } from '../../lib/graph/graphViewport';
-import { clampMenuPosition, hitTestNodes } from '../../lib/graph/graphHit';
+import { clampMenuPosition, EDGE_HIT_THRESHOLD_TOUCH, EDGE_HIT_THRESHOLD_WEB, hitTestEdges, hitTestNodes, type HitEdge } from '../../lib/graph/graphHit';
 import {
   applyPins,
+  edgeLabelKey,
+  getEdgeLabel,
   normalizeGraphSettings,
   resolveNodeShape,
+  withEdgeLabel,
   withGlobalShape,
   withNoteShape,
   withFilter,
@@ -105,11 +110,11 @@ import {
   type GraphGroupEntry,
 } from '../../lib/graph/graphGroups';
 import {
-  BUBBLE_FILL_OPACITY,
   BUBBLE_LABEL_OPACITY,
-  BUBBLE_STROKE_OPACITY,
   BUBBLE_STROKE_WIDTH,
+  bubbleFillOpacity,
   bubbleInRect,
+  bubbleStrokeOpacity,
   buildGroupForceConfig,
   computeGroupBubbles,
   groupAssignmentSignature,
@@ -461,16 +466,27 @@ export function GraphView({ theme, onOpenNote }: Props) {
     const byQuery = matchState?.byQuery ?? null;
     return groups.map((g) => byQuery?.get(g.query) ?? null);
   }, [groups, matchState]);
-  const { colorByPath, shapeByPath: groupShapeByPath, counts: groupCounts, groupIndexByPath, hiddenPaths } = useMemo(
+  const {
+    colorByPath,
+    shapeByPath: groupShapeByPath,
+    memberCounts: groupCounts,
+    groupIndexByPath,
+    groupIndicesByPath,
+    hiddenPaths,
+    hierarchy: groupHierarchy,
+  } = useMemo(
     () => resolveGroupColors(entries.map((e) => e.relPath), groups, groupMatches),
     [entries, groups, groupMatches],
   );
   const groupForceConfig = useMemo(
-    () => buildGroupForceConfig(groups, groupCounts, groupIndexByPath),
-    [groups, groupCounts, groupIndexByPath],
+    () => buildGroupForceConfig(groups, groupCounts, groupIndexByPath, undefined, groupHierarchy),
+    [groups, groupCounts, groupIndexByPath, groupHierarchy],
   );
   const groupForceRef = useRef<GroupForceConfig | null>(null);
-  const groupSig = useMemo(() => groupAssignmentSignature(groups, groupIndexByPath), [groups, groupIndexByPath]);
+  const groupSig = useMemo(
+    () => groupAssignmentSignature(groups, groupIndexByPath, groupHierarchy),
+    [groups, groupIndexByPath, groupHierarchy],
+  );
   const lastGroupSigRef = useRef<string | null>(null);
 
   // Formes lues dans la propriété `forme`/`shape` du frontmatter : connues à
@@ -499,6 +515,11 @@ export function GraphView({ theme, onOpenNote }: Props) {
   const fileSizesRef = useRef(new Map<string, number>());
   const [metricNorm, setMetricNorm] = useState<ReadonlyMap<string, number> | null>(null);
   const [nodeMenu, setNodeMenu] = useState<{ id: string; left: number; top: number } | null>(null);
+  const [hoveredEdgeKey, setHoveredEdgeKey] = useState<string | null>(null);
+  const hoveredEdgeKeyRef = useRef<string | null>(null);
+  const [selectedEdge, setSelectedEdge] = useState<{ key: string; source: string; target: string; left: number; top: number } | null>(null);
+  const [edgeLabelDraft, setEdgeLabelDraft] = useState('');
+  const hitEdgesRef = useRef<HitEdge[]>([]);
 
   // Tailles statistiques : calcul débouncé (les lots de liens arrivent toutes
   // les ~150 ms pendant la lecture), par tranches, abandonné si périmé.
@@ -951,7 +972,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
     if (n.x > maxX) maxX = n.x;
     if (n.y > maxY) maxY = n.y;
   }
-  const worldBubbles = computeGroupBubbles(visibles, groups, groupIndexByPath);
+  const worldBubbles = computeGroupBubbles(visibles, groups, groupIndicesByPath, { hierarchy: groupHierarchy });
   for (const b of worldBubbles) {
     if (b.x - b.radius < minX) minX = b.x - b.radius;
     if (b.y - b.radius - 16 < minY) minY = b.y - b.radius - 16;
@@ -1070,16 +1091,22 @@ export function GraphView({ theme, onOpenNote }: Props) {
   const zoomFromButton = (factor: number) =>
     setView((v) => zoomAtPoint(v, factor, { x: boxSize.current.w / 2, y: boxSize.current.h / 2 }));
 
-  // Échap (PC) : quitte le focus.
+  // Échap (PC) : ferme l'éditeur de lien s'il est ouvert, sinon quitte le focus.
   const focusActive = Boolean(focus);
+  const edgeEditorOpen = Boolean(selectedEdge);
   useEffect(() => {
-    if (Platform.OS !== 'web' || !focusActive || typeof document === 'undefined') return;
+    if (Platform.OS !== 'web' || (!focusActive && !edgeEditorOpen) || typeof document === 'undefined') return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') void updateGraphSettings((cur) => withFocus(cur, undefined));
+      if (e.key !== 'Escape') return;
+      if (edgeEditorOpen) {
+        setSelectedEdge(null);
+        return;
+      }
+      if (focusActive) void updateGraphSettings((cur) => withFocus(cur, undefined));
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [focusActive, updateGraphSettings]);
+  }, [focusActive, edgeEditorOpen, updateGraphSettings]);
 
   // Molette (web/desktop) : écouteur NATIF non passif (preventDefault doit
   // marcher, sinon la page défile en même temps) ; point de zoom = curseur.
@@ -1104,13 +1131,34 @@ export function GraphView({ theme, onOpenNote }: Props) {
       const rect = el.getBoundingClientRect();
       togglePinAt({ x: e.clientX - rect.left, y: e.clientY - rect.top });
     };
+    const onMouseMove = (e: MouseEvent) => {
+      if (gesture.current.mode !== 'none') return;
+      const rect = el.getBoundingClientRect();
+      const pt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      const hit = hitTestEdges(hitEdgesRef.current, pt, hitNodesRef.current, { threshold: EDGE_HIT_THRESHOLD_WEB });
+      const nextKey = hit ? hit.key : null;
+      if (hoveredEdgeKeyRef.current !== nextKey) {
+        hoveredEdgeKeyRef.current = nextKey;
+        setHoveredEdgeKey(nextKey);
+      }
+    };
+    const onMouseLeave = () => {
+      if (hoveredEdgeKeyRef.current !== null) {
+        hoveredEdgeKeyRef.current = null;
+        setHoveredEdgeKey(null);
+      }
+    };
     el.addEventListener('wheel', onWheel, { passive: false });
     el.addEventListener('contextmenu', onContextMenu);
     el.addEventListener('dblclick', onDoubleClick);
+    el.addEventListener('mousemove', onMouseMove);
+    el.addEventListener('mouseleave', onMouseLeave);
     return () => {
       el.removeEventListener('dblclick', onDoubleClick);
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('contextmenu', onContextMenu);
+      el.removeEventListener('mousemove', onMouseMove);
+      el.removeEventListener('mouseleave', onMouseLeave);
     };
   }, [boxNode, openNodeMenuAt, togglePinAt, queueView]);
 
@@ -1124,10 +1172,10 @@ export function GraphView({ theme, onOpenNote }: Props) {
 
   // Fin d'un geste : un nœud glissé est ÉPINGLÉ là où il a été lâché (une
   // seule écriture des préférences, pas une par mouvement).
-  const endGesture = () => {
+  const endGesture = (endedAt: number) => {
     cancelLongPress();
     const g = gesture.current;
-    if (g.moved) lastDragEnd.current = Date.now();
+    if (g.moved) lastDragEnd.current = endedAt;
     if (g.mode === 'node' && g.dragId && g.dragWorld) {
       const id = g.dragId;
       const world = g.dragWorld;
@@ -1136,6 +1184,21 @@ export function GraphView({ theme, onOpenNote }: Props) {
     if (g.mode === 'node') {
       frozenRef.current = null;
       setFrozen(null);
+    }
+    if (!g.moved && g.mode === 'none') {
+      const pt = toBox(g.start);
+      const hitEdge = hitTestEdges(hitEdgesRef.current, pt, hitNodesRef.current, {
+        threshold: Platform.OS === 'web' ? EDGE_HIT_THRESHOLD_WEB : EDGE_HIT_THRESHOLD_TOUCH,
+      });
+      if (hitEdge) {
+        const mid = { x: (hitEdge.x1 + hitEdge.x2) / 2, y: (hitEdge.y1 + hitEdge.y2) / 2 };
+        const pos = clampMenuPosition(mid, boxSize.current, { w: 260, h: 145 });
+        setNodeMenu(null);
+        setSelectedEdge({ key: hitEdge.key, source: hitEdge.source, target: hitEdge.target, ...pos });
+        setEdgeLabelDraft(getEdgeLabel(graphSettings, hitEdge.source, hitEdge.target) ?? '');
+      } else if (selectedEdge) {
+        setSelectedEdge(null);
+      }
     }
     g.mode = 'none';
     g.pinch = null;
@@ -1197,18 +1260,22 @@ export function GraphView({ theme, onOpenNote }: Props) {
     const { svg, width: w, height: h } = buildGraphSvg({
       background: theme.background,
       textColor: theme.text,
+      surfaceColor: theme.background,
+      borderColor: theme.border,
       bubbles: worldBubbles.map((b) => ({
         x: ex(b.x),
         y: ey(b.y),
         r: Math.max(16, b.radius * fit),
         color: b.color,
         label: b.label,
+        depth: b.depth,
       })),
       edges: edgesVisibles.flatMap((e) => {
         const a = visibleById.get(e.source);
         const b = visibleById.get(e.target);
         if (!a || !b) return [];
         const edgeDimmed = focusDist !== null && !(focusDist.has(e.source) && focusDist.has(e.target));
+        const edgeLabel = getEdgeLabel(graphSettings, e.source, e.target);
         return [{
           x1: ex(a.x),
           y1: ey(a.y),
@@ -1217,6 +1284,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
           color: '#c98a9a',
           width: linkWidth * linkFactor(linkSizeFn, pairCount(linkStats.directed, e.source, e.target)),
           opacity: edgeDimmed ? 0.08 : 0.55,
+          ...(edgeLabel ? { label: edgeLabel } : {}),
         }];
       }),
       nodes: visibles.map((n) => {
@@ -1273,20 +1341,57 @@ export function GraphView({ theme, onOpenNote }: Props) {
     drawNodes.push({ n, sx, sy, look, dimmed, inFocus, forced, eligible });
   }
   const labelled = pickLabels(drawNodes.filter((d) => d.eligible).map((d) => ({ id: d.n.id, links: d.n.links })));
+  const activeEdgeKey = selectedEdge?.key ?? hoveredEdgeKey;
   const edgeSegments: EdgeSegment[] = [];
+  const hitEdges: HitEdge[] = [];
+  const edgeLabelSegments: EdgeLabelSegment[] = [];
+  let highlightedEdgeSegment: EdgeSegment | null = null;
   for (const e of edgesVisibles) {
     const a = visibleById.get(e.source);
     const b = visibleById.get(e.target);
     if (!a || !b) continue;
+    const x1 = toScreenX(a.x);
+    const y1 = toScreenY(a.y);
+    const x2 = toScreenX(b.x);
+    const y2 = toScreenY(b.y);
     const edgeDimmed = focusDist !== null && !(focusDist.has(e.source) && focusDist.has(e.target));
-    edgeSegments.push({
-      x1: toScreenX(a.x),
-      y1: toScreenY(a.y),
-      x2: toScreenX(b.x),
-      y2: toScreenY(b.y),
+    const seg: EdgeSegment = {
+      x1,
+      y1,
+      x2,
+      y2,
       width: linkWidth * linkFactor(linkSizeFn, pairCount(linkStats.directed, e.source, e.target)),
       opacity: edgeDimmed ? 0.08 : 0.55,
-    });
+    };
+    edgeSegments.push(seg);
+    const key = edgeLabelKey(e.source, e.target);
+    const isHighlighted = activeEdgeKey === key;
+    if (isHighlighted) highlightedEdgeSegment = seg;
+    if (!viewRect || Math.max(x1, x2) >= viewRect.minX && Math.min(x1, x2) <= viewRect.maxX && Math.max(y1, y2) >= viewRect.minY && Math.min(y1, y2) <= viewRect.maxY) {
+      hitEdges.push({
+        key,
+        source: e.source,
+        target: e.target,
+        x1,
+        y1,
+        x2,
+        y2,
+        r1: radiusOf(a),
+        r2: radiusOf(b),
+      });
+    }
+    const label = getEdgeLabel(graphSettings, e.source, e.target);
+    if (label) {
+      edgeLabelSegments.push({
+        key,
+        mx: (x1 + x2) / 2,
+        my: (y1 + y2) / 2,
+        label,
+        length: Math.hypot(x2 - x1, y2 - y1),
+        dimmed: edgeDimmed,
+        highlighted: isHighlighted,
+      });
+    }
   }
   const screenBubbles = projectGroupBubbles(worldBubbles, toScreenX, toScreenY, scale, zoom);
   const visibleSvgBubbles = EDGES_ON_CANVAS
@@ -1294,9 +1399,15 @@ export function GraphView({ theme, onOpenNote }: Props) {
     : screenBubbles.filter((b) => !viewRect || bubbleInRect(b, viewRect));
   // Web : arêtes et bulles sur canvas (GraphEdgesCanvas) — pas de chaîne SVG à bâtir.
   const edgeBatches = EDGES_ON_CANVAS ? [] : batchEdges(edgeSegments, viewRect);
+  const visibleSvgEdgeLabels = EDGES_ON_CANVAS
+    ? []
+    : edgeLabelSegments.filter(
+        (item) => shouldShowEdgeLabel(item.length, zoom, item.highlighted) && (!viewRect || pointInRect(item.mx, item.my, viewRect)),
+      );
 
   useEffect(() => {
     hitNodesRef.current = drawNodes.map((d) => ({ id: d.n.id, x: d.sx, y: d.sy, r: d.look.r }));
+    hitEdgesRef.current = hitEdges;
   });
 
   return (
@@ -1391,7 +1502,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
               { backgroundColor: `${theme.border}33`, marginHorizontal: 12 },
               // Web : pas de sélection de texte ni de défilement/zoom du
               // navigateur pendant un geste sur le graphe.
-              Platform.OS === 'web' ? ({ touchAction: 'none', userSelect: 'none', cursor: 'grab' } as object) : null,
+              Platform.OS === 'web' ? ({ touchAction: 'none', userSelect: 'none', cursor: hoveredEdgeKey ? 'pointer' : 'grab' } as object) : null,
             ]}
             onLayout={(e) => {
               boxSize.current = { w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height };
@@ -1498,14 +1609,19 @@ export function GraphView({ theme, onOpenNote }: Props) {
               }
               queueView((v) => panBy(v, dx, dy));
             }}
-            onResponderRelease={() => endGesture()}
-            onResponderTerminate={() => endGesture()}
+            onResponderRelease={() => endGesture(Date.now())}
+            onResponderTerminate={() => endGesture(Date.now())}
           >
             <View ref={layerRef} style={StyleSheet.absoluteFill} pointerEvents="box-none">
             {EDGES_ON_CANVAS && (
               <GraphEdgesCanvas
                 segments={edgeSegments}
                 bubbles={screenBubbles}
+                highlightedSegment={highlightedEdgeSegment}
+                highlightColor={theme.accent}
+                edgeLabels={edgeLabelSegments}
+                labelColors={{ background: theme.background, border: theme.border, text: theme.text, accent: theme.accent }}
+                zoom={zoom}
                 rect={viewRect}
                 width={boxDims.w}
                 height={boxDims.h}
@@ -1521,15 +1637,15 @@ export function GraphView({ theme, onOpenNote }: Props) {
                     cy={b.sy}
                     r={b.sr}
                     fill={b.color}
-                    fillOpacity={BUBBLE_FILL_OPACITY}
+                    fillOpacity={bubbleFillOpacity(b.depth)}
                     stroke={b.color}
-                    strokeOpacity={BUBBLE_STROKE_OPACITY}
+                    strokeOpacity={bubbleStrokeOpacity(b.depth)}
                     strokeWidth={BUBBLE_STROKE_WIDTH}
                   />
                   {b.label ? (
                     <SvgText
-                      x={b.sx}
-                      y={b.sy - b.sr - 6}
+                      x={b.labelX}
+                      y={b.labelY}
                       textAnchor="middle"
                       fill={b.color}
                       fontSize={b.fontSize}
@@ -1544,6 +1660,50 @@ export function GraphView({ theme, onOpenNote }: Props) {
               {edgeBatches.map((batch) => (
                 <Path key={batch.key} d={batch.d} stroke={EDGE_COLOR} strokeWidth={batch.width} opacity={batch.opacity} fill="none" />
               ))}
+              {!EDGES_ON_CANVAS && highlightedEdgeSegment && (
+                <Line
+                  x1={highlightedEdgeSegment.x1}
+                  y1={highlightedEdgeSegment.y1}
+                  x2={highlightedEdgeSegment.x2}
+                  y2={highlightedEdgeSegment.y2}
+                  stroke={theme.accent}
+                  strokeWidth={Math.max(highlightedEdgeSegment.width + 1.5, 2.5)}
+                  strokeLinecap="round"
+                  opacity={0.95}
+                />
+              )}
+              {visibleSvgEdgeLabels.map((item) => {
+                const pillW = Math.max(24, item.label.length * 6.2 + 12);
+                const pillH = 16;
+                const op = item.dimmed && !item.highlighted ? 0.25 : 1;
+                return (
+                  <Fragment key={`elabel-${item.key}`}>
+                    <Rect
+                      x={item.mx - pillW / 2}
+                      y={item.my - pillH / 2}
+                      width={pillW}
+                      height={pillH}
+                      rx={pillH / 2}
+                      fill={theme.background}
+                      fillOpacity={0.88 * op}
+                      stroke={item.highlighted ? theme.accent : theme.border}
+                      strokeOpacity={(item.highlighted ? 0.95 : 0.7) * op}
+                      strokeWidth={item.highlighted ? 1.5 : 1}
+                    />
+                    <SvgText
+                      x={item.mx}
+                      y={item.my + 3.5}
+                      textAnchor="middle"
+                      fontSize={10}
+                      fontWeight="500"
+                      fill={item.highlighted ? theme.accent : theme.text}
+                      opacity={op}
+                    >
+                      {item.label}
+                    </SvgText>
+                  </Fragment>
+                );
+              })}
               {drawNodes.map(({ n, sx, sy, look, dimmed, inFocus, forced }, index) => {
                 const r = look.r;
                 const showLabel = forced || labelled.has(n.id);
@@ -1674,6 +1834,98 @@ export function GraphView({ theme, onOpenNote }: Props) {
                   defaultLabel="Auto"
                 />
               </GraphNodeMenu>
+            )}
+            {selectedEdge && (
+              <View
+                accessibilityLabel="Nommer le fil de liaison"
+                onStartShouldSetResponder={() => true}
+                style={{
+                  position: 'absolute',
+                  left: selectedEdge.left,
+                  top: selectedEdge.top,
+                  width: 260,
+                  padding: 10,
+                  gap: 8,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  backgroundColor: theme.background,
+                }}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text numberOfLines={1} style={{ color: theme.text, fontWeight: '600', fontSize: 12, flex: 1 }}>
+                    {(() => {
+                      const aName = visibleById.get(selectedEdge.source)?.name ?? selectedEdge.source;
+                      const bName = visibleById.get(selectedEdge.target)?.name ?? selectedEdge.target;
+                      const aToB = (linkStats.directed.get(selectedEdge.source)?.get(selectedEdge.target) ?? 0) > 0;
+                      const bToA = (linkStats.directed.get(selectedEdge.target)?.get(selectedEdge.source) ?? 0) > 0;
+                      const arrow = aToB && bToA ? '↔' : aToB ? '→' : bToA ? '←' : '↔';
+                      return `${aName} ${arrow} ${bName}`;
+                    })()}
+                  </Text>
+                  <Pressable
+                    onPress={() => setSelectedEdge(null)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Fermer l'éditeur de lien"
+                    hitSlop={8}
+                  >
+                    <Text style={{ color: theme.textMuted, fontSize: 14 }}>✕</Text>
+                  </Pressable>
+                </View>
+                <TextInput
+                  value={edgeLabelDraft}
+                  onChangeText={setEdgeLabelDraft}
+                  autoFocus
+                  placeholder="Nature du lien (ex. frère de, ennemi…)"
+                  placeholderTextColor={theme.textMuted}
+                  accessibilityLabel="Nom du fil de liaison"
+                  onSubmitEditing={() => {
+                    const { source, target } = selectedEdge;
+                    const nextLabel = edgeLabelDraft.trim();
+                    void updateGraphSettings((cur) => withEdgeLabel(cur, source, target, nextLabel || null));
+                    setSelectedEdge(null);
+                  }}
+                  style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+                />
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
+                  {Boolean(getEdgeLabel(graphSettings, selectedEdge.source, selectedEdge.target)) && (
+                    <Pressable
+                      onPress={() => {
+                        const { source, target } = selectedEdge;
+                        void updateGraphSettings((cur) => withEdgeLabel(cur, source, target, null));
+                        setSelectedEdge(null);
+                      }}
+                      accessibilityRole="button"
+                      style={{
+                        borderWidth: 1,
+                        borderColor: theme.border,
+                        borderRadius: 7,
+                        paddingVertical: 5,
+                        paddingHorizontal: 9,
+                      }}
+                    >
+                      <Text style={{ color: theme.textMuted, fontSize: 12 }}>Supprimer le nom</Text>
+                    </Pressable>
+                  )}
+                  <Pressable
+                    onPress={() => {
+                      const { source, target } = selectedEdge;
+                      const nextLabel = edgeLabelDraft.trim();
+                      void updateGraphSettings((cur) => withEdgeLabel(cur, source, target, nextLabel || null));
+                      setSelectedEdge(null);
+                    }}
+                    accessibilityRole="button"
+                    style={{
+                      backgroundColor: theme.accent,
+                      borderRadius: 7,
+                      paddingVertical: 5,
+                      paddingHorizontal: 11,
+                    }}
+                  >
+                    <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '600' }}>Enregistrer</Text>
+                  </Pressable>
+                </View>
+              </View>
             )}
           </View>
           </>

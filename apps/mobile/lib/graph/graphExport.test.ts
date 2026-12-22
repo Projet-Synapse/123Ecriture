@@ -55,3 +55,22 @@ describe('exportFileName', () => {
     expect(exportFileName(new Date(2026, 0, 1, 23, 59), 'png')).toBe('graphe-2026-01-01-23h59.png');
   });
 });
+
+
+describe('export SVG avec noms de liens', () => {
+  it('dessine une pilule lisible et échappée XML au milieu d’un lien nommé', () => {
+    const { svg } = buildGraphSvg({
+      background: '#ffffff',
+      textColor: '#111111',
+      nodes: [
+        { x: 0, y: 0, r: 6, shape: 'circle', fill: '#e5484d', label: 'A' },
+        { x: 100, y: 0, r: 6, shape: 'circle', fill: '#3e8fd6', label: 'B' },
+      ],
+      edges: [
+        { x1: 0, y1: 0, x2: 100, y2: 0, width: 1.5, opacity: 0.55, color: '#c98a9a', label: 'frère & allié' },
+      ],
+    });
+    expect(svg).toContain('frère &amp; allié');
+    expect(svg).toContain('<rect ');
+  });
+});

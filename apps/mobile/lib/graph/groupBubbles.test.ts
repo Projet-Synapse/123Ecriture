@@ -259,8 +259,8 @@ describe('projection, culling, canvas 2D, signature et export SVG', () => {
   it('projette, filtre au viewport et dessine sur un contexte canvas 2D', () => {
     const projected = projectGroupBubbles(
       [
-        { groupIndex: 0, groupId: 'g0', x: 100, y: 100, radius: 50, count: 3, color: '#e5484d', label: 'path:A' },
-        { groupIndex: 1, groupId: 'g1', x: 2000, y: 2000, radius: 40, count: 2, color: '#3e8fd6', label: 'path:B' },
+        { groupIndex: 0, groupId: 'g0', x: 100, y: 100, radius: 50, count: 3, color: '#e5484d', label: 'path:A' , depth: 0 },
+        { groupIndex: 1, groupId: 'g1', x: 2000, y: 2000, radius: 40, count: 2, color: '#3e8fd6', label: 'path:B' , depth: 0 },
       ],
       (x) => x,
       (y) => y,
@@ -315,5 +315,97 @@ describe('projection, culling, canvas 2D, signature et export SVG', () => {
     expect(bubblePos).toBeLessThan(edgePos);
     expect(edgePos).toBeLessThan(nodePos);
     expect(svg).toContain('path:A');
+  });
+});
+
+
+describe('bulles imbriquées multi-niveaux (tous filtres + parentId)', () => {
+  it('place les ancres enfants à l’intérieur de la zone du parent sans chevauchement entre frères', () => {
+    const groups: GraphGroup[] = [
+      { id: 'root', query: 'tag:univers', color: '#e5484d' },
+      { id: 'sub1', query: '[faction:nord]', color: '#f5a524', parentId: 'root' },
+      { id: 'sub2', query: '[faction:sud]', color: '#30a46c', parentId: 'root' },
+      { id: 'other', query: 'tag:meta', color: '#3e8fd6' },
+    ];
+    const anchors = computeGroupAnchors(groups, [20, 6, 8, 5]);
+    const byId = new Map(anchors.map((a) => [a.groupId, a]));
+    const rootA = byId.get('root')!;
+    const sub1 = byId.get('sub1')!;
+    const sub2 = byId.get('sub2')!;
+    const other = byId.get('other')!;
+
+    expect(rootA.depth).toBe(0);
+    expect(sub1.depth).toBe(1);
+    expect(sub2.depth).toBe(1);
+    expect(sub1.parentGroupId).toBe('root');
+
+    // Chaque enfant tient strictement dans le rayon du parent.
+    expect(Math.hypot(sub1.x - rootA.x, sub1.y - rootA.y) + sub1.radius).toBeLessThan(rootA.radius);
+    expect(Math.hypot(sub2.x - rootA.x, sub2.y - rootA.y) + sub2.radius).toBeLessThan(rootA.radius);
+
+    // Les frères ne se chevauchent pas.
+    expect(Math.hypot(sub1.x - sub2.x, sub1.y - sub2.y)).toBeGreaterThanOrEqual(sub1.radius + sub2.radius);
+
+    // Les racines ne se chevauchent pas.
+    expect(Math.hypot(rootA.x - other.x, rootA.y - other.y)).toBeGreaterThanOrEqual(rootA.radius + other.radius);
+  });
+
+  it('calcule les enveloppes bottom-up (grand-parent > parent > enfant) et les renvoie top-down', () => {
+    const groups: GraphGroup[] = [
+      { id: 'gp', query: 'tag:univers', color: '#e5484d' },
+      { id: 'p', query: '[arc:1]', color: '#f5a524' },
+      { id: 'c', query: 'tag:heros', color: '#30a46c' },
+    ];
+    const nodes = [
+      makeNode('N1.md', 0, 0),
+      makeNode('N2.md', 40, 0),
+      makeNode('N3.md', 120, 40),
+      makeNode('N4.md', -100, -60),
+    ];
+    const sets = [
+      new Set(['N1.md', 'N2.md', 'N3.md', 'N4.md']),
+      new Set(['N1.md', 'N2.md', 'N3.md']),
+      new Set(['N1.md', 'N2.md']),
+    ];
+    const resolved = resolveGroupColors(nodes.map((n) => n.id), groups, sets);
+    const bubbles = computeGroupBubbles(nodes, groups, resolved.groupIndicesByPath, { hierarchy: resolved.hierarchy });
+
+    // Ordre top-down : profondeur 0 puis 1 puis 2.
+    expect(bubbles.map((b) => [b.groupId, b.depth])).toEqual([
+      ['gp', 0],
+      ['p', 1],
+      ['c', 2],
+    ]);
+
+    const [gp, p, c] = bubbles;
+    // La bulle parente englobe entièrement la bulle enfant + marge.
+    expect(Math.hypot(c.x - p.x, c.y - p.y) + c.radius).toBeLessThan(p.radius);
+    expect(Math.hypot(p.x - gp.x, p.y - gp.y) + p.radius).toBeLessThan(gp.radius);
+
+    // Les étiquettes projetées ne se recouvrent pas même si les centres sont proches.
+    const screen = projectGroupBubbles(bubbles, (x) => x + 300, (y) => y + 300, 1, 1);
+    expect(screen).toHaveLength(3);
+    for (let i = 0; i < screen.length; i++) {
+      for (let j = i + 1; j < screen.length; j++) {
+        const dy = Math.abs(screen[i].labelY - screen[j].labelY);
+        const dx = Math.abs(screen[i].labelX - screen[j].labelX);
+        expect(dy >= 10 || dx >= 20).toBe(true);
+      }
+    }
+  });
+
+  it('export SVG dessine les bulles parentes avant les bulles filles', () => {
+    const { svg } = buildGraphSvg({
+      background: '#111111',
+      textColor: '#ffffff',
+      bubbles: [
+        { x: 100, y: 100, r: 90, color: '#e5484d', label: 'tag:univers', depth: 0 },
+        { x: 100, y: 100, r: 40, color: '#30a46c', label: 'tag:heros', depth: 1 },
+      ],
+      edges: [],
+      nodes: [],
+    });
+    expect(svg.indexOf('tag:univers')).toBeGreaterThan(-1);
+    expect(svg.indexOf('tag:heros')).toBeGreaterThan(svg.indexOf('tag:univers'));
   });
 });

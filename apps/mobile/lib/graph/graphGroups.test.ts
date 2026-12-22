@@ -15,8 +15,12 @@ import {
   moveGraphGroup,
   normalizeGraphGroups,
   propertyQueryToken,
+  orderedGroupDisplayEntries,
   resolveGroupColors,
+  resolveGroupHierarchy,
   resolveGroupIndex,
+  sanitizeGroupParentIds,
+  wouldCreateGroupCycle,
   tagQueryToken,
   type GraphGroup,
   type GraphGroupEntry,
@@ -125,17 +129,28 @@ describe('priorité : le premier groupe qui correspond gagne', () => {
     expect(counts).toEqual([1, 1, 1]);
   });
 
-  it('réordonner change le gagnant sans ré-évaluer les requêtes', () => {
+  it('réordonner change le gagnant à profondeur égale, mais un sous-groupe plus profond garde la couleur du nœud', () => {
     const m = matches(groups.map((x) => x.query));
-    const reordered = moveGraphGroup(groups, 1, -1); // « path:L'ENCHANTERESSE » passe devant « tag:#perso »
+    // tag:#perso ({Kyani}) ⊂ path:L'ENCHANTERESSE ({Kyani, Luméville}) : même si le parent est en premier,
+    // le sous-groupe plus spécifique conserve la couleur de Kyani.
+    const reordered = moveGraphGroup(groups, 1, -1);
     const mm = reordered.map((r) => m[groups.findIndex((x) => x.id === r.id)]);
-    const { colorByPath, counts } = resolveGroupColors(
+    const nested = resolveGroupColors(
       entries.map((e) => e.relPath),
       reordered,
       mm,
     );
-    expect(colorByPath.get("L'ENCHANTERESSE/Personnages/Kyani.md")).toBe('#00ff00');
-    expect(counts).toEqual([2, 0, 1]);
+    expect(nested.colorByPath.get("L'ENCHANTERESSE/Personnages/Kyani.md")).toBe('#ff0000');
+    expect(nested.counts).toEqual([1, 1, 1]);
+    expect(nested.memberCounts).toEqual([2, 1, 1]);
+    expect(nested.groupIndicesByPath.get("L'ENCHANTERESSE/Personnages/Kyani.md")).toEqual([0, 1]);
+
+    // À profondeur égale (chevauchement sans inclusion), réordonner change bien le gagnant.
+    const peerA: GraphGroup = { id: 'pA', query: 'a', color: '#111111' };
+    const peerB: GraphGroup = { id: 'pB', query: 'b', color: '#222222' };
+    const peerMatches = [new Set(['N1', 'N2']), new Set(['N2', 'N3'])];
+    expect(resolveGroupColors(['N1', 'N2', 'N3'], [peerA, peerB], peerMatches).colorByPath.get('N2')).toBe('#111111');
+    expect(resolveGroupColors(['N1', 'N2', 'N3'], [peerB, peerA], [peerMatches[1], peerMatches[0]]).colorByPath.get('N2')).toBe('#222222');
   });
 
   it('une requête vide ne masque pas les suivantes', () => {
@@ -475,5 +490,84 @@ describe('morceaux de requête proposés par l’éditeur', () => {
     expect(appendQueryToken('[', '[statut]')).toBe('[statut]');
     expect(appendQueryToken('[sta', '[statut]')).toBe('[statut]');
     expect(appendQueryToken('tag:', 'tag:a')).toBe('tag:a');
+  });
+});
+
+
+describe('hiérarchie d’imbrication, parentId et anti-cycle', () => {
+  it('assainit parentId (référence absente, auto-référence, cycles 2 et 3)', () => {
+    const raw = [
+      { id: 'a', query: 'tag:a', color: '#e5484d', parentId: 'b' },
+      { id: 'b', query: 'tag:b', color: '#f5a524', parentId: 'a' },
+      { id: 'c', query: 'tag:c', color: '#30a46c', parentId: 'c' },
+      { id: 'd', query: 'tag:d', color: '#3e8fd6', parentId: 'inexistant' },
+    ];
+    const clean = normalizeGraphGroups(raw);
+    expect(clean.find((item) => item.id === 'c')?.parentId).toBeUndefined();
+    expect(clean.find((item) => item.id === 'd')?.parentId).toBeUndefined();
+    // Le cycle a <-> b est brisé
+    const aP = clean.find((item) => item.id === 'a')?.parentId;
+    const bP = clean.find((item) => item.id === 'b')?.parentId;
+    expect(Boolean(aP && bP)).toBe(false);
+
+    const tri: GraphGroup[] = [
+      { id: 'x', query: 'tag:x', color: '#e5484d', parentId: 'y' },
+      { id: 'y', query: 'tag:y', color: '#f5a524', parentId: 'z' },
+      { id: 'z', query: 'tag:z', color: '#30a46c', parentId: 'x' },
+    ];
+    const triClean = sanitizeGroupParentIds(tri);
+    expect(triClean.filter((item) => item.parentId).length).toBeLessThan(3);
+  });
+
+  it('wouldCreateGroupCycle détecte auto-référence et ancêtres indirects', () => {
+    const list: GraphGroup[] = [
+      { id: 'gp', query: 'tag:gp', color: '#e5484d' },
+      { id: 'p', query: 'tag:p', color: '#f5a524', parentId: 'gp' },
+      { id: 'c', query: 'tag:c', color: '#30a46c', parentId: 'p' },
+    ];
+    expect(wouldCreateGroupCycle(list, 'gp', 'gp')).toBe(true);
+    expect(wouldCreateGroupCycle(list, 'gp', 'p')).toBe(true);
+    expect(wouldCreateGroupCycle(list, 'gp', 'c')).toBe(true);
+    expect(wouldCreateGroupCycle(list, 'c', 'gp')).toBe(false);
+    expect(orderedGroupDisplayEntries(list)).toEqual([
+      { index: 0, depth: 0 },
+      { index: 1, depth: 1 },
+      { index: 2, depth: 2 },
+    ]);
+  });
+
+  it('détecte automatiquement l’imbrication multi-niveaux tous filtres confondus (tag:, [prop], file:)', () => {
+    const groups: GraphGroup[] = [
+      { id: 'all', query: 'tag:monde', color: '#e5484d' },
+      { id: 'mid', query: '[faction:nord]', color: '#f5a524' },
+      { id: 'leaf', query: 'file:Kyani', color: '#30a46c' },
+    ];
+    const sets = [
+      new Set(['A.md', 'B.md', 'C.md', 'Kyani.md']),
+      new Set(['A.md', 'Kyani.md']),
+      new Set(['Kyani.md']),
+    ];
+    const h = resolveGroupHierarchy(groups, sets);
+    expect(h.parentByGroup).toEqual([null, 0, 1]);
+    expect(h.depthByGroup).toEqual([0, 1, 2]);
+    const resolved = resolveGroupColors(['A.md', 'B.md', 'C.md', 'Kyani.md'], groups, sets);
+    expect(resolved.groupIndicesByPath.get('Kyani.md')).toEqual([0, 1, 2]);
+    expect(resolved.colorByPath.get('Kyani.md')).toBe('#30a46c');
+    expect(resolved.colorByPath.get('A.md')).toBe('#f5a524');
+    expect(resolved.colorByPath.get('B.md')).toBe('#e5484d');
+  });
+
+  it('masquer un groupe parent masque de façon cohérente ses enfants explicites', () => {
+    const groups: GraphGroup[] = [
+      { id: 'p', query: 'tag:p', color: '#e5484d', hidden: true },
+      { id: 'c', query: 'tag:c', color: '#30a46c', parentId: 'p' },
+      { id: 'other', query: 'tag:o', color: '#3e8fd6' },
+    ];
+    const sets = [new Set(['A.md']), new Set(['B.md']), new Set(['C.md'])];
+    const resolved = resolveGroupColors(['A.md', 'B.md', 'C.md'], groups, sets);
+    expect(resolved.hierarchy.effectivelyHidden).toEqual([true, true, false]);
+    expect(resolved.hiddenPaths.has('A.md')).toBe(true);
+    expect(resolved.hiddenPaths.has('B.md')).toBe(true);
+    expect(resolved.hiddenPaths.has('C.md')).toBe(false);
   });
 });
