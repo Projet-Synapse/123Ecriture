@@ -2679,6 +2679,14 @@ export function NotesScreen({
 
     const resolveInsertion = (event: DragEvent, draggedRelPath: string): DragInsertion | null => {
       const target = event.target as HTMLElement | null;
+      const slotEl = target?.closest ? (target.closest('[data-drop-relpath]') as HTMLElement | null) : null;
+      if (slotEl) {
+        const slotRelPath = slotEl.getAttribute('data-drop-relpath');
+        const slotEdge = slotEl.getAttribute('data-drop-edge');
+        if (slotRelPath && (slotEdge === 'above' || slotEdge === 'below')) {
+          return { relPath: slotRelPath, edge: slotEdge };
+        }
+      }
       const rowEl = target?.closest ? (target.closest('[data-relpath]') as HTMLElement | null) : null;
       const hoveredRelPath = rowEl?.getAttribute('data-relpath') ?? null;
       if (!rowEl || !hoveredRelPath) return null;

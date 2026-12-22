@@ -17,7 +17,6 @@ import {
   type AiJournalEntry,
   type AiPermission,
 } from '../../lib/ai/aiPolicy';
-import type { AiPendingWriteRequest } from '../../lib/ai/aiWriteQueue';
 import {
   AI_ACTIVITY_FILTERS,
   computeAiActivityStats,
@@ -30,7 +29,7 @@ import {
   type AiActivityFilter,
 } from '../../lib/ai/aiActivity';
 import { appendAiJournal } from '../../lib/ai/aiPolicy';
-import { executeRendererWrite, rendererWriteQueue, subscribeAiJournal } from '../../lib/ai/aiVault';
+import { subscribeAiJournal } from '../../lib/ai/aiVault';
 import { getSharedVaultTree } from '../../lib/notes/useVaultTree';
 import { sha256HexOfText } from '../../lib/sync/nativeSha256';
 import { usePreferences } from '../../preferences/PreferencesContext';
@@ -45,7 +44,6 @@ import { VaultPicker, type Choice } from './TemplatesSection';
 //   • Verrouillage par dossier / fichier (lib/ai/aiLock.ts).
 //   • Activation de la passerelle IA + autorisation coffre par coffre.
 //   • Permissions fines par action (Interdit / Demander / Toujours autoriser).
-//   • File d'attente de confirmation des écritures (Accepter / Refuser).
 //   • Jeton Bearer (SHA-256) + pont réseau local sécurisé (ex. Murphy :
 //     IP autorisées + URL à copier).
 //   • Journal local des actions de l'IA.
@@ -117,64 +115,6 @@ function useRegisteredVaults(): { vaults: VaultRegistryEntry[]; activeId: string
   return { vaults, activeId };
 }
 
-function usePendingWrites(): {
-  pending: AiPendingWriteRequest[];
-  feedback: string | null;
-  approve: (id: string) => Promise<void>;
-  reject: (id: string) => Promise<void>;
-} {
-  const [pending, setPending] = useState<AiPendingWriteRequest[]>(() => (typeof window !== 'undefined' && window.aiGateway ? [] : rendererWriteQueue.listPending()));
-  const [feedback, setFeedback] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const bridge = typeof window !== 'undefined' ? window.aiGateway : undefined;
-    if (bridge) {
-      bridge
-        .listPending()
-        .then((items) => !cancelled && setPending(items))
-        .catch(() => !cancelled && setPending([]));
-      const unsub = bridge.onPendingChanged((items) => {
-        if (!cancelled) setPending(items);
-      });
-      return () => {
-        cancelled = true;
-        unsub();
-      };
-    }
-    const unsub = rendererWriteQueue.subscribe((items) => {
-      if (!cancelled) setPending(items);
-    });
-    return () => {
-      cancelled = true;
-      unsub();
-    };
-  }, []);
-
-  const approve = async (id: string) => {
-    const bridge = typeof window !== 'undefined' ? window.aiGateway : undefined;
-    if (bridge) {
-      const res = await bridge.approve(id);
-      setFeedback(res.ok ? `✅ ${res.message}` : `⛔ ${res.message}`);
-      return;
-    }
-    const res = await rendererWriteQueue.approve(id, (req) => executeRendererWrite(req.operation));
-    setFeedback(res.ok ? `✅ ${res.message}` : `⛔ ${res.message}`);
-  };
-
-  const reject = async (id: string) => {
-    const bridge = typeof window !== 'undefined' ? window.aiGateway : undefined;
-    if (bridge) {
-      const res = await bridge.reject(id);
-      setFeedback(res.ok ? `✕ ${res.message}` : `⛔ ${res.message}`);
-      return;
-    }
-    const res = rendererWriteQueue.reject(id);
-    setFeedback(res.ok ? `✕ ${res.message}` : `⛔ ${res.message}`);
-  };
-
-  return { pending, feedback, approve, reject };
-}
 
 export function AiLockSection() {
   const { preferences, theme, setAiLockedPaths } = usePreferences();
@@ -322,12 +262,6 @@ function useAiJournal(): { entries: AiJournalEntry[]; reload: () => void; clear:
   return { entries, reload: () => setTick((t) => t + 1), clear };
 }
 
-const WRITE_ACTION_LABELS: Record<AiPendingWriteRequest['action'], string> = {
-  create: 'Créer',
-  edit: 'Modifier',
-  move: 'Déplacer / renommer',
-  delete: 'Supprimer (corbeille)',
-};
 
 export function AiGatewaySection() {
   const { preferences, theme, setAiGateway } = usePreferences();
@@ -335,7 +269,6 @@ export function AiGatewaySection() {
   const save = (patch: Partial<AiGatewaySettings>) => void setAiGateway({ ...gateway, ...patch });
   const entries = useVaultEntries();
   const { vaults, activeId } = useRegisteredVaults();
-  const pendingWrites = usePendingWrites();
   const folderChoices = useMemo(
     () =>
       (entries ?? []).filter(
@@ -532,43 +465,6 @@ export function AiGatewaySection() {
         </>
       )}
 
-      {/* File de confirmation des écritures */}
-      <Text style={[s.label, { color: theme.textMuted }]}>
-        Demandes d’écriture en attente ({pendingWrites.pending.length})
-      </Text>
-      {pendingWrites.feedback && (
-        <Text style={[s.hint, { color: theme.text }]}>{pendingWrites.feedback}</Text>
-      )}
-      {pendingWrites.pending.length === 0 ? (
-        <Text style={[s.hint, { color: theme.textMuted }]}>
-          Aucune modification en attente. Lorsque les écritures sont sur « Demander », elles apparaissent ici pour validation.
-        </Text>
-      ) : (
-        pendingWrites.pending.map((req) => (
-          <View
-            key={req.id}
-            style={{
-              borderWidth: 1,
-              borderColor: theme.accent,
-              borderRadius: 8,
-              padding: 10,
-              gap: 6,
-            }}
-          >
-            <Text style={{ color: theme.text, fontWeight: '600', fontSize: 13 }}>
-              ⏳ {WRITE_ACTION_LABELS[req.action]} · {req.vaultName} · {req.operation.path}
-            </Text>
-            {req.client ? (
-              <Text style={{ color: theme.textMuted, fontSize: 11 }}>Demandé par : {req.client}</Text>
-            ) : null}
-            <Text style={{ color: theme.text, fontFamily: 'monospace', fontSize: 12 }}>{req.preview}</Text>
-            <View style={[s.row, { gap: 8 }]}>
-              {button('✅ Accepter', () => void pendingWrites.approve(req.id), `Accepter ${req.operation.path}`)}
-              {button('✕ Refuser', () => void pendingWrites.reject(req.id), `Refuser ${req.operation.path}`)}
-            </View>
-          </View>
-        ))
-      )}
 
       <Text style={[s.label, { color: theme.textMuted }]}>Autorisations</Text>
       {AI_ACTIONS.map((a) => (

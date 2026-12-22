@@ -9,7 +9,11 @@ import {
   computeAutoScrollDelta,
   computeMovedRelPath,
   isSameDragInsertion,
+  computeSiblingSlotGapPx,
+  EXPLORER_ROW_HEIGHT,
   resolveDragInsertion,
+  resolveExplorerRowCursor,
+  resolveSiblingDropSlot,
   rewriteNodePaths,
 } from './dragDrop';
 
@@ -406,5 +410,105 @@ describe('applyOptimisticReorder', () => {
   it('retourne null si l’ordre est inchangé ou si le dossier parent n’existe pas', () => {
     expect(applyOptimisticReorder(sampleTree, undefined, ['Alpha', 'Beta', 'root1', 'root2'])).toBeNull();
     expect(applyOptimisticReorder(sampleTree, 'Inexistant', ['a', 'b'])).toBeNull();
+  });
+});
+
+describe('resolveExplorerRowCursor', () => {
+  it('retourne pointer au repos et au simple survol (jamais grab)', () => {
+    expect(resolveExplorerRowCursor({ isDraggingRow: false, isTreeDragging: false })).toBe('pointer');
+  });
+
+  it('retourne grabbing uniquement pendant un déplacement réel', () => {
+    expect(resolveExplorerRowCursor({ isDraggingRow: true, isTreeDragging: false })).toBe('grabbing');
+    expect(resolveExplorerRowCursor({ isDraggingRow: false, isTreeDragging: true })).toBe('grabbing');
+    expect(resolveExplorerRowCursor({ isDraggingRow: true, isTreeDragging: true })).toBe('grabbing');
+  });
+});
+
+describe('resolveSiblingDropSlot & computeSiblingSlotGapPx', () => {
+  const siblings: VaultTreeNode[] = [
+    { type: 'note', name: 'A', relPath: 'A.md', kind: 'markdown', modifiedAt: 1 },
+    { type: 'note', name: 'B', relPath: 'B.md', kind: 'markdown', modifiedAt: 2 },
+    { type: 'note', name: 'C', relPath: 'C.md', kind: 'markdown', modifiedAt: 3 },
+    { type: 'folder', name: 'D', relPath: 'D', children: [] },
+  ];
+
+  it('retourne null hors drag ou lors d’un dépôt inside dans un dossier', () => {
+    expect(
+      resolveSiblingDropSlot({
+        siblings,
+        draggingRelPath: null,
+        dragOverInsertion: { relPath: 'B.md', edge: 'below' },
+      }),
+    ).toBeNull();
+    expect(
+      resolveSiblingDropSlot({
+        siblings,
+        draggingRelPath: 'A.md',
+        dragOverInsertion: { relPath: 'D', edge: 'inside' },
+      }),
+    ).toBeNull();
+  });
+
+  it('ignore les interstices no-op immédiatement adjacents à l’élément glissé', () => {
+    // A est à l'index 0 : au-dessus de B (slot 1) est un no-op
+    expect(
+      resolveSiblingDropSlot({
+        siblings,
+        draggingRelPath: 'A.md',
+        dragOverInsertion: { relPath: 'B.md', edge: 'above' },
+      }),
+    ).toBeNull();
+    // B est à l'index 1 : en-dessous de A (slot 1) ou au-dessus de C (slot 2) sont des no-op
+    expect(
+      resolveSiblingDropSlot({
+        siblings,
+        draggingRelPath: 'B.md',
+        dragOverInsertion: { relPath: 'A.md', edge: 'below' },
+      }),
+    ).toBeNull();
+    expect(
+      resolveSiblingDropSlot({
+        siblings,
+        draggingRelPath: 'B.md',
+        dragOverInsertion: { relPath: 'C.md', edge: 'above' },
+      }),
+    ).toBeNull();
+  });
+
+  it('fait correspondre below B et above C au même interstice fluide (index 2)', () => {
+    const belowB = resolveSiblingDropSlot({
+      siblings,
+      draggingRelPath: 'A.md',
+      dragOverInsertion: { relPath: 'B.md', edge: 'below' },
+    });
+    const aboveC = resolveSiblingDropSlot({
+      siblings,
+      draggingRelPath: 'A.md',
+      dragOverInsertion: { relPath: 'C.md', edge: 'above' },
+    });
+    expect(belowB?.index).toBe(2);
+    expect(aboveC?.index).toBe(2);
+  });
+
+  it('gère le début (index 0) et la fin (index siblings.length) de la liste', () => {
+    const first = resolveSiblingDropSlot({
+      siblings,
+      draggingRelPath: 'D',
+      dragOverInsertion: { relPath: 'A.md', edge: 'above' },
+    });
+    const last = resolveSiblingDropSlot({
+      siblings,
+      draggingRelPath: 'A.md',
+      dragOverInsertion: { relPath: 'D', edge: 'below' },
+    });
+    expect(first?.index).toBe(0);
+    expect(last?.index).toBe(siblings.length);
+  });
+
+  it('calcule la hauteur d’écartement à 0 hors cible et EXPLORER_ROW_HEIGHT sur cible active', () => {
+    expect(computeSiblingSlotGapPx(false)).toBe(0);
+    expect(computeSiblingSlotGapPx(true)).toBe(EXPLORER_ROW_HEIGHT);
+    expect(computeSiblingSlotGapPx(true, 40)).toBe(40);
   });
 });
