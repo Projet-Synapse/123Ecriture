@@ -173,6 +173,14 @@ type PreferencesContextValue = {
   setNotifySaveSuccess: (value: boolean) => Promise<void>;
   setEditorInlineTitle: (value: boolean) => Promise<void>;
   setSidebarPanelLayout: (id: SidebarPanelId, layout: SidebarPanelLayout) => Promise<void>;
+  // Ordre et visibilité personnalisés de la barre latérale et des sections
+  // Paramètres (lib/ui/navigationLayout.ts).
+  setSidebarOrder: (order: string[]) => Promise<void>;
+  setHiddenSidebarItems: (hidden: string[]) => Promise<void>;
+  resetSidebarLayout: () => Promise<void>;
+  setSettingsSectionOrder: (order: string[]) => Promise<void>;
+  setHiddenSettingsSections: (hidden: string[]) => Promise<void>;
+  resetSettingsLayout: () => Promise<void>;
   // Notes épinglées (voir NotesScreen.tsx, menu contextuel "Ajouter aux
   // favoris"/"Retirer des favoris" + section "⭐ Favoris" de l'explorateur) —
   // bascule l'appartenance de `relPath` à `favoriteRelPaths` en une seule
@@ -248,6 +256,12 @@ function mergeStoredPreferences(stored: Partial<Preferences> | null | undefined)
   } else {
     delete merged.explorerCollapsedRelPaths;
   }
+  const sanitizeIdList = (value: unknown): string[] | undefined =>
+    Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined;
+  merged.sidebarOrder = sanitizeIdList(stored?.sidebarOrder);
+  merged.hiddenSidebarItems = sanitizeIdList(stored?.hiddenSidebarItems);
+  merged.settingsSectionOrder = sanitizeIdList(stored?.settingsSectionOrder);
+  merged.hiddenSettingsSections = sanitizeIdList(stored?.hiddenSettingsSections);
   return merged;
 }
 
@@ -685,6 +699,30 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       persist({ sidebarLayout: { ...preferences.sidebarLayout, [id]: layout } }),
     [persist, preferences.sidebarLayout],
   );
+  const setSidebarOrder = useCallback(
+    (order: string[]) => persist({ sidebarOrder: order }),
+    [persist],
+  );
+  const setHiddenSidebarItems = useCallback(
+    (hidden: string[]) => persist({ hiddenSidebarItems: hidden }),
+    [persist],
+  );
+  const resetSidebarLayout = useCallback(
+    () => persist({ sidebarOrder: [], hiddenSidebarItems: [] }),
+    [persist],
+  );
+  const setSettingsSectionOrder = useCallback(
+    (order: string[]) => persist({ settingsSectionOrder: order }),
+    [persist],
+  );
+  const setHiddenSettingsSections = useCallback(
+    (hidden: string[]) => persist({ hiddenSettingsSections: hidden }),
+    [persist],
+  );
+  const resetSettingsLayout = useCallback(
+    () => persist({ settingsSectionOrder: [], hiddenSettingsSections: [] }),
+    [persist],
+  );
   const toggleFavorite = useCallback(
     (relPath: string) => {
       const current = preferences.favoriteRelPaths;
@@ -860,6 +898,12 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       setNotifySaveSuccess,
       setEditorInlineTitle,
       setSidebarPanelLayout,
+      setSidebarOrder,
+      setHiddenSidebarItems,
+      resetSidebarLayout,
+      setSettingsSectionOrder,
+      setHiddenSettingsSections,
+      resetSettingsLayout,
       toggleFavorite,
       remapFavoritesAfterRename,
       setAutoSyncEnabled,
@@ -922,6 +966,12 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       setNotifySaveSuccess,
       setEditorInlineTitle,
       setSidebarPanelLayout,
+      setSidebarOrder,
+      setHiddenSidebarItems,
+      resetSidebarLayout,
+      setSettingsSectionOrder,
+      setHiddenSettingsSections,
+      resetSettingsLayout,
       toggleFavorite,
       remapFavoritesAfterRename,
       setAutoSyncEnabled,
