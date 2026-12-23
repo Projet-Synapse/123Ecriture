@@ -38,7 +38,7 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
-import { DEFAULT_GROUP_ATTRACTION, type GroupForceConfig } from './groupBubbles';
+import { DEFAULT_GROUP_ATTRACTION, enforceGroupBubbles, type GroupForceConfig } from './groupBubbles';
 import { extractWikiLinks } from './linkIndex';
 
 //////// 1. Modèle (nœuds, arêtes, ajout incrémental des liens) /////////////
@@ -372,6 +372,10 @@ export function forceStep(
     if (move > maxMove) maxMove = move;
     n.vx *= 0.85;
     n.vy *= 0.85;
+  }
+  if (activeGroupForce?.bubbleHierarchy) {
+    const push = enforceGroupBubbles(nodes, activeGroupForce, cooling);
+    if (push > maxMove) maxMove = push;
   }
   return maxMove;
 }

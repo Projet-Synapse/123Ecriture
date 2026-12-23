@@ -479,8 +479,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
     [entries, groups, groupMatches],
   );
   const groupForceConfig = useMemo(
-    () => buildGroupForceConfig(groups, groupCounts, groupIndexByPath, undefined, groupHierarchy),
-    [groups, groupCounts, groupIndexByPath, groupHierarchy],
+    () => buildGroupForceConfig(groups, groupCounts, groupIndexByPath, undefined, groupHierarchy, groupIndicesByPath),
+    [groups, groupCounts, groupIndexByPath, groupHierarchy, groupIndicesByPath],
   );
   const groupForceRef = useRef<GroupForceConfig | null>(null);
   const groupSig = useMemo(
