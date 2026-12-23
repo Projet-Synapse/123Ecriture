@@ -748,6 +748,12 @@ declare global {
     // l'ancienne accentColor unique vers le mode clair).
     appearanceLight?: import('../lib/theme/appearance').AppearanceProfile;
     appearanceDark?: import('../lib/theme/appearance').AppearanceProfile;
+    // Ordre & visibilité personnalisés de la barre latérale et des sections
+    // Paramètres (lib/ui/navigationLayout.ts). Optionnels : rétrocompatibles.
+    sidebarOrder?: string[];
+    hiddenSidebarItems?: string[];
+    settingsSectionOrder?: string[];
+    hiddenSettingsSections?: string[];
   }
 
   interface SidebarPanelLayout {

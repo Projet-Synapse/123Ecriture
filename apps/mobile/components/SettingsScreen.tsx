@@ -1,11 +1,22 @@
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useMemo, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
+import {
+  PROTECTED_SETTINGS_IDS,
+  reorderItemBySlot,
+  reorderVisibleItems,
+  resolveActiveSectionId,
+  resolveNavItems,
+  shiftItemInOrder,
+  toggleHiddenItem,
+} from '../lib/ui/navigationLayout';
+import { SETTINGS_SECTIONS, type SettingsSectionId } from '../lib/ui/settingsSections';
 import { usePreferences } from '../preferences/PreferencesContext';
 import { AboutSection } from './settings/AboutSection';
 import { AccountSyncSection } from './settings/AccountSyncSection';
 import { EditorSection } from './settings/EditorSection';
 import { FilesLinksSection } from './settings/FilesLinksSection';
+import { NavigationCustomizationSection } from './settings/NavigationCustomizationSection';
 import { TemplatesSection } from './settings/TemplatesSection';
 import { AiGatewaySection, AiLockSection } from './settings/AiSection';
 import { AiChatSection } from './settings/AiChatSection';
@@ -15,79 +26,35 @@ import { PersonalizationCard } from './PersonalizationCard';
 import { PrivacyDataSection } from './settings/PrivacyDataSection';
 import { PropertiesManagementSection } from './settings/PropertiesManagementSection';
 import { SyncJournalSection } from './settings/SyncJournalSection';
+import { ToolbarDragSource } from './settings/ToolbarDragSource';
 import { TrashSection } from './settings/TrashSection';
 import { SyncSettingsSection } from './settings/SyncSettingsSection';
+import { DropInsertionLine, NavCustomizationList, useNavDragReorder } from './ui/NavDragList';
 
 // ✒️ 123ECRITURE — components/SettingsScreen.tsx — l'écran Paramètres
 //////////////////////////////////////////////////////////////////////////////
 //
-// Écran Paramètres : sous-navigation à 7+ sections (voir
-// apps/mobile/components/settings/). Une pile plate de cartes ne tient
-// plus au-delà de 3 sections ; on reprend le même principe que AppShell.tsx
-// (rail latéral sur écran large / onglets scrollables sur écran étroit)
-// mais à l'échelle de cet écran, avec son propre seuil de largeur.
-//
-// Invariants du fichier :
-//   • Le seuil (SETTINGS_WIDE_BREAKPOINT = 900) est PLUS HAUT que celui de
-//     AppShell : sur écran large, le contenu disponible ici est déjà
-//     amputé de la largeur du rail de AppShell (~220px).
-//   • Une seule section rendue à la fois (renderSection, switch exhaustif)
-//     — jamais une pile de toutes les cartes.
-//
-// SOMMAIRE :
-//   1. Les sections déclarées et leur rendu
-//   2. SettingsScreen — le rail/onglets et le contenu
-//   3. Les styles
+// Écran Paramètres : sous-navigation à 13 sections (voir
+// apps/mobile/components/settings/). Rail latéral sur écran large / onglets
+// scrollables sur écran étroit, avec réorganisation directe par
+// glisser-déposer et mode « Personnaliser » pour afficher/masquer et
+// réinitialiser les sections (Personnalisation de l'UI reste toujours
+// accessible pour éviter tout verrouillage).
 //
 //////////////////////////////////////////////////////////////////////////////
 
-//////// 1. Les sections déclarées et leur rendu ///////////////////////////////////////////
-
 const SETTINGS_WIDE_BREAKPOINT = 900;
-
-type SettingsSectionId =
-  | 'personalization'
-  | 'coffres'
-  | 'account'
-  | 'journal'
-  | 'files'
-  | 'templates'
-  | 'formatting'
-  | 'ai'
-  | 'editor'
-  | 'properties'
-  | 'notifications'
-  | 'privacy'
-  | 'about';
-
-type SettingsSectionDef = {
-  id: SettingsSectionId;
-  label: string;
-  icon: string;
-};
-
-const SETTINGS_SECTIONS: SettingsSectionDef[] = [
-  { id: 'personalization', label: 'Personnalisation de l’UI', icon: '🎨' },
-  // Les VRAIS paramètres de synchronisation (types, coffres, dossiers vides,
-  // Wi-Fi) + la bascule entre coffres.
-  { id: 'coffres', label: 'Synchronisation', icon: '🔄' },
-  { id: 'account', label: 'Compte et synchronisation', icon: '👤' },
-  { id: 'journal', label: 'Journal de synchronisation', icon: '🔄' },
-  { id: 'files', label: 'Gestion des fichiers et des liens', icon: '🗂️' },
-  { id: 'templates', label: 'Templates', icon: '🧩' },
-  { id: 'formatting', label: 'Formatage', icon: '✨' },
-  { id: 'ai', label: 'IA / Passerelle', icon: '🤖' },
-  { id: 'editor', label: 'Éditeur', icon: '✍️' },
-  { id: 'properties', label: 'Gestion des propriétés', icon: '🏷️' },
-  { id: 'notifications', label: 'Notifications', icon: '🔔' },
-  { id: 'privacy', label: 'Confidentialité et données', icon: '🔒' },
-  { id: 'about', label: 'À propos', icon: 'ℹ️' },
-];
+const SETTINGS_DEFAULT_IDS = SETTINGS_SECTIONS.map((section) => section.id);
 
 function renderSection(id: SettingsSectionId) {
   switch (id) {
     case 'personalization':
-      return <PersonalizationCard />;
+      return (
+        <>
+          <PersonalizationCard />
+          <NavigationCustomizationSection />
+        </>
+      );
     case 'coffres':
       return <SyncSettingsSection />;
     case 'account':
@@ -126,13 +93,84 @@ function renderSection(id: SettingsSectionId) {
   }
 }
 
-//////// 2. SettingsScreen — le rail/onglets et le contenu ////////////////////////////////
-
 export function SettingsScreen() {
-  const { theme } = usePreferences();
+  const {
+    theme,
+    preferences,
+    setSettingsSectionOrder,
+    setHiddenSettingsSections,
+    resetSettingsLayout,
+  } = usePreferences();
   const { width } = useWindowDimensions();
   const isWide = width >= SETTINGS_WIDE_BREAKPOINT;
   const [activeSection, setActiveSection] = useState<SettingsSectionId>('personalization');
+  const [customizing, setCustomizing] = useState(false);
+
+  const settingsLayout = useMemo(
+    () =>
+      resolveNavItems(
+        SETTINGS_SECTIONS,
+        preferences.settingsSectionOrder,
+        preferences.hiddenSettingsSections,
+        PROTECTED_SETTINGS_IDS,
+      ),
+    [preferences.settingsSectionOrder, preferences.hiddenSettingsSections],
+  );
+  const visibleSections = settingsLayout.visible;
+  const visibleIds = useMemo(() => visibleSections.map((section) => section.id), [visibleSections]);
+
+  // Si la section active vient d'être masquée, bascule proprement vers la
+  // première section visible sans effet synchrone.
+  const effectiveActiveSection = resolveActiveSectionId(
+    activeSection,
+    visibleIds,
+    'personalization',
+  ) as SettingsSectionId;
+
+  const dnd = useNavDragReorder({
+    itemIds: visibleIds,
+    orientation: isWide ? 'vertical' : 'horizontal',
+    onReorderSlot: (draggedId, slot) => {
+      const nextOrder = reorderVisibleItems(
+        settingsLayout.order,
+        SETTINGS_DEFAULT_IDS,
+        visibleIds,
+        draggedId,
+        slot,
+      );
+      void setSettingsSectionOrder(nextOrder);
+    },
+  });
+
+  const customizePanel = (
+    <NavCustomizationList
+      items={settingsLayout.all}
+      isCustomized={settingsLayout.isCustomized}
+      theme={theme}
+      compact={isWide}
+      onReorderSlot={(draggedId, slot) => {
+        const nextOrder = reorderItemBySlot(settingsLayout.order, SETTINGS_DEFAULT_IDS, draggedId, slot);
+        void setSettingsSectionOrder(nextOrder);
+      }}
+      onShift={(id, direction) => {
+        const nextOrder = shiftItemInOrder(settingsLayout.order, SETTINGS_DEFAULT_IDS, id, direction);
+        void setSettingsSectionOrder(nextOrder);
+      }}
+      onToggleVisible={(id) => {
+        const nextHidden = toggleHiddenItem(
+          settingsLayout.hidden,
+          SETTINGS_DEFAULT_IDS,
+          PROTECTED_SETTINGS_IDS,
+          id,
+        );
+        void setHiddenSettingsSections(nextHidden);
+      }}
+      onReset={() => {
+        void resetSettingsLayout();
+      }}
+      onDone={() => setCustomizing(false)}
+    />
+  );
 
   const nav = (
     <View
@@ -141,37 +179,108 @@ export function SettingsScreen() {
         { backgroundColor: theme.surface, borderColor: theme.border },
       ]}
     >
-      <ScrollView
-        horizontal={!isWide}
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={isWide ? styles.railContent : styles.tabBarContent}
-      >
-        {SETTINGS_SECTIONS.map((section) => {
-          const isActive = section.id === activeSection;
-          return (
-            <Pressable
-              key={section.id}
-              onPress={() => setActiveSection(section.id)}
-              style={[
-                isWide ? styles.navItemWide : styles.navItemNarrow,
-                isActive && { backgroundColor: `${theme.accent}22` },
-              ]}
-            >
-              <Text style={styles.navIcon}>{section.icon}</Text>
-              <Text
-                style={[
-                  styles.navLabel,
-                  { color: isActive ? theme.accent : theme.textMuted },
-                  !isWide && styles.navLabelNarrow,
-                ]}
-                numberOfLines={isWide ? 2 : 1}
+      {customizing && isWide ? (
+        <ScrollView contentContainerStyle={styles.railContent} showsVerticalScrollIndicator={false}>
+          {customizePanel}
+        </ScrollView>
+      ) : (
+        <>
+          <ScrollView
+            horizontal={!isWide}
+            showsHorizontalScrollIndicator={false}
+            style={isWide ? styles.railScroll : undefined}
+            contentContainerStyle={isWide ? styles.railContent : styles.tabBarContent}
+          >
+            {visibleSections.map((section, index) => {
+              const isActive = section.id === effectiveActiveSection;
+              const isDragging = dnd.draggedId === section.id;
+              return (
+                <View
+                  key={section.id}
+                  ref={dnd.registerItemRef(section.id)}
+                  style={!isWide ? styles.tabItemWrap : undefined}
+                >
+                  {dnd.dropSlot === index ? (
+                    <DropInsertionLine color={theme.accent} orientation={isWide ? 'vertical' : 'horizontal'} />
+                  ) : null}
+                  <ToolbarDragSource
+                    mode="item"
+                    onStart={(pt) => dnd.handleDragStart(section.id, pt)}
+                    onMove={dnd.handleDragMove}
+                    onEnd={(pt, cancelled) => dnd.handleDragEnd(section.id, pt, cancelled)}
+                    onTap={() => setActiveSection(section.id)}
+                    style={
+                      Platform.OS === 'web'
+                        ? ({ cursor: isDragging ? 'grabbing' : 'pointer', userSelect: 'none' } as never)
+                        : undefined
+                    }
+                  >
+                    {(arm) => (
+                      <Pressable
+                        onPress={() => setActiveSection(section.id)}
+                        onLongPress={arm.onLongPress}
+                        onPressOut={arm.onPressOut}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: isActive }}
+                        style={[
+                          isWide ? styles.navItemWide : styles.navItemNarrow,
+                          isActive && { backgroundColor: `${theme.accent}22` },
+                          isDragging && styles.navItemDragging,
+                        ]}
+                      >
+                        <Text style={styles.navIcon}>{section.icon}</Text>
+                        <Text
+                          style={[
+                            styles.navLabel,
+                            { color: isActive ? theme.accent : theme.textMuted },
+                            !isWide && styles.navLabelNarrow,
+                          ]}
+                          numberOfLines={isWide ? 2 : 1}
+                        >
+                          {section.label}
+                        </Text>
+                      </Pressable>
+                    )}
+                  </ToolbarDragSource>
+                </View>
+              );
+            })}
+            {dnd.dropSlot === visibleSections.length ? (
+              <DropInsertionLine color={theme.accent} orientation={isWide ? 'vertical' : 'horizontal'} />
+            ) : null}
+            {!isWide ? (
+              <Pressable
+                onPress={() => setCustomizing((prev) => !prev)}
+                accessibilityRole="button"
+                accessibilityLabel="Personnaliser les sections des paramètres"
+                style={[styles.navItemNarrow, { borderWidth: 1, borderColor: theme.border }]}
               >
-                {section.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+                <Text style={styles.navIcon}>✏️</Text>
+                <Text style={[styles.navLabel, styles.navLabelNarrow, { color: theme.textMuted }]} numberOfLines={1}>
+                  {customizing ? 'Fermer' : 'Gérer'}
+                </Text>
+              </Pressable>
+            ) : null}
+          </ScrollView>
+          {isWide ? (
+            <View style={[styles.railFooter, { borderColor: theme.border }]}>
+              <Pressable
+                onPress={() => setCustomizing(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Personnaliser les sections des paramètres"
+                style={styles.customizeToggle}
+              >
+                <Text style={[styles.customizeToggleText, { color: theme.textMuted }]}>
+                  ✏️ Personnaliser les sections
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+        </>
+      )}
+      {customizing && !isWide ? (
+        <View style={[styles.narrowCustomizeBox, { borderColor: theme.border }]}>{customizePanel}</View>
+      ) : null}
     </View>
   );
 
@@ -180,13 +289,11 @@ export function SettingsScreen() {
       {isWide && nav}
       <ScrollView style={styles.content} contentContainerStyle={styles.contentContainer}>
         {!isWide && nav}
-        {renderSection(activeSection)}
+        {renderSection(effectiveActiveSection)}
       </ScrollView>
     </View>
   );
 }
-
-//////// 3. Les styles ////////////////////////////////////////////////////////////////////
 
 const styles = StyleSheet.create({
   root: {
@@ -202,10 +309,34 @@ const styles = StyleSheet.create({
   rail: {
     width: 240,
     borderRightWidth: 1,
-    paddingVertical: 16,
+    paddingTop: 16,
+    paddingBottom: 8,
+  },
+  railScroll: {
+    flex: 1,
   },
   railContent: {
     gap: 2,
+    paddingBottom: 8,
+  },
+  railFooter: {
+    borderTopWidth: 1,
+    paddingTop: 8,
+    paddingHorizontal: 8,
+  },
+  customizeToggle: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 7,
+    alignItems: 'center',
+  },
+  customizeToggleText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  narrowCustomizeBox: {
+    borderTopWidth: 1,
+    padding: 12,
   },
   tabBar: {
     borderBottomWidth: 1,
@@ -215,6 +346,11 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 12,
     paddingVertical: 8,
+    alignItems: 'center',
+  },
+  tabItemWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   navItemWide: {
     flexDirection: 'row',
@@ -231,6 +367,9 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     paddingHorizontal: 10,
     borderRadius: 8,
+  },
+  navItemDragging: {
+    opacity: 0.45,
   },
   navIcon: {
     fontSize: 16,

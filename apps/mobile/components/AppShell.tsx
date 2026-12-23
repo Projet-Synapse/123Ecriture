@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   Image,
   Platform,
@@ -15,11 +15,22 @@ import {
 
 import { sectionIndexFromKey, sectionShortcutKey, type Section } from '../navigation';
 import { useSyncStatus } from '../lib/sync/SyncStatusContext';
+import {
+  PROTECTED_SIDEBAR_IDS,
+  reorderItemBySlot,
+  reorderVisibleItems,
+  resolveActiveSectionId,
+  resolveNavItems,
+  shiftItemInOrder,
+  toggleHiddenItem,
+} from '../lib/ui/navigationLayout';
 import { scrollTargetForTab, tabBarOverflowHints } from '../lib/ui/tabBarScroll';
 import { useResizablePanel } from '../lib/ui/useResizablePanel';
 import { usePreferences } from '../preferences/PreferencesContext';
 import { CommandPalette } from './CommandPalette';
 import { ResizeHandle } from './ResizeHandle';
+import { ToolbarDragSource } from './settings/ToolbarDragSource';
+import { DropInsertionLine, NavCustomizationList, useNavDragReorder } from './ui/NavDragList';
 import { VaultSwitcher } from './VaultSwitcher';
 
 // ✒️ 123ECRITURE — components/AppShell.tsx — la coquille de navigation générale
@@ -107,7 +118,50 @@ export function AppShell({
   onRequestNewTask,
   onRequestNewEvent,
 }: Props) {
-  const { theme } = usePreferences();
+  const {
+    theme,
+    preferences,
+    setSidebarOrder,
+    setHiddenSidebarItems,
+    resetSidebarLayout,
+  } = usePreferences();
+  const [customizingSidebar, setCustomizingSidebar] = useState(false);
+
+  const defaultSectionIds = useMemo(() => sections.map((section) => section.id), [sections]);
+  const sidebarLayout = useMemo(
+    () =>
+      resolveNavItems(
+        sections,
+        preferences.sidebarOrder,
+        preferences.hiddenSidebarItems,
+        PROTECTED_SIDEBAR_IDS,
+      ),
+    [sections, preferences.sidebarOrder, preferences.hiddenSidebarItems],
+  );
+  const visibleSections = sidebarLayout.visible;
+  const visibleSectionIds = useMemo(() => visibleSections.map((section) => section.id), [visibleSections]);
+
+  useEffect(() => {
+    const resolved = resolveActiveSectionId(activeId, visibleSectionIds, sections[0]?.id ?? 'notes');
+    if (resolved !== activeId) {
+      onSelect(resolved);
+    }
+  }, [activeId, visibleSectionIds, sections, onSelect]);
+
+  const sidebarDnd = useNavDragReorder({
+    itemIds: visibleSectionIds,
+    orientation: 'vertical',
+    onReorderSlot: (draggedId, slot) => {
+      const nextOrder = reorderVisibleItems(
+        sidebarLayout.order,
+        defaultSectionIds,
+        visibleSectionIds,
+        draggedId,
+        slot,
+      );
+      void setSidebarOrder(nextOrder);
+    },
+  });
   const { width } = useWindowDimensions();
   const isWide = width >= WIDE_BREAKPOINT;
   // Redimensionnable/repliable au curseur (voir lib/useResizablePanel.ts) —
@@ -196,8 +250,8 @@ export function AppShell({
       // partout dans l'app. Ctrl+K (palette) reste le chemin "aller à…"
       // en deux temps.
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-        const index = sectionIndexFromKey(event.key, sections.length);
-        const section = index >= 0 ? sections[index] : undefined;
+        const index = sectionIndexFromKey(event.key, visibleSections.length);
+        const section = index >= 0 ? visibleSections[index] : undefined;
         if (section) {
           event.preventDefault();
           onSelect(section.id);
@@ -212,44 +266,142 @@ export function AppShell({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [sections, onSelect]);
+  }, [visibleSections, onSelect]);
 
   const sectionButton = (section: Section, index: number, narrow: boolean) => {
     const isActive = section.id === activeId;
-    return (
-      <Pressable
-        key={section.id}
-        onPress={() => onSelect(section.id)}
-        onLayout={narrow ? (event) => recordTabLayout(section.id, event) : undefined}
-        style={[
-          narrow ? styles.navItemNarrow : styles.navItemWide,
-          isActive && { backgroundColor: `${theme.accent}22` },
-        ]}
-        accessibilityLabel={sectionShortcutKey(index, sections.length) ? `${section.label} (Alt+${sectionShortcutKey(index, sections.length)})` : section.label}
-        accessibilityRole="button"
-        accessibilityState={{ selected: isActive }}
-      >
-        <Text style={styles.navIcon}>{section.icon}</Text>
-        <Text
+    const shortcut = sectionShortcutKey(index, visibleSections.length);
+    const a11yLabel = shortcut ? `${section.label} (Alt+${shortcut})` : section.label;
+
+    if (narrow) {
+      return (
+        <Pressable
+          key={section.id}
+          onPress={() => onSelect(section.id)}
+          onLayout={(event) => recordTabLayout(section.id, event)}
           style={[
-            styles.navLabel,
-            { color: isActive ? theme.accent : theme.textMuted },
-            narrow && styles.navLabelNarrow,
+            styles.navItemNarrow,
+            isActive && { backgroundColor: `${theme.accent}22` },
           ]}
+          accessibilityLabel={a11yLabel}
+          accessibilityRole="button"
+          accessibilityState={{ selected: isActive }}
         >
-          {section.label}
-        </Text>
-      </Pressable>
+          <Text style={styles.navIcon}>{section.icon}</Text>
+          <Text
+            style={[
+              styles.navLabel,
+              { color: isActive ? theme.accent : theme.textMuted },
+              styles.navLabelNarrow,
+            ]}
+          >
+            {section.label}
+          </Text>
+        </Pressable>
+      );
+    }
+
+    const isDragging = sidebarDnd.draggedId === section.id;
+    return (
+      <View key={section.id} ref={sidebarDnd.registerItemRef(section.id)}>
+        {sidebarDnd.dropSlot === index ? <DropInsertionLine color={theme.accent} /> : null}
+        <ToolbarDragSource
+          mode="item"
+          onStart={(pt) => sidebarDnd.handleDragStart(section.id, pt)}
+          onMove={sidebarDnd.handleDragMove}
+          onEnd={(pt, cancelled) => sidebarDnd.handleDragEnd(section.id, pt, cancelled)}
+          onTap={() => onSelect(section.id)}
+          style={Platform.OS === 'web' ? ({ cursor: isDragging ? 'grabbing' : 'pointer', userSelect: 'none' } as never) : undefined}
+        >
+          {(arm) => (
+            <Pressable
+              onPress={() => onSelect(section.id)}
+              onLongPress={arm.onLongPress}
+              onPressOut={arm.onPressOut}
+              style={[
+                styles.navItemWide,
+                isActive && { backgroundColor: `${theme.accent}22` },
+                isDragging && styles.navItemDragging,
+              ]}
+              accessibilityLabel={a11yLabel}
+              accessibilityRole="button"
+              accessibilityState={{ selected: isActive }}
+            >
+              <Text style={styles.navIcon}>{section.icon}</Text>
+              <Text
+                style={[
+                  styles.navLabel,
+                  { color: isActive ? theme.accent : theme.textMuted },
+                ]}
+                numberOfLines={1}
+              >
+                {section.label}
+              </Text>
+            </Pressable>
+          )}
+        </ToolbarDragSource>
+      </View>
     );
   };
 
-  // Barre latérale (écrans larges) — inchangée : pas de défilement
-  // horizontal, largeur pilotée par useResizablePanel.
+  // Barre latérale (écrans larges) : réorganisation directe par glisser-déposer
+  // + mode compact « Personnaliser » pour afficher/masquer et réinitialiser.
   const sidebarNav = (
     <View style={[styles.sidebar, { width: navPanel.width, backgroundColor: theme.surface, borderColor: theme.border }]}>
       <VaultSwitcher />
       <SyncStatusChip />
-      {sections.map((section, index) => sectionButton(section, index, false))}
+      <ScrollView
+        style={styles.sidebarScroll}
+        contentContainerStyle={styles.sidebarScrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        {customizingSidebar ? (
+          <NavCustomizationList
+            items={sidebarLayout.all}
+            isCustomized={sidebarLayout.isCustomized}
+            theme={theme}
+            compact
+            onReorderSlot={(draggedId, slot) => {
+              const nextOrder = reorderItemBySlot(sidebarLayout.order, defaultSectionIds, draggedId, slot);
+              void setSidebarOrder(nextOrder);
+            }}
+            onShift={(id, direction) => {
+              const nextOrder = shiftItemInOrder(sidebarLayout.order, defaultSectionIds, id, direction);
+              void setSidebarOrder(nextOrder);
+            }}
+            onToggleVisible={(id) => {
+              const nextHidden = toggleHiddenItem(
+                sidebarLayout.hidden,
+                defaultSectionIds,
+                PROTECTED_SIDEBAR_IDS,
+                id,
+              );
+              void setHiddenSidebarItems(nextHidden);
+            }}
+            onReset={() => {
+              void resetSidebarLayout();
+            }}
+            onDone={() => setCustomizingSidebar(false)}
+          />
+        ) : (
+          <>
+            {visibleSections.map((section, index) => sectionButton(section, index, false))}
+            {sidebarDnd.dropSlot === visibleSections.length ? <DropInsertionLine color={theme.accent} /> : null}
+          </>
+        )}
+      </ScrollView>
+      {!customizingSidebar ? (
+        <View style={[styles.sidebarFooter, { borderColor: theme.border }]}>
+          <Pressable
+            onPress={() => setCustomizingSidebar(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Personnaliser la barre latérale"
+            style={styles.customizeToggle}
+          >
+            <Text style={[styles.customizeToggleText, { color: theme.textMuted }]}>✏️ Personnaliser</Text>
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 
@@ -273,7 +425,7 @@ export function AppShell({
         accessibilityRole="tablist"
         accessibilityLabel="Sections"
       >
-        {sections.map((section, index) => sectionButton(section, index, true))}
+        {visibleSections.map((section, index) => sectionButton(section, index, true))}
       </ScrollView>
       {tabOverflow.right ? <TabBarEdgeFade side="right" color={theme.surface} /> : null}
     </View>
@@ -494,8 +646,34 @@ const styles = StyleSheet.create({
   },
   sidebar: {
     width: 220,
+    flex: 1,
     borderRightWidth: 1,
-    paddingVertical: 16,
+    paddingTop: 16,
+    paddingBottom: 8,
+  },
+  sidebarScroll: {
+    flex: 1,
+  },
+  sidebarScrollContent: {
+    paddingBottom: 8,
+  },
+  sidebarFooter: {
+    borderTopWidth: 1,
+    paddingTop: 8,
+    paddingHorizontal: 8,
+  },
+  customizeToggle: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 7,
+    alignItems: 'center',
+  },
+  customizeToggleText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  navItemDragging: {
+    opacity: 0.45,
   },
   tabBarWrap: {
     position: 'relative',

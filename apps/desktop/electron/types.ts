@@ -355,6 +355,12 @@ export interface Preferences {
   // v0.4.30 n'a aucun des deux.
   appearanceLight?: AppearanceProfile;
   appearanceDark?: AppearanceProfile;
+  // Ordre & visibilité personnalisés de la barre latérale et des sections
+  // Paramètres (lib/ui/navigationLayout.ts). Optionnels : rétrocompatibles.
+  sidebarOrder?: string[];
+  hiddenSidebarItems?: string[];
+  settingsSectionOrder?: string[];
+  hiddenSettingsSections?: string[];
 }
 
 // Miroir de AppearanceProfile (apps/mobile/lib/appearance.ts).
