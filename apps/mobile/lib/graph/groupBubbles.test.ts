@@ -409,3 +409,267 @@ describe('bulles imbriquées multi-niveaux (tous filtres + parentId)', () => {
     expect(svg.indexOf('tag:heros')).toBeGreaterThan(svg.indexOf('tag:univers'));
   });
 });
+
+describe('placement et exclusion stricts dans les bulles imbriquées (régression 3 niveaux + frères + libres)', () => {
+  // PRNG déterministe (LCG) pour initialiser les nœuds de manière reproductible.
+  const makeRng = (seed: number) => {
+    let s = seed >>> 0;
+    return () => {
+      s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+      return s / 0xffffffff;
+    };
+  };
+
+  it('hiérarchie imbriquée à 3 niveaux à enfant unique (Outer ⊃ Middle ⊃ Inner, 12 nœuds/niveau + liens croisés)', () => {
+    const groups: GraphGroup[] = [
+      { id: 'outer', query: 'path:"1. L_ENCHANTERESSE"', color: '#46a758' },
+      { id: 'middle', query: 'path:"1. L_ENCHANTERESSE/STORYTELLING"', color: '#2b7a4b' },
+      { id: 'inner', query: 'path:"1. L_ENCHANTERESSE/STORYTELLING/PERSONNAGES/ENJEUX"', color: '#8e4ec6' },
+    ];
+
+    const rng = makeRng(42);
+    const outerOnlyIds = Array.from({ length: 12 }, (_, i) => `1. L_ENCHANTERESSE/NoteO${i}.md`);
+    const middleOnlyIds = Array.from({ length: 12 }, (_, i) => `1. L_ENCHANTERESSE/STORYTELLING/NoteM${i}.md`);
+    const innerIds = Array.from({ length: 12 }, (_, i) => `1. L_ENCHANTERESSE/STORYTELLING/PERSONNAGES/ENJEUX/NoteI${i}.md`);
+    const allIds = [...outerOnlyIds, ...middleOnlyIds, ...innerIds];
+
+    // Tous les nœuds démarrent volontairement entassés près de (0, 0).
+    const nodes = allIds.map((id) => makeNode(id, (rng() - 0.5) * 40, (rng() - 0.5) * 40));
+
+    // Liens internes ET croisés entre les 3 niveaux (qui tiraient autrefois
+    // les nœuds Outer/Middle dans Inner).
+    const edges: GraphEdge[] = [
+      { source: outerOnlyIds[0], target: innerIds[0] },
+      { source: outerOnlyIds[1], target: middleOnlyIds[0] },
+      { source: middleOnlyIds[1], target: innerIds[1] },
+      { source: middleOnlyIds[2], target: innerIds[2] },
+      { source: outerOnlyIds[2], target: innerIds[3] },
+      { source: innerIds[0], target: innerIds[1] },
+      { source: middleOnlyIds[0], target: middleOnlyIds[3] },
+      { source: outerOnlyIds[0], target: outerOnlyIds[3] },
+    ];
+
+    const sets = [
+      new Set(allIds),
+      new Set([...middleOnlyIds, ...innerIds]),
+      new Set(innerIds),
+    ];
+
+    const resolved = resolveGroupColors(allIds, groups, sets);
+    expect(resolved.hierarchy.parentByGroup).toEqual([null, 0, 1]);
+
+    // Les ancres directes des 3 niveaux doivent être distinctes (plus de repli à (0, 0)).
+    const anchors = computeGroupAnchors(groups, resolved.memberCounts, {
+      hierarchy: resolved.hierarchy,
+      directCounts: resolved.counts,
+    });
+    const byAnchorId = new Map(anchors.map((a) => [a.groupId, a]));
+    const aO = byAnchorId.get('outer')!;
+    const aM = byAnchorId.get('middle')!;
+    const aI = byAnchorId.get('inner')!;
+    expect(Math.hypot(aO.directX - aM.x, aO.directY - aM.y)).toBeGreaterThanOrEqual(aO.directRadius + aM.radius);
+    expect(Math.hypot(aM.directX - aI.x, aM.directY - aI.y)).toBeGreaterThanOrEqual(aM.directRadius + aI.radius);
+
+    const forceCfg = buildGroupForceConfig(
+      groups,
+      resolved.memberCounts,
+      resolved.groupIndexByPath,
+      undefined,
+      resolved.hierarchy,
+      resolved.groupIndicesByPath,
+    );
+    expect(forceCfg).not.toBeNull();
+
+    runForceLayout(nodes, edges, DEFAULT_FORCES, 250, forceCfg);
+
+    const bubbles = computeGroupBubbles(nodes, groups, resolved.groupIndicesByPath, { hierarchy: resolved.hierarchy });
+    const byId = new Map(bubbles.map((b) => [b.groupId, b]));
+    const bOuter = byId.get('outer')!;
+    const bMiddle = byId.get('middle')!;
+    const bInner = byId.get('inner')!;
+
+    // Emboîtement strict des enveloppes : Inner ⊂ Middle ⊂ Outer.
+    expect(Math.hypot(bInner.x - bMiddle.x, bInner.y - bMiddle.y) + bInner.radius).toBeLessThan(bMiddle.radius);
+    expect(Math.hypot(bMiddle.x - bOuter.x, bMiddle.y - bOuter.y) + bMiddle.radius).toBeLessThan(bOuter.radius);
+
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+    // 1. Chaque nœud Inner est strictement dans Inner, Middle et Outer.
+    for (const id of innerIds) {
+      const n = nodeById.get(id)!;
+      expect(Math.hypot(n.x - bInner.x, n.y - bInner.y)).toBeLessThan(bInner.radius);
+      expect(Math.hypot(n.x - bMiddle.x, n.y - bMiddle.y)).toBeLessThan(bMiddle.radius);
+      expect(Math.hypot(n.x - bOuter.x, n.y - bOuter.y)).toBeLessThan(bOuter.radius);
+    }
+
+    // 2. Chaque nœud Middle-only est strictement dans Middle et Outer, et STRICTEMENT HORS d'Inner.
+    for (const id of middleOnlyIds) {
+      const n = nodeById.get(id)!;
+      expect(Math.hypot(n.x - bMiddle.x, n.y - bMiddle.y)).toBeLessThan(bMiddle.radius);
+      expect(Math.hypot(n.x - bOuter.x, n.y - bOuter.y)).toBeLessThan(bOuter.radius);
+      expect(Math.hypot(n.x - bInner.x, n.y - bInner.y)).toBeGreaterThan(bInner.radius);
+    }
+
+    // 3. Chaque nœud Outer-only est strictement dans Outer, et STRICTEMENT HORS de Middle et Inner.
+    for (const id of outerOnlyIds) {
+      const n = nodeById.get(id)!;
+      expect(Math.hypot(n.x - bOuter.x, n.y - bOuter.y)).toBeLessThan(bOuter.radius);
+      expect(Math.hypot(n.x - bMiddle.x, n.y - bMiddle.y)).toBeGreaterThan(bMiddle.radius);
+      expect(Math.hypot(n.x - bInner.x, n.y - bInner.y)).toBeGreaterThan(bInner.radius);
+    }
+
+    // 4. Pas d'empilement dégénéré au centre : les nœuds s'étalent dans chaque niveau.
+    for (const groupIds of [outerOnlyIds, middleOnlyIds, innerIds]) {
+      let minDistSum = 0;
+      for (let i = 0; i < groupIds.length; i++) {
+        const a = nodeById.get(groupIds[i])!;
+        let nearest = Infinity;
+        for (let j = 0; j < groupIds.length; j++) {
+          if (i === j) continue;
+          const b = nodeById.get(groupIds[j])!;
+          const d = Math.hypot(a.x - b.x, a.y - b.y);
+          if (d < nearest) nearest = d;
+        }
+        minDistSum += nearest;
+      }
+      expect(minDistSum / groupIds.length).toBeGreaterThan(10);
+    }
+  });
+
+  it('parent avec plusieurs sous-bulles sœurs + nœuds directs : aucune fuite ni chevauchement entre frères', () => {
+    const groups: GraphGroup[] = [
+      { id: 'parent', query: 'path:Monde', color: '#46a758' },
+      { id: 'c1', query: 'path:Monde/Nord', color: '#3e8fd6' },
+      { id: 'c2', query: 'path:Monde/Sud', color: '#f5a524' },
+      { id: 'c3', query: 'path:Monde/Est', color: '#8e4ec6' },
+    ];
+
+    const rng = makeRng(1337);
+    const parentOnly = Array.from({ length: 8 }, (_, i) => `Monde/P${i}.md`);
+    const c1Ids = Array.from({ length: 8 }, (_, i) => `Monde/Nord/N${i}.md`);
+    const c2Ids = Array.from({ length: 8 }, (_, i) => `Monde/Sud/S${i}.md`);
+    const c3Ids = Array.from({ length: 8 }, (_, i) => `Monde/Est/E${i}.md`);
+    const allIds = [...parentOnly, ...c1Ids, ...c2Ids, ...c3Ids];
+
+    const nodes = allIds.map((id) => makeNode(id, (rng() - 0.5) * 60, (rng() - 0.5) * 60));
+    const edges: GraphEdge[] = [
+      { source: c1Ids[0], target: c2Ids[0] },
+      { source: c2Ids[1], target: c3Ids[1] },
+      { source: parentOnly[0], target: c1Ids[1] },
+      { source: parentOnly[1], target: c2Ids[2] },
+      { source: parentOnly[2], target: c3Ids[2] },
+    ];
+
+    const sets = [
+      new Set(allIds),
+      new Set(c1Ids),
+      new Set(c2Ids),
+      new Set(c3Ids),
+    ];
+
+    const resolved = resolveGroupColors(allIds, groups, sets);
+    const forceCfg = buildGroupForceConfig(
+      groups,
+      resolved.memberCounts,
+      resolved.groupIndexByPath,
+      undefined,
+      resolved.hierarchy,
+      resolved.groupIndicesByPath,
+    );
+    runForceLayout(nodes, edges, DEFAULT_FORCES, 250, forceCfg);
+
+    const bubbles = computeGroupBubbles(nodes, groups, resolved.groupIndicesByPath, { hierarchy: resolved.hierarchy });
+    const byId = new Map(bubbles.map((b) => [b.groupId, b]));
+    const bParent = byId.get('parent')!;
+    const bC1 = byId.get('c1')!;
+    const bC2 = byId.get('c2')!;
+    const bC3 = byId.get('c3')!;
+    const children = [bC1, bC2, bC3];
+
+    // Les sous-bulles sœurs ne se chevauchent pas entre elles.
+    for (let i = 0; i < children.length; i++) {
+      for (let j = i + 1; j < children.length; j++) {
+        const d = Math.hypot(children[i].x - children[j].x, children[i].y - children[j].y);
+        expect(d).toBeGreaterThanOrEqual(children[i].radius + children[j].radius);
+      }
+    }
+
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+    // Nœuds directs du parent : dans parent, hors de TOUTES les sous-bulles.
+    for (const id of parentOnly) {
+      const n = nodeById.get(id)!;
+      expect(Math.hypot(n.x - bParent.x, n.y - bParent.y)).toBeLessThan(bParent.radius);
+      for (const cb of children) {
+        expect(Math.hypot(n.x - cb.x, n.y - cb.y)).toBeGreaterThan(cb.radius);
+      }
+    }
+
+    // Nœuds de chaque enfant : dans leur propre bulle et hors des bulles sœurs.
+    const childSpecs: [string[], typeof bC1][] = [
+      [c1Ids, bC1],
+      [c2Ids, bC2],
+      [c3Ids, bC3],
+    ];
+    for (const [ids, own] of childSpecs) {
+      for (const id of ids) {
+        const n = nodeById.get(id)!;
+        expect(Math.hypot(n.x - own.x, n.y - own.y)).toBeLessThan(own.radius);
+        expect(Math.hypot(n.x - bParent.x, n.y - bParent.y)).toBeLessThan(bParent.radius);
+        for (const other of children) {
+          if (other === own) continue;
+          expect(Math.hypot(n.x - other.x, n.y - other.y)).toBeGreaterThan(other.radius);
+        }
+      }
+    }
+  });
+
+  it('les nœuds non groupés restent strictement hors de toutes les bulles de groupes', () => {
+    const groups: GraphGroup[] = [
+      { id: 'outer', query: 'path:Projet', color: '#46a758' },
+      { id: 'inner', query: 'path:Projet/Coeur', color: '#8e4ec6' },
+      { id: 'other', query: 'path:Annexe', color: '#3e8fd6' },
+    ];
+
+    const rng = makeRng(2026);
+    const outerOnly = Array.from({ length: 6 }, (_, i) => `Projet/O${i}.md`);
+    const innerIds = Array.from({ length: 6 }, (_, i) => `Projet/Coeur/I${i}.md`);
+    const otherIds = Array.from({ length: 6 }, (_, i) => `Annexe/A${i}.md`);
+    const ungroupedIds = Array.from({ length: 8 }, (_, i) => `Libre/U${i}.md`);
+    const allIds = [...outerOnly, ...innerIds, ...otherIds, ...ungroupedIds];
+
+    const nodes = allIds.map((id) => makeNode(id, (rng() - 0.5) * 30, (rng() - 0.5) * 30));
+    const edges: GraphEdge[] = [
+      { source: ungroupedIds[0], target: innerIds[0] },
+      { source: ungroupedIds[1], target: otherIds[0] },
+      { source: ungroupedIds[2], target: outerOnly[0] },
+    ];
+
+    const sets = [
+      new Set([...outerOnly, ...innerIds]),
+      new Set(innerIds),
+      new Set(otherIds),
+    ];
+
+    const resolved = resolveGroupColors(allIds, groups, sets);
+    const forceCfg = buildGroupForceConfig(
+      groups,
+      resolved.memberCounts,
+      resolved.groupIndexByPath,
+      undefined,
+      resolved.hierarchy,
+      resolved.groupIndicesByPath,
+    );
+    runForceLayout(nodes, edges, DEFAULT_FORCES, 250, forceCfg);
+
+    const bubbles = computeGroupBubbles(nodes, groups, resolved.groupIndicesByPath, { hierarchy: resolved.hierarchy });
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+
+    for (const id of ungroupedIds) {
+      const n = nodeById.get(id)!;
+      for (const b of bubbles) {
+        expect(Math.hypot(n.x - b.x, n.y - b.y)).toBeGreaterThan(b.radius);
+      }
+    }
+  });
+});

@@ -5,11 +5,15 @@
 // y compris IMBRIQUÉES (bulles dans des bulles, multi-niveaux, quel que soit
 // le type de filtre : path:, tag:, [propriété], file:, ou parentId explicite) :
 //   • Placement des ancres (computeGroupAnchors) : calcul des rayons du bas
-//     vers le haut puis positionnement du haut vers le bas, de sorte que les
-//     ancres des sous-groupes se trouvent À L'INTÉRIEUR de la zone de leur
-//     parent sans se chevaucher entre frères.
-//   • Simulation de forces (applyGroupAttraction / GroupForceConfig) : chaque
-//     nœud est attiré en O(N) vers l'ancre de son groupe le plus spécifique.
+//     vers le haut puis positionnement du haut vers le bas, en réservant une
+//     sous-zone dédiée aux nœuds directs de chaque parent qui possède aussi
+//     des sous-groupes, afin que les nœuds parent-seuls et les sous-bulles ne
+//     partagent jamais le même centre ni ne se chevauchent entre frères.
+//   • Simulation de forces (applyGroupAttraction / enforceGroupBubbles /
+//     GroupForceConfig) : chaque nœud est attiré en O(N) vers la zone dédiée
+//     de son groupe le plus spécifique, tandis qu'une passe d'exclusion
+//     bottom-up maintient chaque nœud non-membre strictement HORS des bulles
+//     auxquelles il n'appartient pas et sépare les bulles sœurs.
 //   • Enveloppes englobantes (computeGroupBubbles) : calculées de l'intérieur
 //     vers l'extérieur (bottom-up) pour que chaque bulle parente englobe avec
 //     une marge propre ses propres nœuds ET les bulles de ses enfants, puis
@@ -20,7 +24,7 @@
 // Invariants du fichier :
 //   • Module PUR (aucun import React/RN/DOM), compatible Desktop, Web et
 //     Mobile ; testé dans groupBubbles.test.ts.
-//   • Complexité O(N + G²) par rendu (G ≤ 30) — aucun gel.
+//   • Complexité O(N·G + G²) par itération (G ≤ 30) — aucun gel.
 //   • Sans groupe actif (ou tous masqués), aucun effet sur la simulation ni
 //     aucun dessin supplémentaire.
 //
@@ -36,7 +40,14 @@ export type GroupAnchor = {
   x: number;
   y: number;
   radius: number;
+  // Zone dédiée aux nœuds DIRECTS de ce groupe (non inclus dans un enfant).
+  // Coïncide avec (x, y, radius) pour une feuille ou un parent sans nœuds
+  // directs ; séparée des sous-bulles pour un parent ayant des nœuds propres.
+  directX: number;
+  directY: number;
+  directRadius: number;
   count: number;
+  directCount: number;
   color: string;
   label: string;
   depth: number;
@@ -72,13 +83,37 @@ export type ScreenGroupBubble = {
   labelY: number;
 };
 
+export type GroupForceHierarchyEntry = {
+  groupIndex: number;
+  depth: number;
+  parentIndex: number | null;
+  childrenIndices: readonly number[];
+  anchorX: number;
+  anchorY: number;
+  directX: number;
+  directY: number;
+};
+
+export type GroupForceHierarchy = {
+  // Groupes actifs triés bottom-up (profondeur décroissante, enfants d'abord).
+  bottomUp: readonly GroupForceHierarchyEntry[];
+  // Rang du groupe → ensemble { groupe, parent, grand-parent… } (O(1)).
+  selfAndAncestorsByGroup: ReadonlyMap<number, ReadonlySet<number>>;
+  // Optionnel : appartenance multi-groupes complète (inclut les groupes
+  // chevauchants non imbriqués), filtrée aux groupes actifs.
+  nodeAllGroupsById?: ReadonlyMap<string, ReadonlySet<number>>;
+};
+
 export type GroupForceConfig = {
   // Nœud → rang de son groupe le plus spécifique (seulement pour les groupes visibles actifs).
   nodeGroupById: ReadonlyMap<string, number>;
-  // Rang du groupe → point d'ancrage dans le repère monde.
+  // Rang du groupe → point d'ancrage des nœuds directs dans le repère monde.
   anchors: ReadonlyMap<number, { x: number; y: number }>;
   // Force d'attraction douce vers l'ancre (défaut : DEFAULT_GROUP_ATTRACTION).
   strength?: number;
+  // Structure hiérarchique utilisée pour l'exclusion des nœuds non-membres et
+  // la séparation des bulles sœurs pendant la simulation.
+  bubbleHierarchy?: GroupForceHierarchy;
 };
 
 export type BubbleCanvasContext = {
@@ -110,8 +145,11 @@ export const BUBBLE_PADDING = 28;
 export const BUBBLE_NESTED_PADDING = 24;
 export const BUBBLE_MIN_RADIUS = 36;
 export const DEFAULT_ANCHOR_GAP = 90;
-export const INNER_ANCHOR_GAP = 36;
+export const INNER_ANCHOR_GAP = 56;
 export const INNER_ANCHOR_PADDING = 30;
+export const BUBBLE_EXCLUSION_MARGIN = 12;
+export const BUBBLE_SIBLING_GAP = 40;
+const DEFAULT_NODE_RADIUS = 6;
 
 // Opacités ajustées selon la profondeur d'imbrication pour que les sous-bulles
 // ressortent clairement par-dessus leur bulle parente.
@@ -141,6 +179,7 @@ function packCirclesAroundOrigin(
   radii: readonly number[],
   gap: number,
   minRingRadius = 0,
+  startAngle = 0,
 ): { offsets: { x: number; y: number }[]; boundingRadius: number } {
   const m = radii.length;
   if (m === 0) return { offsets: [], boundingRadius: 0 };
@@ -150,10 +189,12 @@ function packCirclesAroundOrigin(
   if (m === 2) {
     const dist = Math.max(minRingRadius * 2, radii[0] + radii[1] + gap);
     const half = dist / 2;
+    const cx = Math.cos(startAngle) * half;
+    const cy = Math.sin(startAngle) * half;
     return {
       offsets: [
-        { x: -half, y: 0 },
-        { x: half, y: 0 },
+        { x: cx === 0 ? 0 : -cx, y: cy === 0 ? 0 : -cy },
+        { x: cx, y: cy },
       ],
       boundingRadius: half + Math.max(radii[0], radii[1]),
     };
@@ -170,7 +211,7 @@ function packCirclesAroundOrigin(
   }
   let maxExtent = 0;
   const offsets = radii.map((r, idx) => {
-    const angle = -Math.PI / 2 + (2 * Math.PI * idx) / m;
+    const angle = -Math.PI / 2 + startAngle + (2 * Math.PI * idx) / m;
     const x = Math.cos(angle) * ringRadius;
     const y = Math.sin(angle) * ringRadius;
     if (ringRadius + r > maxExtent) maxExtent = ringRadius + r;
@@ -182,7 +223,13 @@ function packCirclesAroundOrigin(
 export function computeGroupAnchors(
   groups: readonly GraphGroup[],
   counts: readonly number[],
-  options?: { gap?: number; minRingRadius?: number; innerGap?: number; hierarchy?: GroupHierarchy },
+  options?: {
+    gap?: number;
+    minRingRadius?: number;
+    innerGap?: number;
+    hierarchy?: GroupHierarchy;
+    directCounts?: readonly number[];
+  },
 ): GroupAnchor[] {
   const gap = options?.gap ?? DEFAULT_ANCHOR_GAP;
   const minRingRadius = options?.minRingRadius ?? 0;
@@ -230,8 +277,12 @@ export function computeGroupAnchors(
     }
   }
 
-  // Passe 1 (bottom-up) : rayon hiérarchique et décalages relatifs des enfants.
+  // Passe 1 (bottom-up) : rayon hiérarchique, zone dédiée aux nœuds directs
+  // du parent et décalages relatifs des enfants.
   const effectiveRadius = new Map<number, number>();
+  const directOffsetByGroup = new Map<number, { x: number; y: number }>();
+  const directRadiusByGroup = new Map<number, number>();
+  const directCountByGroup = new Map<number, number>();
   const childOffsets = new Map<number, Map<number, { x: number; y: number }>>();
   const computed = new Set<number>();
 
@@ -241,19 +292,58 @@ export function computeGroupAnchors(
     if (computed.has(gi)) return estimateGroupRadius(counts[gi] ?? 1);
     computed.add(gi);
     const kids = activeChildren.get(gi) ?? [];
-    const baseRadius = estimateGroupRadius(Math.max(1, counts[gi] ?? 1));
+    const totalCount = Math.max(0, counts[gi] ?? 0);
+    let directCount: number;
+    if (options?.directCounts) {
+      directCount = Math.max(0, options.directCounts[gi] ?? 0);
+    } else if (kids.length === 0) {
+      directCount = totalCount;
+    } else {
+      let kidSum = 0;
+      for (const k of kids) kidSum += Math.max(0, counts[k] ?? 0);
+      directCount = Math.max(0, totalCount - kidSum);
+    }
+    directCountByGroup.set(gi, directCount);
+
     if (kids.length === 0) {
+      const baseRadius = estimateGroupRadius(Math.max(1, totalCount));
       effectiveRadius.set(gi, baseRadius);
+      directOffsetByGroup.set(gi, { x: 0, y: 0 });
+      directRadiusByGroup.set(gi, baseRadius);
       return baseRadius;
     }
+
     const kidRadii = kids.map((k) => computeRadius(k));
-    const packed = packCirclesAroundOrigin(kidRadii, innerGap, 0);
+    const depth = hierarchy.depthByGroup[gi] ?? 0;
+    const startAngle = ((depth % 3) * Math.PI) / 3;
     const offsets = new Map<number, { x: number; y: number }>();
+
+    if (directCount > 0) {
+      // Le parent possède ses propres nœuds directs EN PLUS de ses sous-groupes :
+      // on réserve un cercle dédié à ses nœuds directs à côté des sous-bulles
+      // pour qu'aucun nœud parent-seul ne converge au centre d'un enfant.
+      const dRadius = estimateGroupRadius(directCount);
+      const packed = packCirclesAroundOrigin([dRadius, ...kidRadii], innerGap, 0, startAngle);
+      directOffsetByGroup.set(gi, packed.offsets[0]);
+      directRadiusByGroup.set(gi, dRadius);
+      for (let k = 0; k < kids.length; k++) {
+        offsets.set(kids[k], packed.offsets[k + 1]);
+      }
+      childOffsets.set(gi, offsets);
+      const r = packed.boundingRadius + INNER_ANCHOR_PADDING;
+      effectiveRadius.set(gi, r);
+      return r;
+    }
+
+    // Parent conteneur pur (0 nœud direct) : empile uniquement ses enfants.
+    const packed = packCirclesAroundOrigin(kidRadii, innerGap, 0, startAngle);
     for (let k = 0; k < kids.length; k++) {
       offsets.set(kids[k], packed.offsets[k]);
     }
     childOffsets.set(gi, offsets);
-    const r = Math.max(baseRadius, packed.boundingRadius + INNER_ANCHOR_PADDING);
+    const r = Math.max(estimateGroupRadius(1), packed.boundingRadius + INNER_ANCHOR_PADDING);
+    directOffsetByGroup.set(gi, { x: 0, y: 0 });
+    directRadiusByGroup.set(gi, Math.max(BUBBLE_MIN_RADIUS, packed.boundingRadius));
     effectiveRadius.set(gi, r);
     return r;
   };
@@ -262,18 +352,26 @@ export function computeGroupAnchors(
 
   // Passe 2 (top-down) : placement des racines puis des enfants à l'intérieur de leur parent.
   const rootRadii = roots.map((r) => effectiveRadius.get(r) ?? estimateGroupRadius(counts[r] ?? 1));
-  const rootPack = packCirclesAroundOrigin(rootRadii, gap, minRingRadius);
+  const rootPack = packCirclesAroundOrigin(rootRadii, gap, minRingRadius, 0);
 
   const byIndex = new Map<number, GroupAnchor>();
   const placeSubtree = (gi: number, x: number, y: number, depth: number, parentGroupId?: string) => {
     const g = groups[gi];
+    const radius = effectiveRadius.get(gi) ?? estimateGroupRadius(counts[gi] ?? 1);
+    const dOff = directOffsetByGroup.get(gi) ?? { x: 0, y: 0 };
+    const dRadius = directRadiusByGroup.get(gi) ?? radius;
+    const dCount = directCountByGroup.get(gi) ?? Math.max(0, counts[gi] ?? 0);
     byIndex.set(gi, {
       groupIndex: gi,
       groupId: g.id,
       x,
       y,
-      radius: effectiveRadius.get(gi) ?? estimateGroupRadius(counts[gi] ?? 1),
+      radius,
+      directX: x + dOff.x,
+      directY: y + dOff.y,
+      directRadius: dRadius,
       count: counts[gi] ?? 0,
+      directCount: dCount,
       color: g.color,
       label: formatGroupBubbleLabel(g.query),
       depth,
@@ -301,17 +399,90 @@ export function buildGroupForceConfig(
   groupIndexByPath: ReadonlyMap<string, number>,
   strength = DEFAULT_GROUP_ATTRACTION,
   hierarchy?: GroupHierarchy,
+  groupIndicesByPath?: ReadonlyMap<string, readonly number[]>,
 ): GroupForceConfig | null {
-  const anchorList = computeGroupAnchors(groups, counts, hierarchy ? { hierarchy } : undefined);
+  const resolvedHierarchy = hierarchy ?? resolveGroupHierarchy(groups);
+  const directCounts = new Array<number>(groups.length).fill(0);
+  for (const groupIndex of groupIndexByPath.values()) {
+    if (groupIndex >= 0 && groupIndex < groups.length) directCounts[groupIndex] += 1;
+  }
+
+  const anchorList = computeGroupAnchors(groups, counts, {
+    hierarchy: resolvedHierarchy,
+    directCounts,
+  });
   if (anchorList.length === 0) return null;
+
   const anchors = new Map<number, { x: number; y: number }>();
-  for (const a of anchorList) anchors.set(a.groupIndex, { x: a.x, y: a.y });
+  const activeSet = new Set<number>();
+  for (const a of anchorList) {
+    anchors.set(a.groupIndex, { x: a.directX, y: a.directY });
+    activeSet.add(a.groupIndex);
+  }
+
   const nodeGroupById = new Map<string, number>();
   for (const [relPath, groupIndex] of groupIndexByPath) {
-    if (anchors.has(groupIndex)) nodeGroupById.set(relPath, groupIndex);
+    if (activeSet.has(groupIndex)) nodeGroupById.set(relPath, groupIndex);
   }
   if (nodeGroupById.size === 0) return null;
-  return { nodeGroupById, anchors, strength };
+
+  const selfAndAncestorsByGroup = new Map<number, Set<number>>();
+  for (const a of anchorList) {
+    const chain = new Set<number>([a.groupIndex]);
+    let cursor = resolvedHierarchy.parentByGroup[a.groupIndex] ?? null;
+    while (cursor !== null && !chain.has(cursor)) {
+      if (activeSet.has(cursor)) chain.add(cursor);
+      cursor = resolvedHierarchy.parentByGroup[cursor] ?? null;
+    }
+    selfAndAncestorsByGroup.set(a.groupIndex, chain);
+  }
+
+  const bottomUp: GroupForceHierarchyEntry[] = anchorList
+    .map((a) => {
+      const rawParent = resolvedHierarchy.parentByGroup[a.groupIndex] ?? null;
+      const parentIndex = rawParent !== null && activeSet.has(rawParent) ? rawParent : null;
+      const childrenIndices = (resolvedHierarchy.childrenByGroup[a.groupIndex] ?? []).filter((c) => activeSet.has(c));
+      return {
+        groupIndex: a.groupIndex,
+        depth: a.depth,
+        parentIndex,
+        childrenIndices,
+        anchorX: a.x,
+        anchorY: a.y,
+        directX: a.directX,
+        directY: a.directY,
+      };
+    })
+    .sort((a, b) => (a.depth !== b.depth ? b.depth - a.depth : a.groupIndex - b.groupIndex));
+
+  let nodeAllGroupsById: Map<string, Set<number>> | undefined;
+  if (groupIndicesByPath) {
+    nodeAllGroupsById = new Map<string, Set<number>>();
+    for (const [relPath, indices] of groupIndicesByPath) {
+      const set = new Set<number>();
+      for (const gi of indices) {
+        if (!activeSet.has(gi)) continue;
+        const chain = selfAndAncestorsByGroup.get(gi);
+        if (chain) {
+          for (const anc of chain) set.add(anc);
+        } else {
+          set.add(gi);
+        }
+      }
+      if (set.size > 0) nodeAllGroupsById.set(relPath, set);
+    }
+  }
+
+  return {
+    nodeGroupById,
+    anchors,
+    strength,
+    bubbleHierarchy: {
+      bottomUp,
+      selfAndAncestorsByGroup,
+      ...(nodeAllGroupsById ? { nodeAllGroupsById } : {}),
+    },
+  };
 }
 
 // Attraction douce O(N) utilisable seule (tests) ou intégrée à forceStep.
@@ -332,6 +503,285 @@ export function applyGroupAttraction(
     n.vx += (anchor.x - n.x) * strength;
     n.vy += (anchor.y - n.y) * strength;
   }
+}
+
+function deterministicUnitVector(id: string): { ux: number; uy: number } {
+  let hash = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
+  }
+  const angle = ((hash >>> 0) % 3600) * ((Math.PI * 2) / 3600);
+  return { ux: Math.cos(angle), uy: Math.sin(angle) };
+}
+
+type LiveBubble = {
+  entry: GroupForceHierarchyEntry;
+  x: number;
+  y: number;
+  radius: number;
+  members: GraphNode[];
+  memberIds: Set<string>;
+};
+
+// Passe d'exclusion bottom-up et séparation des bulles sœurs pendant la
+// simulation : garantit qu'à la convergence chaque nœud non-membre d'une bulle
+// reste strictement à l'extérieur de son rayon (y compris les nœuds directs
+// d'un parent vis-à-vis de ses sous-bulles et les nœuds non groupés), et que
+// les bulles sœurs disjointes ne se chevauchent pas.
+export function enforceGroupBubbles(
+  nodes: GraphNode[],
+  groupForce: GroupForceConfig,
+  cooling: number,
+): number {
+  const bh = groupForce.bubbleHierarchy;
+  if (!bh || bh.bottomUp.length === 0 || nodes.length === 0) return 0;
+
+  const { bottomUp, selfAndAncestorsByGroup, nodeAllGroupsById } = bh;
+
+  // Collecte des nœuds directement affectés à chaque groupe actif.
+  const directNodesByGroup = new Map<number, GraphNode[]>();
+  for (const n of nodes) {
+    if (nodeAllGroupsById) {
+      const groups = nodeAllGroupsById.get(n.id);
+      if (groups) {
+        for (const gi of groups) {
+          let list = directNodesByGroup.get(gi);
+          if (!list) {
+            list = [];
+            directNodesByGroup.set(gi, list);
+          }
+          list.push(n);
+        }
+      }
+      continue;
+    }
+    const gi = groupForce.nodeGroupById.get(n.id);
+    if (gi === undefined) continue;
+    let list = directNodesByGroup.get(gi);
+    if (!list) {
+      list = [];
+      directNodesByGroup.set(gi, list);
+    }
+    list.push(n);
+  }
+
+  const nodeBelongsTo = (nodeId: string, targetGroupIndex: number): boolean => {
+    if (nodeAllGroupsById) {
+      return nodeAllGroupsById.get(nodeId)?.has(targetGroupIndex) ?? false;
+    }
+    const nodeGi = groupForce.nodeGroupById.get(nodeId);
+    if (nodeGi === undefined) return false;
+    const chain = selfAndAncestorsByGroup.get(nodeGi);
+    return chain ? chain.has(targetGroupIndex) : nodeGi === targetGroupIndex;
+  };
+
+  // Regroupe les entrées par profondeur (ordre décroissant : feuilles → racines).
+  const byDepth = new Map<number, GroupForceHierarchyEntry[]>();
+  const depths: number[] = [];
+  for (const entry of bottomUp) {
+    let list = byDepth.get(entry.depth);
+    if (!list) {
+      list = [];
+      byDepth.set(entry.depth, list);
+      depths.push(entry.depth);
+    }
+    list.push(entry);
+  }
+
+  const liveBubbles = new Map<number, LiveBubble>();
+  const settling = cooling <= 0.25;
+  let maxPush = 0;
+
+  const computeLiveBubble = (entry: GroupForceHierarchyEntry): LiveBubble | null => {
+    const childBubbles: LiveBubble[] = [];
+    for (const childIdx of entry.childrenIndices) {
+      const cb = liveBubbles.get(childIdx);
+      if (cb) childBubbles.push(cb);
+    }
+
+    const memberIds = new Set<string>();
+    const members: GraphNode[] = [];
+    for (const n of directNodesByGroup.get(entry.groupIndex) ?? []) {
+      if (!memberIds.has(n.id)) {
+        memberIds.add(n.id);
+        members.push(n);
+      }
+    }
+    for (const cb of childBubbles) {
+      for (const n of cb.members) {
+        if (!memberIds.has(n.id)) {
+          memberIds.add(n.id);
+          members.push(n);
+        }
+      }
+    }
+
+    if (members.length === 0 && childBubbles.length === 0) return null;
+
+    let cx = 0;
+    let cy = 0;
+    if (members.length > 0) {
+      for (const n of members) {
+        cx += n.x;
+        cy += n.y;
+      }
+      cx /= members.length;
+      cy /= members.length;
+    } else {
+      for (const cb of childBubbles) {
+        cx += cb.x;
+        cy += cb.y;
+      }
+      cx /= childBubbles.length;
+      cy /= childBubbles.length;
+    }
+
+    let radius = BUBBLE_MIN_RADIUS;
+    for (const n of members) {
+      const d = Math.hypot(n.x - cx, n.y - cy) + DEFAULT_NODE_RADIUS + BUBBLE_PADDING;
+      if (d > radius) radius = d;
+    }
+    for (const cb of childBubbles) {
+      const d = Math.hypot(cb.x - cx, cb.y - cy) + cb.radius + BUBBLE_NESTED_PADDING;
+      if (d > radius) radius = d;
+    }
+
+    const bubble: LiveBubble = { entry, x: cx, y: cy, radius, members, memberIds };
+    liveBubbles.set(entry.groupIndex, bubble);
+    return bubble;
+  };
+
+  const shiftSubtreeCache = (groupIndex: number, dx: number, dy: number) => {
+    const b = liveBubbles.get(groupIndex);
+    if (!b) return;
+    b.x += dx;
+    b.y += dy;
+    for (const childIdx of b.entry.childrenIndices) {
+      shiftSubtreeCache(childIdx, dx, dy);
+    }
+  };
+
+  const bubblesShareMember = (a: LiveBubble, b: LiveBubble): boolean => {
+    const [small, large] = a.memberIds.size <= b.memberIds.size ? [a.memberIds, b.memberIds] : [b.memberIds, a.memberIds];
+    for (const id of small) {
+      if (large.has(id)) return true;
+    }
+    return false;
+  };
+
+  for (const depth of depths) {
+    const entries = byDepth.get(depth) ?? [];
+    const levelBubbles: LiveBubble[] = [];
+    for (const entry of entries) {
+      const b = computeLiveBubble(entry);
+      if (b) levelBubbles.push(b);
+    }
+    if (levelBubbles.length === 0) continue;
+
+    // 1. Séparation des bulles disjointes de même profondeur (frères / racines).
+    if (levelBubbles.length > 1) {
+      const sepPasses = settling ? 2 : 1;
+      for (let pass = 0; pass < sepPasses; pass++) {
+        for (let i = 0; i < levelBubbles.length; i++) {
+          for (let j = i + 1; j < levelBubbles.length; j++) {
+            const a = levelBubbles[i];
+            const b = levelBubbles[j];
+            if (bubblesShareMember(a, b)) continue;
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const dist = Math.hypot(dx, dy);
+            const minDist = a.radius + b.radius + BUBBLE_SIBLING_GAP;
+            if (dist >= minDist) continue;
+
+            let ux: number;
+            let uy: number;
+            if (dist > 1e-4) {
+              ux = dx / dist;
+              uy = dy / dist;
+            } else {
+              const adx = b.entry.anchorX - a.entry.anchorX;
+              const ady = b.entry.anchorY - a.entry.anchorY;
+              const adist = Math.hypot(adx, ady);
+              if (adist > 1e-4) {
+                ux = adx / adist;
+                uy = ady / adist;
+              } else {
+                ux = 1;
+                uy = 0;
+              }
+            }
+
+            const overlap = minDist - dist;
+            const halfShift = settling ? overlap * 0.52 : Math.min(14, overlap * 0.35);
+            for (const n of a.members) {
+              if (n.pinned) continue;
+              n.x -= ux * halfShift;
+              n.y -= uy * halfShift;
+            }
+            for (const n of b.members) {
+              if (n.pinned) continue;
+              n.x += ux * halfShift;
+              n.y += uy * halfShift;
+            }
+            shiftSubtreeCache(a.entry.groupIndex, -ux * halfShift, -uy * halfShift);
+            shiftSubtreeCache(b.entry.groupIndex, ux * halfShift, uy * halfShift);
+            if (halfShift > maxPush) maxPush = halfShift;
+          }
+        }
+      }
+    }
+
+    // 2. Exclusion des nœuds non-membres hors de chaque bulle de ce niveau.
+    const exclPasses = settling && levelBubbles.length > 1 ? 2 : 1;
+    for (let pass = 0; pass < exclPasses; pass++) {
+      for (const b of levelBubbles) {
+        const gi = b.entry.groupIndex;
+        const minDist = b.radius + DEFAULT_NODE_RADIUS + BUBBLE_EXCLUSION_MARGIN;
+        for (const n of nodes) {
+          if (n.pinned) continue;
+          if (nodeBelongsTo(n.id, gi)) continue;
+          const dx = n.x - b.x;
+          const dy = n.y - b.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist >= minDist) continue;
+
+          let ux: number;
+          let uy: number;
+          if (dist > 1e-4) {
+            ux = dx / dist;
+            uy = dy / dist;
+          } else {
+            const nodeGi = groupForce.nodeGroupById.get(n.id);
+            const anchor = nodeGi !== undefined ? groupForce.anchors.get(nodeGi) : undefined;
+            const adx = anchor ? anchor.x - b.x : 0;
+            const ady = anchor ? anchor.y - b.y : 0;
+            const adist = Math.hypot(adx, ady);
+            if (adist > 1e-4) {
+              ux = adx / adist;
+              uy = ady / adist;
+            } else {
+              const fallback = deterministicUnitVector(n.id);
+              ux = fallback.ux;
+              uy = fallback.uy;
+            }
+          }
+
+          const deficit = minDist - dist;
+          const push = settling ? deficit : Math.min(deficit, Math.max(12, deficit * 0.65));
+          n.x += ux * push;
+          n.y += uy * push;
+          const vDot = n.vx * ux + n.vy * uy;
+          if (vDot < 0) {
+            n.vx -= vDot * ux;
+            n.vy -= vDot * uy;
+          }
+          if (push > maxPush) maxPush = push;
+        }
+      }
+    }
+  }
+
+  return maxPush;
 }
 
 //////// 2. Bulles englobantes (calcul bottom-up, rendu top-down) /////////
@@ -455,7 +905,7 @@ export function computeGroupBubbles(
     // filles + marge d'imbrication.
     let radius = minRadius;
     for (const n of memberMap.values()) {
-      const nr = nodeRadius ? nodeRadius(n) : 6;
+      const nr = nodeRadius ? nodeRadius(n) : DEFAULT_NODE_RADIUS;
       const d = Math.hypot(n.x - cx, n.y - cy) + nr + padding;
       if (d > radius) radius = d;
     }
