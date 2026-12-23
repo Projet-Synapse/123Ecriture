@@ -4,6 +4,7 @@ import {
   AUTO_SCROLL_EDGE_PX,
   AUTO_SCROLL_MAX_SPEED_PX,
   applyOptimisticMove,
+  applyOptimisticRename,
   applyOptimisticReorder,
   buildNodeMap,
   computeAutoScrollDelta,
@@ -510,5 +511,46 @@ describe('resolveSiblingDropSlot & computeSiblingSlotGapPx', () => {
     expect(computeSiblingSlotGapPx(false)).toBe(0);
     expect(computeSiblingSlotGapPx(true)).toBe(EXPLORER_ROW_HEIGHT);
     expect(computeSiblingSlotGapPx(true, 40)).toBe(40);
+  });
+});
+
+describe('applyOptimisticRename', () => {
+  it('renomme une note en conservant son extension et trie dans le parent', () => {
+    const res = applyOptimisticRename(sampleTree, 'Alpha/a2.md', 'a0');
+    expect(res).not.toBeNull();
+    expect(res!.renamedRelPath).toBe('Alpha/a0.md');
+    expect(res!.renamedName).toBe('a0');
+    const alpha = res!.tree.find((n) => n.relPath === 'Alpha');
+    expect(alpha?.type).toBe('folder');
+    if (alpha?.type === 'folder') {
+      expect(alpha.children.map((c) => c.relPath)).toEqual(['Alpha/Sub', 'Alpha/a0.md', 'Alpha/a1.md']);
+    }
+  });
+
+  it('supporte la conversion .md ⇄ .mdx et refuse les conversions invalides', () => {
+    const toMdx = applyOptimisticRename(sampleTree, 'root1.md', 'root1.mdx');
+    expect(toMdx?.renamedRelPath).toBe('root1.mdx');
+    expect(toMdx?.renamedName).toBe('root1');
+
+    const invalid = applyOptimisticRename(sampleTree, 'root1.md', 'root1.canvas');
+    expect(invalid).toBeNull();
+  });
+
+  it('renomme un dossier et réécrit récursivement tous les chemins enfants', () => {
+    const res = applyOptimisticRename(sampleTree, 'Alpha', 'Zeta');
+    expect(res).not.toBeNull();
+    expect(res!.renamedRelPath).toBe('Zeta');
+    const zeta = res!.tree.find((n) => n.relPath === 'Zeta');
+    expect(zeta?.type).toBe('folder');
+    if (zeta?.type === 'folder') {
+      expect(zeta.children.map((c) => c.relPath)).toEqual(['Zeta/Sub', 'Zeta/a1.md', 'Zeta/a2.md']);
+    }
+  });
+
+  it('retourne null sur collision avec un frère ou nom identique, mais autorise un changement de casse', () => {
+    expect(applyOptimisticRename(sampleTree, 'Alpha/a1.md', 'a2')).toBeNull();
+    expect(applyOptimisticRename(sampleTree, 'Alpha/a1.md', 'a1')).toBeNull();
+    const caseOnly = applyOptimisticRename(sampleTree, 'Alpha/a1.md', 'A1');
+    expect(caseOnly?.renamedRelPath).toBe('Alpha/A1.md');
   });
 });

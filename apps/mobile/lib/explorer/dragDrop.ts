@@ -27,6 +27,7 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
+import { resolveRenameName } from '../notes/renameTarget';
 import { isPathAffected } from '../notes/openTabs';
 import { getParentRelPath } from '../notes/vaultTree';
 
@@ -485,4 +486,67 @@ export function resolveSiblingDropSlot(params: {
 export function computeSiblingSlotGapPx(isActiveSlot: boolean, rowHeight = EXPLORER_ROW_HEIGHT): number {
   if (!isActiveSlot || rowHeight <= 0) return 0;
   return rowHeight;
+}
+
+export type OptimisticRenameResult = {
+  tree: VaultTreeNode[];
+  renamedRelPath: string;
+  renamedName: string;
+};
+
+/**
+ * Transformation pure et déterministe de l'arbre pour un renommage optimiste
+ * immédiat (fichier ou dossier, sans changer de dossier parent).
+ * Retourne `null` si le nom est invalide, identique, change de format de façon
+ * refusée ou entre en collision avec un frère (laissé à `vault.rename` pour
+ * le message d'erreur habituel).
+ */
+export function applyOptimisticRename(
+  tree: readonly VaultTreeNode[],
+  sourceRelPath: string,
+  rawNewName: string,
+): OptimisticRenameResult | null {
+  if (!sourceRelPath) return null;
+  const parent = getParentRelPath(sourceRelPath) ?? '';
+  const siblings = findFolderChildren(tree, parent);
+  if (!siblings) return null;
+  const currentNode = siblings.find((child) => child.relPath === sourceRelPath);
+  if (!currentNode) return null;
+
+  const isFolder = currentNode.type === 'folder';
+  const currentFileName = sourceRelPath.slice(sourceRelPath.lastIndexOf('/') + 1);
+  let resolution;
+  try {
+    resolution = resolveRenameName(currentFileName, rawNewName, { isDirectory: isFolder });
+  } catch {
+    return null;
+  }
+
+  const renamedRelPath = parent ? `${parent}/${resolution.finalName}` : resolution.finalName;
+  if (renamedRelPath === sourceRelPath) return null;
+
+  const renamedKey = normalizePathKey(renamedRelPath);
+  if (
+    siblings.some(
+      (child) => child.relPath !== sourceRelPath && normalizePathKey(child.relPath) === renamedKey,
+    )
+  ) {
+    return null;
+  }
+
+  const { nodes: withoutSource, removed } = removeNodeByPath(tree, sourceRelPath);
+  if (!removed) return null;
+
+  const renamedNode = rewriteNodePaths(
+    { ...removed, name: resolution.displayName },
+    renamedRelPath,
+  );
+  const { nodes: withRenamed, inserted } = insertNodeAtFolder(withoutSource, parent, renamedNode);
+  if (!inserted) return null;
+
+  return {
+    tree: withRenamed,
+    renamedRelPath,
+    renamedName: resolution.displayName,
+  };
 }

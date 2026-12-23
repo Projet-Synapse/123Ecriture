@@ -256,6 +256,7 @@ const VaultTreeRow = memo(function VaultTreeRowImpl({
           value={rename.value}
           onChangeText={rename.onChangeValue}
           onSubmitEditing={rename.onSubmit}
+          onBlur={rename.onSubmit}
           onKeyPress={(event) => {
             if (event.nativeEvent.key === 'Escape') rename.onCancel();
           }}
