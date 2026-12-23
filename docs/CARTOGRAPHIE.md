@@ -190,5 +190,5 @@ Sur un plan vierge, deux outils de plus dans la barre :
 
 ## Suite possible
 
-- Rattacher une note (personnage, événement) à une note Lieu pour l'afficher à l'emplacement du lieu, avec un stockage hors frontmatter à décider avec Marianne.
+- Rattacher une note (personnage, événement) à une note Lieu pour l'afficher à l'emplacement du lieu, avec un stockage hors frontmatter à préciser.
 - Cartes imbriquées (clic sur une région → sa carte détaillée), étiquettes/icônes d'épingles, croisement avec la Frise (filtrer la carte par période).

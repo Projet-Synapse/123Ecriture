@@ -12,6 +12,7 @@ import { errorMessage } from '../errorMessage';
 import { APP_SCHEMA, VAULT_FILES_TABLE } from './supabaseClient';
 import {
   fetchRemoteFiles,
+  fetchRemoteVaultAccess,
   downloadRemoteText,
   pushFile,
   tombstoneRemoteFile,
@@ -25,6 +26,7 @@ import { isVersionConflictError } from './versionLock';
 import { requireBridges } from './bridges';
 
 import { type SyncSummary } from './syncTypes';
+import { filterDecisionsForRole, resolveWriteTargetOwnerId } from './sharedVaults';
 import { isTrashRelPath, isUserFileRelPath, selectRemoteRows } from './relPath';
 import {
   loadPendingReview,
@@ -776,11 +778,14 @@ async function runLockedCycle(
   await appendJournalEntries(journal);
 
   setSyncProgress({ phase: 'Lecture de la liste distante…', done: 0, total: 0 });
-  const [remoteFilesFetched, syncState] = await withTimeout(
-    Promise.all([fetchRemoteFiles(remoteVaultId), loadSyncState()]),
+  const [vaultAccess, remoteFilesFetched, syncState] = await withTimeout(
+    Promise.all([fetchRemoteVaultAccess(remoteVaultId, ownerId), fetchRemoteFiles(remoteVaultId), loadSyncState()]),
     STEP_TIMEOUT_MS,
     'liste distante',
   );
+  const { ownerId: vaultOwnerId } = resolveWriteTargetOwnerId(vaultAccess.ownerId, ownerId);
+  const isReadOnly = !vaultAccess.canWrite;
+  let blockedReadOnlyCount = 0;
 
   // SYNC-STATE HONNÊTE : l'état ne vaut que pour LE dossier qu'il décrit.
   // Un rootPath différent (dossier reconnecté, migration du socle,
@@ -1039,7 +1044,10 @@ async function runLockedCycle(
     // Pas une ERREUR de l'interface : un avertissement du journal.
     journal.push(makeJournalEntry('info', { detail: message }));
   }
-  {
+  if (isReadOnly && locallyDeleted.length > 0) {
+    blockedReadOnlyCount += locallyDeleted.length;
+    for (const relPath of locallyDeleted) keepPreviousRef.add(relPath);
+  } else {
     // Garde levé : le plan ne contient plus que les suppressions APPROUVÉES.
     for (const relPath of locallyDeleted) {
       try {
@@ -1224,7 +1232,9 @@ async function runLockedCycle(
   // ENVOI GROUPÉ : tous les marqueurs à pousser partent en une (ou quelques)
   // requête(s), sans upload Storage ; progression + journal en direct.
   const folderPushes = folderActions.filter((a) => a.kind === 'push');
-  if (folderPushes.length > 0) {
+  if (folderPushes.length > 0 && isReadOnly) {
+    blockedReadOnlyCount += folderPushes.length;
+  } else if (folderPushes.length > 0) {
     const label = 'Envoi des dossiers';
     setSyncProgress({ phase: label, done: 0, total: folderPushes.length });
     await appendJournalEntries([
@@ -1234,7 +1244,7 @@ async function runLockedCycle(
     const results = await withTimeout(
       pushFolderMarkers(
         remoteVaultId,
-        ownerId,
+        vaultOwnerId,
         folderPushes.map((x) => ({ relPath: x.relPath, expectedVersion: x.expectedVersion ?? null, restore: x.restore })),
         (done, total) => {
           setSyncProgress({ phase: label, done, total });
@@ -1315,7 +1325,11 @@ async function runLockedCycle(
   // devant tout le contenu utile — le mobile y passe le cycle entier sans
   // jamais voir ses fichiers arriver.
   // Sort stable : l'ordre alphabétique est conservé au sein de chaque groupe.
-  const orderedDecisions = [...decisions].sort(
+  const { allowed: roleAllowedDecisions, blocked: roleBlockedDecisions } = filterDecisionsForRole(decisions, vaultAccess.role);
+  if (roleBlockedDecisions.length > 0) {
+    blockedReadOnlyCount += roleBlockedDecisions.length;
+  }
+  const orderedDecisions = [...roleAllowedDecisions].sort(
     (a, b) => Number(a.relPath.startsWith('.trash/')) - Number(b.relPath.startsWith('.trash/')),
   );
   const mergedHashes: Record<string, string> = {};
@@ -1340,12 +1354,12 @@ async function runLockedCycle(
   // réseau…) : base CONSERVÉE (comme un fichier chaud), pour que le cycle
   // suivant rejuge le même écart. Sinon un envoi raté ferait passer le
   // hash local pour « synchronisé » et un pull l'écraserait ensuite.
-  const keepBasePaths = new Set<string>();
+  const keepBasePaths = new Set<string>(roleBlockedDecisions.map((d) => d.relPath));
 
   // Les étapes réseau : le journal raconte le cycle comme Obsidian Sync
   // (« upload en cours », « upload terminé »).
-  const pushCount = decisions.filter((d) => d.kind === 'push' || d.kind === 'conflict-push-wins').length;
-  const pullCount = decisions.filter((d) => d.kind === 'pull' || d.kind === 'conflict-pull-wins').length;
+  const pushCount = roleAllowedDecisions.filter((d) => d.kind === 'push' || d.kind === 'conflict-push-wins').length;
+  const pullCount = roleAllowedDecisions.filter((d) => d.kind === 'pull' || d.kind === 'conflict-pull-wins').length;
   if (pushCount > 0) journal.push(makeJournalEntry('upload-start', { detail: `${pushCount} fichier(s)` }));
   if (pullCount > 0) journal.push(makeJournalEntry('download-start', { detail: `${pullCount} fichier(s)` }));
 
@@ -1422,7 +1436,7 @@ async function runLockedCycle(
               remoteRow.storageObjectPath,
             ).catch(() => null);
           }
-          await withTimeout(pushFile(remoteVaultId, ownerId, note, journal, previousRemoteContent, pushOptions.get(decision.relPath)), FILE_OP_TIMEOUT_MS, `envoi ${note.relPath}`);
+          await withTimeout(pushFile(remoteVaultId, vaultOwnerId, note, journal, previousRemoteContent, pushOptions.get(decision.relPath)), FILE_OP_TIMEOUT_MS, `envoi ${note.relPath}`);
           // Un push sous `.trash/` est le continu d'un déplacement en
           // corbeille — compté À PART, pas dans « envoyé(s) ».
           if (decision.relPath.startsWith('.trash/')) {
@@ -1499,7 +1513,7 @@ async function runLockedCycle(
           // deux n'est archivée. Repli : gagnant local + perdant archivé.
           const mergedPushHash = besidePush ? null : await attemptConflictMerge(
             remoteVaultId,
-            ownerId,
+            vaultOwnerId,
             decision.relPath,
             remoteByPath.get(decision.relPath)?.storageObjectPath,
             journal,
@@ -1520,7 +1534,7 @@ async function runLockedCycle(
           let besideCopy: string | null = null;
           if (besidePush && binary) {
             const base64 = await downloadRemoteBinary(remoteVaultId, decision.relPath, remoteObjectPath);
-            besideCopy = await writeConflictCopyBeside(remoteVaultId, ownerId, decision.relPath, { kind: 'binary', base64 }, takenConflictPaths, journal);
+            besideCopy = await writeConflictCopyBeside(remoteVaultId, vaultOwnerId, decision.relPath, { kind: 'binary', base64 }, takenConflictPaths, journal);
             // Copie visible impossible : on ne pousse PAS le local par-dessus
             // le distant (rien d'écrasé) — conflit rejugé au cycle suivant.
             if (!besideCopy) {
@@ -1530,7 +1544,7 @@ async function runLockedCycle(
           } else {
             losingRemoteContent = await downloadRemoteText(remoteVaultId, decision.relPath, remoteObjectPath);
             if (besidePush) {
-              besideCopy = await writeConflictCopyBeside(remoteVaultId, ownerId, decision.relPath, { kind: 'text', content: losingRemoteContent }, takenConflictPaths, journal);
+              besideCopy = await writeConflictCopyBeside(remoteVaultId, vaultOwnerId, decision.relPath, { kind: 'text', content: losingRemoteContent }, takenConflictPaths, journal);
             }
             // Copie visible impossible (ou réglage « fusion ») : archivage
             // caché historique — jamais de perte silencieuse.
@@ -1538,7 +1552,7 @@ async function runLockedCycle(
           }
           // La version distante perdante sert aussi au journal
           // « modification » (+/− caractères de la version conservée).
-          await withTimeout(pushFile(remoteVaultId, ownerId, note, journal, losingRemoteContent), FILE_OP_TIMEOUT_MS, `envoi ${note.relPath}`);
+          await withTimeout(pushFile(remoteVaultId, vaultOwnerId, note, journal, losingRemoteContent), FILE_OP_TIMEOUT_MS, `envoi ${note.relPath}`);
           summary.pushed += 1;
           summary.conflicts += 1;
           journal.push(makeJournalEntry('conflict', { path: decision.relPath, detail: besideCopy ? `version locale conservée, distante à côté (${besideCopy})` : 'version locale conservée, distante archivée' }));
@@ -1547,10 +1561,10 @@ async function runLockedCycle(
         case 'conflict-pull-wins': {
           // Réglage « Créer un fichier de conflit » : pas de fusion, la
           // version locale écartée est écrite à côté de la note.
-          const besidePull = conflictStrategyFor(conflictResolution, decision.relPath) === 'conflict-file';
-          const mergedPullHash = besidePull ? null : await attemptConflictMerge(
+          const besidePull = !isReadOnly && conflictStrategyFor(conflictResolution, decision.relPath) === 'conflict-file';
+          const mergedPullHash = besidePull || isReadOnly ? null : await attemptConflictMerge(
             remoteVaultId,
-            ownerId,
+            vaultOwnerId,
             decision.relPath,
             remoteByPath.get(decision.relPath)?.storageObjectPath,
             journal,
@@ -1579,9 +1593,9 @@ async function runLockedCycle(
             if (binaryPull) {
               if (!bridges.vault.readNoteBinary) throw new Error('Les pièces jointes ne sont pas prises en charge par cet appareil.');
               const base64 = await bridges.vault.readNoteBinary(decision.relPath);
-              besideCopyPull = await writeConflictCopyBeside(remoteVaultId, ownerId, decision.relPath, { kind: 'binary', base64 }, takenConflictPaths, journal);
+              besideCopyPull = await writeConflictCopyBeside(remoteVaultId, vaultOwnerId, decision.relPath, { kind: 'binary', base64 }, takenConflictPaths, journal);
             } else if (losingLocalContent !== null) {
-              besideCopyPull = await writeConflictCopyBeside(remoteVaultId, ownerId, decision.relPath, { kind: 'text', content: losingLocalContent }, takenConflictPaths, journal);
+              besideCopyPull = await writeConflictCopyBeside(remoteVaultId, vaultOwnerId, decision.relPath, { kind: 'text', content: losingLocalContent }, takenConflictPaths, journal);
             }
             if (!besideCopyPull) {
               // Copie visible impossible : ne PAS écraser le local par le
@@ -1748,10 +1762,21 @@ async function runLockedCycle(
   // résumé (voir heartbeatDevice).
   await withTimeout(heartbeatDevice(remoteVaultId, ownerId, summary), 30_000, 'heartbeat de fin').catch(() => undefined);
 
+  if (blockedReadOnlyCount > 0) {
+    summary.readOnlyBlockedPushes = blockedReadOnlyCount;
+    journal.push(
+      makeJournalEntry('info', {
+        detail: `Coffre partagé en lecture seule (Lecteur) : ${blockedReadOnlyCount} modification(s) locale(s) non envoyée(s) au cloud.`,
+      }),
+    );
+  }
+
   // PASSERELLE À DISTANCE : exécute les commandes adressées à CET
   // appareil (dump-diagnostics, levée de bloc…) via le canal Supabase —
   // best-effort, jamais bloquant, sans adb (voir deviceGateway.ts).
-  await withTimeout(processDeviceCommands(remoteVaultId, ownerId), 120_000, 'commandes appareil').catch(() => undefined);
+  if (vaultAccess.isOwner) {
+    await withTimeout(processDeviceCommands(remoteVaultId, ownerId), 120_000, 'commandes appareil').catch(() => undefined);
+  }
 
   journal.push(
     makeJournalEntry('cycle-end', {
@@ -1765,7 +1790,7 @@ async function runLockedCycle(
   // journaux à un seul endroit (l'objectif : ne plus jamais interpréter la
   // situation de sync). Best-effort : l'échec de publication n'est jamais
   // une erreur de synchronisation.
-  try {
+  if (vaultAccess.isOwner) try {
     const device = (await bridges.vaults.deviceInfo?.()) ?? { id: remoteVaultId, name: 'appareil' };
     const { supabase: client } = requireBridges();
     // Android : version native (inchangé) ; desktop : updater.getVersion
@@ -1788,7 +1813,7 @@ async function runLockedCycle(
 
   // INVENTAIRE PAR APPAREIL (deviceInventory.ts) : ce que CE disque
   // contient réellement, publié à chaque fin de cycle. Best-effort.
-  try {
+  if (vaultAccess.isOwner) try {
     const { publishDeviceInventory } = await import('./deviceInventory');
     await publishDeviceInventory(remoteVaultId, localFiles);
   } catch (error) {

@@ -24,7 +24,7 @@
     aperçu NATIF (NoteRenderer) ; sélecteur de modes masqué ; canvas/chart/
     excalidraw → placeholder `NativeFileTypeUnavailable` ; AudioEmbed → placeholder.
     L'ÉDITION sur Android = chantier futur (WebView ou éditeur natif).
-- **Connexion Google : FONCTIONNE** (session catelyn2332@gmail.com active et
+- **Connexion Google : FONCTIONNE** (session compte-test@exemple.com active et
   persistante). Architecture :
   - `lib/storage/nativeAuthBridge.ts` (NOUVEAU) : window.auth via Linking
     (openExternal/onCallback/takePendingUrl) — même interface que le pont Electron.
@@ -56,7 +56,7 @@
     d'Internet (DNS mort : UnknownHostException vers *.supabase.co). Le PC a
     Internet sur la même box → blocage propre au téléphone (contrôle parental
     horaire ? filtrage box ? VPN ?). Quand Internet revient, la synchro doit
-    fonctionner telle quelle (le coffre WORLDBUILDING a été relié au cloud).
+    fonctionner telle quelle (le coffre de test a été relié au cloud).
     NB : l'échec réseau s'affiche proprement dans la carte « Coffres distants »
     (pas de crash) — vérifié.
 - `[vaults-web] indexedDB` au démarrage : bruit inoffensif (webVaultRegistry
@@ -251,7 +251,7 @@
 ## État général du projet (hors Android)
 
 - **Sync multi-PC** : coffres = `Documents\Obsidian\` (source de vérité) ;
-  en attente : confirmation agent LORDI (app fermée sur
+  en attente : confirmation poste secondaire (app fermée sur
   `app_123ecriture.agent_coordination`) → re-nettoyage des 5 coffres distants
-  depuis Obsidian → étape (d) sur LORDI → test croisé.
+  depuis Obsidian → étape (d) sur le poste secondaire → test croisé.
 - Branche `diag/crash-fichiers` à fusionner dans main.

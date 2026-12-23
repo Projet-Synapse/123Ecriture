@@ -17,7 +17,7 @@ describe('Élimination des relectures complètes du coffre', () => {
     const files: Record<string, string> = {
       '.123ecriture/properties.json': JSON.stringify([{ id: '1', name: 'Statut', type: 'text', createdAt: '2026-01-01' }]),
       'a.md': '---\nStatut: brouillon\n---\nTexte A',
-      'b.md': '---\nAuteur: Marianne\n---\nTexte B',
+      'b.md': '---\nAuteur: Alice\n---\nTexte B',
       'c.md': '---\nAuteur: Autre\n---\nTexte C',
     };
     const index = new Map<string, IndexEntry>([

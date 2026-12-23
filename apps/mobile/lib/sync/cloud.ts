@@ -32,7 +32,8 @@ import {
   VAULT_FILES_BUCKET,
   VAULT_FILES_TABLE,
   VAULTS_TABLE,
- VAULT_DEVICES_TABLE } from './supabaseClient';
+  VAULT_MEMBERS_TABLE,
+  VAULT_DEVICES_TABLE } from './supabaseClient';
 import type { LocalHashedNote, RemoteVaultFile } from './diff';
 import { vaultStorageObjectKey, vaultVersionObjectPath } from './storageKeys';
 import { shouldArchiveBeforeOverwrite, type ArchiveCandidate } from './safetyNet';
@@ -50,7 +51,8 @@ import { requireBridges } from './bridges';
 import { verifiedBase } from './configMerge';
 import { EMPTY_SHA256 as EMPTY_MARKER_SHA256, isFolderMarker } from './folderMarker';
 import { sortDevicesByLastSeen, type RemoteVaultDevice } from './devices';
-import type { RemoteVaultSummary , SyncSummary } from './syncTypes';
+import type { RemoteVaultSummary, SyncSummary, VaultMember } from './syncTypes';
+import { resolveVaultAccess, type VaultAccessInfo } from './sharedVaults';
 export { runPool } from './pool';
 
 
@@ -147,6 +149,9 @@ export async function createRemoteVault(name: string, ownerId: string): Promise<
     devices: [],
     createdByDevice: row.created_by_device ?? device?.name ?? null,
     fileCount: 0,
+    ownerId,
+    isOwner: true,
+    role: 'owner',
   };
 }
 
@@ -155,28 +160,135 @@ export async function createRemoteVault(name: string, ownerId: string): Promise<
 // une liste vide plutôt que de faire échouer toute la carte.
 
 
+async function fetchCurrentUserMemberships(currentUserId: string | null): Promise<Map<string, 'editor' | 'viewer'>> {
+  if (!supabase || !currentUserId) return new Map();
+  const { data, error } = await supabase
+    .schema(APP_SCHEMA)
+    .from(VAULT_MEMBERS_TABLE)
+    .select('vault_id, role')
+    .eq('user_id', currentUserId);
+  if (error) {
+    console.warn('[sync] lecture des appartenances aux coffres partagés indisponible :', error.message);
+    return new Map();
+  }
+  const map = new Map<string, 'editor' | 'viewer'>();
+  for (const row of data ?? []) {
+    const role = row.role === 'editor' || row.role === 'viewer' ? row.role : null;
+    if (role) map.set(row.vault_id as string, role);
+  }
+  return map;
+}
+
 export async function listRemoteVaults(): Promise<RemoteVaultSummary[]> {
   if (!supabase) throw new Error('Client Supabase non configuré (variables EXPO_PUBLIC_SUPABASE_* absentes).');
-  const [vaultsResult, devicesByVault, filesByVault] = await Promise.all([
+  const { data: sessionData } = await supabase.auth.getSession();
+  const currentUserId = sessionData.session?.user?.id ?? null;
+  const [vaultsResult, devicesByVault, filesByVault, memberships] = await Promise.all([
     supabase
       .schema(APP_SCHEMA)
       .from(VAULTS_TABLE)
-      .select('id, name, local_vault_id, created_at, created_by_device')
+      .select('id, owner_id, name, local_vault_id, created_at, created_by_device')
       .order('created_at', { ascending: true }),
     fetchDevicesByVault(),
     fetchFileCountsByVault(),
+    fetchCurrentUserMemberships(currentUserId),
   ]);
   const { data, error } = vaultsResult;
   if (error) throw error;
-  return (data ?? []).map((row) => ({
-    id: row.id as string,
-    name: row.name as string,
-    localVaultId: (row.local_vault_id as string | null) ?? null,
-    createdAt: row.created_at as string,
-    devices: devicesByVault.get(row.id as string) ?? [],
-    createdByDevice: (row.created_by_device as string | null) ?? null,
-    fileCount: filesByVault.get(row.id as string) ?? 0,
+  return (data ?? []).map((row) => {
+    const vaultId = row.id as string;
+    const ownerId = (row.owner_id as string) ?? currentUserId ?? '';
+    const access = currentUserId
+      ? resolveVaultAccess({ owner_id: ownerId }, currentUserId, memberships.get(vaultId) ?? null)
+      : { ownerId, isOwner: true, role: 'owner' as const, canWrite: true };
+    return {
+      id: vaultId,
+      name: row.name as string,
+      localVaultId: (row.local_vault_id as string | null) ?? null,
+      createdAt: row.created_at as string,
+      devices: devicesByVault.get(vaultId) ?? [],
+      createdByDevice: (row.created_by_device as string | null) ?? null,
+      fileCount: filesByVault.get(vaultId) ?? 0,
+      ownerId: access.ownerId,
+      isOwner: access.isOwner,
+      role: access.role,
+    };
+  });
+}
+
+// Résout le propriétaire réel et le rôle ('owner' | 'editor' | 'viewer') de
+// l'utilisateur courant sur un coffre distant avant un cycle de synchro.
+export async function fetchRemoteVaultAccess(
+  remoteVaultId: string,
+  currentUserId: string,
+): Promise<VaultAccessInfo> {
+  const { supabase: client } = requireBridges();
+  const { data: vaultRow, error: vaultError } = await client
+    .schema(APP_SCHEMA)
+    .from(VAULTS_TABLE)
+    .select('owner_id')
+    .eq('id', remoteVaultId)
+    .maybeSingle();
+  if (vaultError || !vaultRow) {
+    return { ownerId: currentUserId, isOwner: true, role: 'owner', canWrite: true };
+  }
+  const ownerId = vaultRow.owner_id as string;
+  if (ownerId === currentUserId) {
+    return resolveVaultAccess({ owner_id: ownerId }, currentUserId, null);
+  }
+  const { data: memberRow } = await client
+    .schema(APP_SCHEMA)
+    .from(VAULT_MEMBERS_TABLE)
+    .select('role')
+    .eq('vault_id', remoteVaultId)
+    .eq('user_id', currentUserId)
+    .maybeSingle();
+  return resolveVaultAccess({ owner_id: ownerId }, currentUserId, (memberRow?.role as string | null) ?? null);
+}
+
+export async function shareVaultByEmail(
+  remoteVaultId: string,
+  email: string,
+  role: 'editor' | 'viewer' = 'editor',
+): Promise<VaultMember> {
+  const { supabase: client } = requireBridges();
+  const { data, error } = await client.schema(APP_SCHEMA).rpc('share_vault_by_email', {
+    p_vault_id: remoteVaultId,
+    p_email: email.trim(),
+    p_role: role,
+  });
+  if (error) throw error;
+  const row = data as { user_id: string; email: string; role: 'editor' | 'viewer'; created_at: string };
+  return {
+    userId: row.user_id,
+    email: row.email,
+    role: row.role,
+    createdAt: row.created_at,
+  };
+}
+
+export async function listVaultMembers(remoteVaultId: string): Promise<VaultMember[]> {
+  const { supabase: client } = requireBridges();
+  const { data, error } = await client.schema(APP_SCHEMA).rpc('list_vault_members', {
+    p_vault_id: remoteVaultId,
+  });
+  if (error) throw error;
+  return ((data ?? []) as { user_id: string; email: string; role: 'editor' | 'viewer'; created_at: string }[]).map((row) => ({
+    userId: row.user_id,
+    email: row.email,
+    role: row.role,
+    createdAt: row.created_at,
   }));
+}
+
+export async function removeVaultMember(remoteVaultId: string, userId: string): Promise<boolean> {
+  const { supabase: client } = requireBridges();
+  const { data, error } = await client.schema(APP_SCHEMA).rpc('remove_vault_member', {
+    p_vault_id: remoteVaultId,
+    p_user_id: userId,
+  });
+  if (error) throw error;
+  return Boolean(data);
 }
 
 // Renomme un vault distant — nommer les coffres distants d'après leur

@@ -2,7 +2,7 @@
 # — évite la conversion WASM d'electron-builder qui manque de mémoire sur une machine modeste.
 Add-Type -AssemblyName System.Drawing
 
-$root = 'C:\Users\Marianne\.zcode\workspace\default\synapse\123Ecriture'
+$root = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $root 'apps\mobile\assets\icon.png'
 $outDir = Join-Path $root 'apps\desktop\build'
 $outFile = Join-Path $outDir 'icon.ico'

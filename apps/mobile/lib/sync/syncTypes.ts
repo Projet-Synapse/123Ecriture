@@ -23,7 +23,7 @@ export type SyncSummary = {
   // en corbeille. Comptés À PART (ni « envoyé(s) » ni « modifié(s) ») pour
   // que le résumé ne compte pas deux fois le même geste.
   trashed: number;
-  // v0.4.89 (la demande de Catelina) : les fichiers modifiés à l'extérieur
+  // v0.4.89 : les fichiers modifiés à l'extérieur
   // et reçus — annoncés « modification », jamais « reçu ».
   modifications: number;
   // Fichiers NOUVEAUX reçus d'un autre appareil (absents ici avant le
@@ -44,6 +44,8 @@ export type SyncSummary = {
   // Avant : un résumé vide sans erreur → l'indicateur affichait « À jour »
   // alors que rien n'était synchronisé. Voir syncPause.ts.
   paused?: { reason: SyncPauseReason; detail: string };
+  // Modifications locales non envoyées parce que le coffre partagé est en mode Lecteur.
+  readOnlyBlockedPushes?: number;
 };
 
 export type SyncPauseReason =
@@ -75,6 +77,15 @@ export type SyncPauseReason =
 // distinct de qui l'a synchronisé depuis.
 // `fileCount` : nombre de fichiers dans le coffre distant — distinguer
 // « vide, en attente de contenu » d'un coffre rempli.
+export type VaultRole = 'owner' | 'editor' | 'viewer';
+
+export type VaultMember = {
+  userId: string;
+  email: string;
+  role: 'editor' | 'viewer';
+  createdAt: string;
+};
+
 export type RemoteVaultSummary = {
   id: string;
   name: string;
@@ -83,4 +94,7 @@ export type RemoteVaultSummary = {
   devices: RemoteVaultDevice[];
   createdByDevice: string | null;
   fileCount: number;
+  ownerId: string;
+  isOwner: boolean;
+  role: VaultRole;
 };

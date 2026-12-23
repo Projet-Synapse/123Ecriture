@@ -5,12 +5,12 @@
 // dictionnaire d'occurrences (voir occurrenceModel.ts).
 //
 // Règles (validées par l'utilisatrice) :
-//   • majuscules IGNORÉES, accents et pluriel EXACTS (« Enchanteresse »
-//     reconnaît « ENCHANTERESSE », jamais « Enchanteresses » ni
+//   • majuscules IGNORÉES, accents et pluriel EXACTS (« Alchimiste »
+//     reconnaît « ALCHIMISTE », jamais « Alchimistes » ni
 //     « Enchantéresse ») ;
 //   • mots ENTIERS seulement (frontières Unicode : lettres accentuées,
-//     chiffres, marques combinantes). L'apostrophe sépare (« l'Enchanteresse »
-//     → « Enchanteresse ») ; le trait d'union entre deux lettres LIE
+//     chiffres, marques combinantes). L'apostrophe sépare (« l'Alchimiste »
+//     → « Alchimiste ») ; le trait d'union entre deux lettres LIE
 //     (« Jean » n'est pas reconnu dans « Pierre-Jean ») ;
 //   • expressions de plusieurs mots prises en charge ; si deux mots-clés se
 //     chevauchent, le PLUS LONG gagne ;
