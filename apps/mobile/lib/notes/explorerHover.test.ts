@@ -63,7 +63,7 @@ describe('buildExplorerTooltipLines', () => {
       buildExplorerTooltipLines({
         name: '🐉 Dragons',
         type: 'note',
-        relPath: 'WORLDBUILDING/🐉 Dragons.mdx',
+        relPath: 'UNIVERS/🐉 Dragons.mdx',
         createdAt: created,
         modifiedAt: modified,
       }),

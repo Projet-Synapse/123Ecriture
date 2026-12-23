@@ -23,7 +23,7 @@ function hit(d: SearchDoc, q: string, caseSensitive = false) {
 }
 
 const fiche = doc({
-  relPath: "1. 👁 L'ENCHANTERESSE/📖 TEMPLATES/5. 👤 PERSONNAGES/🥇 PRINCIPAUX/👩🏻 Kyani Larsson.mdx",
+  relPath: "1. 👁 L'ARCHIPEL/📖 TEMPLATES/5. 👤 PERSONNAGES/🥇 PRINCIPAUX/👩🏻 Kyani Larsson.mdx",
   name: '👩🏻 Kyani Larsson',
   fileName: '👩🏻 Kyani Larsson.mdx',
   body: '---\nstatut: brouillon\n---\n# Pouvoirs\nKyani parle aux dragons.\n\n# Histoire\nElle a vécu à Luméville.\nUn elfe l’accompagne.\n',
@@ -44,7 +44,7 @@ describe('matchDocument', () => {
   it('trouve un fichier par le nom, le chemin, les accents et les emoji', () => {
     expect(hit(kyani, 'kyani')?.matchType).toBe('title');
     expect(hit(kyani, 'KYANI')?.matchType).toBe('title');
-    expect(hit(kyani, "L'ENCHANTERESSE")?.matchType).toBe('title');
+    expect(hit(kyani, "L'ARCHIPEL")?.matchType).toBe('title');
     expect(hit(kyani, 'path:TEMPLATES')?.matchType).toBe('title');
     expect(hit(kyani, 'file:Larsson.mdx')?.matchType).toBe('title');
     expect(hit(kyani, 'path:Journal')).toBeNull();

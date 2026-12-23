@@ -41,7 +41,7 @@ export function filterOccurrenceEntries<T extends OccurrenceRecord>(entries: rea
   return scored.map((x) => x.e);
 }
 
-// « Enchanteresse, la Dame du Lac ; Viviane » → trois mots-clés.
+// « Alchimiste, la Guilde du Nord ; Soren » → trois mots-clés.
 export function splitKeywordInput(text: string): string[] {
   return text
     .split(/[,;\n]/)

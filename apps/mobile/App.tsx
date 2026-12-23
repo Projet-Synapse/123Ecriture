@@ -365,8 +365,8 @@ function Root() {
 export default function App() {
   return (
     // VaultsProvider PUIS PreferencesProvider : la personnalisation est
-    // PAR COFFRE (« la personnalisation de l'interface sur PROGRAMMATION
-    // ne sera pas impactée sur DIVERS ») — le résolveur de thème
+    // PAR COFFRE (« la personnalisation de l'interface sur un Coffre A
+    // ne sera pas impactée sur un Coffre B ») — le résolveur de thème
     // (PreferencesContext) lit le coffre ACTIF pour charger
     // `.123ecriture/appearance.json` du coffre. VaultsContext ne consomme
     // aucune préférence (vérifié) — l'inversion est sûre.

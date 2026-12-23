@@ -8,29 +8,29 @@ const words = (line: string, records: OccurrenceRecord[]) =>
   findOccurrencesInLine(compileOccurrenceMatcher(records), line).map((m) => line.slice(m.from, m.to));
 
 describe('occurrences — correspondance', () => {
-  const dame = rec('1', 'Enchanteresse', ['Enchanteresse', 'la Dame du Lac']);
+  const dame = rec('1', 'Alchimiste', ['Alchimiste', 'la Guilde du Nord']);
 
   it('ignore les majuscules', () => {
-    expect(words('Voici ENCHANTERESSE et enchanteresse.', [dame])).toEqual(['ENCHANTERESSE', 'enchanteresse']);
+    expect(words('Voici ALCHIMISTE et alchimiste.', [dame])).toEqual(['ALCHIMISTE', 'alchimiste']);
     expect(words('Élise parle', [rec('2', 'élise')])).toEqual(['Élise']);
   });
   it('exige les accents exacts', () => {
-    expect(words('Enchantéresse', [dame])).toEqual([]);
+    expect(words('Alchimisté', [dame])).toEqual([]);
     expect(words('Elise parle', [rec('2', 'Élise')])).toEqual([]);
   });
   it('exige le pluriel exact', () => {
-    expect(words('Les Enchanteresses chantent', [dame])).toEqual([]);
-    expect(words('Les Enchanteresses chantent', [rec('3', 'X', ['Enchanteresses'])])).toEqual(['Enchanteresses']);
+    expect(words('Les Alchimistes chantent', [dame])).toEqual([]);
+    expect(words('Les Alchimistes chantent', [rec('3', 'X', ['Alchimistes'])])).toEqual(['Alchimistes']);
   });
   it('respecte les frontières de mots (apostrophe sépare, trait d’union lie)', () => {
-    expect(words("l'Enchanteresse et l’Enchanteresse", [dame])).toEqual(['Enchanteresse', 'Enchanteresse']);
+    expect(words("l'Alchimiste et l’Alchimiste", [dame])).toEqual(['Alchimiste', 'Alchimiste']);
     expect(words('Pierre-Jean et Jean-Pierre, puis Jean.', [rec('4', 'Jean')])).toEqual(['Jean']);
-    expect(words('Désenchanteresse', [dame])).toEqual([]);
-    expect(words('Enchanteresse2', [dame])).toEqual([]);
-    expect(words('(Enchanteresse)', [dame])).toEqual(['Enchanteresse']);
+    expect(words('Désalchimiste', [dame])).toEqual([]);
+    expect(words('Alchimiste2', [dame])).toEqual([]);
+    expect(words('(Alchimiste)', [dame])).toEqual(['Alchimiste']);
   });
   it('gère les expressions de plusieurs mots et les mots-clés à trait d’union', () => {
-    expect(words('Je vis la Dame du Lac hier', [dame])).toEqual(['la Dame du Lac']);
+    expect(words('Je vis la Guilde du Nord hier', [dame])).toEqual(['la Guilde du Nord']);
     expect(words('Pierre-Jean arrive', [rec('5', 'PJ', ['Pierre-Jean'])])).toEqual(['Pierre-Jean']);
   });
   it('chevauchement : le plus long gagne', () => {

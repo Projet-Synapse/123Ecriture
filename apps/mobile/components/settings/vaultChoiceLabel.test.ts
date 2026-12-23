@@ -16,10 +16,10 @@ describe('splitVaultChoiceLabel', () => {
 
   it('rend le nom du fichier lisible malgré un long préfixe de dossier', () => {
     const label =
-      "1. 👁 L'ENCHANTERESSE/📖 TEMPLATES/5. 👤 PERSONNAGES/🥇 PRINCIPAUX/👩🏻 Kyani Larsson";
+      "1. 👁 L'ARCHIPEL/📖 MODELES/5. 👤 PERSONNAGES/🥇 PRINCIPAUX/👩🏻 Camille Durand";
     expect(splitVaultChoiceLabel(label)).toEqual({
-      name: '👩🏻 Kyani Larsson',
-      dir: "1. 👁 L'ENCHANTERESSE/📖 TEMPLATES/5. 👤 PERSONNAGES/🥇 PRINCIPAUX",
+      name: '👩🏻 Camille Durand',
+      dir: "1. 👁 L'ARCHIPEL/📖 MODELES/5. 👤 PERSONNAGES/🥇 PRINCIPAUX",
     });
   });
 

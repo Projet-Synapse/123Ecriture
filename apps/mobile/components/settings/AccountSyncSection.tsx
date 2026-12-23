@@ -3,15 +3,19 @@ import { awaitManualSync } from '../../lib/sync/manualSync';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { useAuth } from '../../lib/sync/AuthContext';
-import { setDeviceRemoteLock ,
+import { setDeviceRemoteLock,
   createRemoteVault,
   linkVaultToCloud,
   listRemoteVaults,
+  listVaultMembers,
+  removeVaultMember,
   renameRemoteVault,
+  shareVaultByEmail,
 } from '../../lib/sync/cloud';
 import { useSyncStatus } from '../../lib/sync/SyncStatusContext';
 import { formatLastCycle, formatLastSeen } from '../../lib/sync/devices';
-import type { RemoteVaultSummary, SyncSummary } from '../../lib/sync/syncTypes';
+import type { RemoteVaultSummary, SyncSummary, VaultMember } from '../../lib/sync/syncTypes';
+import { formatVaultRoleLabel, isValidInviteEmail, partitionRemoteVaults } from '../../lib/sync/sharedVaults';
 import { useVaults } from '../../lib/sync/VaultsContext';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
@@ -153,6 +157,15 @@ export function AccountSyncSection() {
   const [renamingRemoteBusy, setRenamingRemoteBusy] = useState(false);
   // Verrou à distance d'un appareil : busy par deviceId.
   const [lockBusyId, setLockBusyId] = useState<string | null>(null);
+  // Partage d'un coffre (vault_members) : panneau inline ouvert par vaultId.
+  const [sharingVaultId, setSharingVaultId] = useState<string | null>(null);
+  const [membersByVault, setMembersByVault] = useState<Record<string, VaultMember[]>>({});
+  const [membersLoadingId, setMembersLoadingId] = useState<string | null>(null);
+  const [shareEmailDraft, setShareEmailDraft] = useState('');
+  const [shareRoleDraft, setShareRoleDraft] = useState<'editor' | 'viewer'>('editor');
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [leavingVaultId, setLeavingVaultId] = useState<string | null>(null);
 
   const runVaultAction = useCallback(async (action: () => Promise<unknown>) => {
     setVaultActionError(null);
@@ -166,6 +179,97 @@ export function AccountSyncSection() {
 
   // Verrou à distance d'un appareil (urgence) : pose/lève le verrou cloud
   // qui interdit tout cycle sur la machine ciblée.
+  const loadMembersForVault = useCallback(async (remoteVaultId: string) => {
+    setMembersLoadingId(remoteVaultId);
+    try {
+      const list = await listVaultMembers(remoteVaultId);
+      setMembersByVault((prev) => ({ ...prev, [remoteVaultId]: list }));
+    } catch (error) {
+      setShareFeedback({ kind: 'error', text: errorMessage(error) });
+    } finally {
+      setMembersLoadingId(null);
+    }
+  }, []);
+
+  const toggleSharePanel = useCallback(
+    (remoteVaultId: string) => {
+      setShareFeedback(null);
+      if (sharingVaultId === remoteVaultId) {
+        setSharingVaultId(null);
+        return;
+      }
+      setSharingVaultId(remoteVaultId);
+      setShareEmailDraft('');
+      setShareRoleDraft('editor');
+      void loadMembersForVault(remoteVaultId);
+    },
+    [sharingVaultId, loadMembersForVault],
+  );
+
+  const submitShareVault = useCallback(
+    async (remoteVaultId: string) => {
+      const email = shareEmailDraft.trim();
+      if (!isValidInviteEmail(email)) {
+        setShareFeedback({ kind: 'error', text: 'Saisis une adresse e-mail valide.' });
+        return;
+      }
+      setShareBusy(true);
+      setShareFeedback(null);
+      try {
+        const added = await shareVaultByEmail(remoteVaultId, email, shareRoleDraft);
+        setShareEmailDraft('');
+        setShareFeedback({
+          kind: 'ok',
+          text: `Accès accordé à ${added.email} (${formatVaultRoleLabel(added.role)}).`,
+        });
+        await loadMembersForVault(remoteVaultId);
+      } catch (error) {
+        setShareFeedback({ kind: 'error', text: errorMessage(error) });
+      } finally {
+        setShareBusy(false);
+      }
+    },
+    [shareEmailDraft, shareRoleDraft, loadMembersForVault],
+  );
+
+  const handleRemoveMember = useCallback(
+    async (remoteVaultId: string, userId: string, email: string) => {
+      setShareBusy(true);
+      setShareFeedback(null);
+      try {
+        await removeVaultMember(remoteVaultId, userId);
+        setShareFeedback({ kind: 'ok', text: `Accès retiré pour ${email}.` });
+        await loadMembersForVault(remoteVaultId);
+      } catch (error) {
+        setShareFeedback({ kind: 'error', text: errorMessage(error) });
+      } finally {
+        setShareBusy(false);
+      }
+    },
+    [loadMembersForVault],
+  );
+
+  const handleLeaveSharedVault = useCallback(
+    async (remote: RemoteVaultSummary) => {
+      if (!auth.user) return;
+      setLeavingVaultId(remote.id);
+      setRemoteVaultsError(null);
+      try {
+        await removeVaultMember(remote.id, auth.user.id);
+        const linkedLocal = vaultList.find((lv) => lv.cloudLinked && lv.remoteVaultId === remote.id);
+        if (linkedLocal) {
+          await setCloudLink(linkedLocal.id, { linked: false, remoteVaultId: null });
+        }
+        setRemoteVaults(await listRemoteVaults());
+      } catch (error) {
+        setRemoteVaultsError(errorMessage(error));
+      } finally {
+        setLeavingVaultId(null);
+      }
+    },
+    [auth.user, vaultList, setCloudLink],
+  );
+
   const handleDeviceLock = useCallback(
     async (deviceId: string, locked: boolean) => {
       if (!remoteVaults) return;
@@ -550,21 +654,41 @@ export function AccountSyncSection() {
               Aucun coffre distant pour l’instant — créez-en un ci-dessous, ou reliez un coffre local existant.
             </Text>
           )}
-          {remoteVaults?.map((r) => {
+          {(() => {
+            const partitioned = partitionRemoteVaults(remoteVaults ?? []);
+            const groups: { key: string; title: string; items: RemoteVaultSummary[] }[] = [];
+            if (partitioned.owned.length > 0) groups.push({ key: 'owned', title: 'Mes coffres', items: partitioned.owned });
+            if (partitioned.shared.length > 0) groups.push({ key: 'shared', title: 'Coffres partagés avec moi', items: partitioned.shared });
+            return groups.map((group) => (
+              <View key={group.key} style={styles.remoteGroup}>
+                <Text style={[styles.remoteGroupTitle, { color: theme.textMuted }]}>{group.title}</Text>
+                {group.items.map((r) => {
             const linkedLocal = vaultList.find((lv) => lv.cloudLinked && lv.remoteVaultId === r.id) ?? null;
             const isRetrieving = retrievingRemoteId === r.id;
+            const isSharing = sharingVaultId === r.id;
+            const members = membersByVault[r.id] ?? [];
+            const isLeaving = leavingVaultId === r.id;
             return (
               <View key={r.id} style={[styles.remoteRow, { borderBottomColor: theme.border }]}>
-                <Text style={{ color: theme.text }}>
-                  ☁️ {r.name} — {r.fileCount > 0 ? `${r.fileCount} fichier(s)` : 'vide'}
-                </Text>
+                <View style={styles.remoteHeaderRow}>
+                  <Text style={{ color: theme.text }}>
+                    {r.isOwner ? '☁️' : '🤝'} {r.name} — {r.fileCount > 0 ? `${r.fileCount} fichier(s)` : 'vide'}
+                  </Text>
+                  {!r.isOwner && (
+                    <Text style={[styles.sharedBadge, { color: theme.accent, borderColor: theme.accent }]}>
+                      Partagé · {formatVaultRoleLabel(r.role)}
+                    </Text>
+                  )}
+                </View>
                 <Text style={[styles.vaultPathText, { color: theme.textMuted }]}>
                   {linkedLocal ? `connecté à « ${linkedLocal.name} » sur cet appareil` : 'non connecté sur cet appareil'}
                 </Text>
-                {/* Origine du coffre (demande v0.4.13 : distinguer les coffres
-                    « qui proviennent de mon ordinateur LORDI » de ceux créés
-                    ailleurs) — écrit une fois à la création, jamais
-                    réécrit au re-lien depuis une autre machine. */}
+                {!r.isOwner && r.role === 'viewer' && (
+                  <Text style={[styles.vaultPathText, { color: theme.textMuted }]}>
+                    👁️ Mode lecture seule : réception autorisée, envoi bloqué.
+                  </Text>
+                )}
+                {/* Origine du coffre : appareil créateur, écrit une seule fois. */}
                 {r.createdByDevice && (
                   <Text style={[styles.vaultPathText, { color: theme.textMuted }]}>🏠 provient de {r.createdByDevice}</Text>
                 )}
@@ -611,54 +735,155 @@ export function AccountSyncSection() {
                     ))}
                   </View>
                 )}
-                {/* Renommage inline (demande utilisateur : nommer les coffres
-                    distants d'après leur contenu réel pour lever les
-                    ambiguïtés). Le nom est cosmétique, l'id reste la clé. */}
-                {renamingRemoteId === r.id ? (
-                  <View style={s.statusRow}>
-                    <TextInput
-                      value={renamingRemoteDraft}
-                      onChangeText={setRenamingRemoteDraft}
-                      onSubmitEditing={() => void submitRenameRemoteVault(r.id, renamingRemoteDraft)}
-                      placeholder="Nouveau nom…"
-                      placeholderTextColor={theme.textMuted}
-                      style={[styles.vaultRenameInput, { color: theme.text, borderColor: theme.border }]}
-                      autoFocus
-                    />
-                    <Pressable
-                      onPress={() => void submitRenameRemoteVault(r.id, renamingRemoteDraft)}
-                      disabled={renamingRemoteBusy}
-                      style={[styles.syncButton, { backgroundColor: theme.accent, opacity: renamingRemoteBusy ? 0.6 : 1 }]}
-                    >
-                      <Text style={s.buttonText}>OK</Text>
-                    </Pressable>
-                    <Pressable onPress={() => setRenamingRemoteId(null)}>
-                      <Text style={{ color: theme.textMuted }}>Annuler</Text>
-                    </Pressable>
-                  </View>
-                ) : (
-                  <Pressable onPress={() => { setRenamingRemoteId(r.id); setRenamingRemoteDraft(r.name); }}>
-                    <Text style={{ color: theme.accent, fontSize: 12 }}>✏️ Renommer</Text>
-                  </Pressable>
+                {/* Actions propriétaire : renommage + partage par e-mail. */}
+                {r.isOwner && (
+                  renamingRemoteId === r.id ? (
+                    <View style={s.statusRow}>
+                      <TextInput
+                        value={renamingRemoteDraft}
+                        onChangeText={setRenamingRemoteDraft}
+                        onSubmitEditing={() => void submitRenameRemoteVault(r.id, renamingRemoteDraft)}
+                        placeholder="Nouveau nom…"
+                        placeholderTextColor={theme.textMuted}
+                        style={[styles.vaultRenameInput, { color: theme.text, borderColor: theme.border }]}
+                        autoFocus
+                      />
+                      <Pressable
+                        onPress={() => void submitRenameRemoteVault(r.id, renamingRemoteDraft)}
+                        disabled={renamingRemoteBusy}
+                        style={[styles.syncButton, { backgroundColor: theme.accent, opacity: renamingRemoteBusy ? 0.6 : 1 }]}
+                      >
+                        <Text style={s.buttonText}>OK</Text>
+                      </Pressable>
+                      <Pressable onPress={() => setRenamingRemoteId(null)}>
+                        <Text style={{ color: theme.textMuted }}>Annuler</Text>
+                      </Pressable>
+                    </View>
+                  ) : (
+                    <View style={styles.remoteActionsRow}>
+                      <Pressable onPress={() => { setRenamingRemoteId(r.id); setRenamingRemoteDraft(r.name); }}>
+                        <Text style={{ color: theme.accent, fontSize: 12 }}>✏️ Renommer</Text>
+                      </Pressable>
+                      <Pressable onPress={() => toggleSharePanel(r.id)}>
+                        <Text style={{ color: theme.accent, fontSize: 12 }}>
+                          {isSharing ? '✕ Fermer le partage' : '🤝 Partager ce coffre'}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  )
                 )}
-                {!linkedLocal && (
-                  <Pressable
-                    onPress={() => !isRetrieving && void handleRetrieveRemote(r)}
-                    style={[styles.syncButton, { backgroundColor: theme.accent, opacity: isRetrieving ? 0.6 : 1 }]}
-                  >
-                    {isRetrieving ? (
-                      <View style={s.statusRow}>
-                        <ActivityIndicator size="small" color="#fff" />
-                        <Text style={s.buttonText}>Dépôt des fichiers…</Text>
-                      </View>
-                    ) : (
-                      <Text style={s.buttonText}>Connecter sur cet appareil…</Text>
+                {r.isOwner && isSharing && (
+                  <View style={[styles.sharePanel, { borderColor: theme.border }]}>
+                    <Text style={[styles.sharePanelTitle, { color: theme.text }]}>Partager ce coffre</Text>
+                    <View style={styles.vaultButtonsRow}>
+                      <TextInput
+                        value={shareEmailDraft}
+                        onChangeText={setShareEmailDraft}
+                        onSubmitEditing={() => void submitShareVault(r.id)}
+                        placeholder="adresse@email.fr"
+                        placeholderTextColor={theme.textMuted}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        keyboardType="email-address"
+                        style={[s.input, { color: theme.text, borderColor: theme.border, flex: 1 }]}
+                      />
+                      <Pressable
+                        onPress={() => setShareRoleDraft('editor')}
+                        style={[
+                          styles.rolePill,
+                          {
+                            borderColor: shareRoleDraft === 'editor' ? theme.accent : theme.border,
+                            backgroundColor: shareRoleDraft === 'editor' ? theme.accent : 'transparent',
+                          },
+                        ]}
+                      >
+                        <Text style={{ color: shareRoleDraft === 'editor' ? '#fff' : theme.text, fontSize: 12 }}>Éditeur</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => setShareRoleDraft('viewer')}
+                        style={[
+                          styles.rolePill,
+                          {
+                            borderColor: shareRoleDraft === 'viewer' ? theme.accent : theme.border,
+                            backgroundColor: shareRoleDraft === 'viewer' ? theme.accent : 'transparent',
+                          },
+                        ]}
+                      >
+                        <Text style={{ color: shareRoleDraft === 'viewer' ? '#fff' : theme.text, fontSize: 12 }}>Lecteur</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => void submitShareVault(r.id)}
+                        disabled={shareBusy}
+                        style={[styles.syncButton, { backgroundColor: theme.accent, opacity: shareBusy ? 0.6 : 1 }]}
+                      >
+                        {shareBusy ? <ActivityIndicator size="small" color="#fff" /> : <Text style={s.buttonText}>Inviter</Text>}
+                      </Pressable>
+                    </View>
+                    {shareFeedback && (
+                      <Text style={{ color: shareFeedback.kind === 'error' ? theme.danger : theme.accent, fontSize: 12 }}>
+                        {shareFeedback.kind === 'error' ? '⚠️ ' : '✅ '}
+                        {shareFeedback.text}
+                      </Text>
                     )}
-                  </Pressable>
+                    {membersLoadingId === r.id ? (
+                      <ActivityIndicator size="small" color={theme.accent} />
+                    ) : members.length === 0 ? (
+                      <Text style={[styles.vaultPathText, { color: theme.textMuted }]}>
+                        Aucun membre invité sur ce coffre.
+                      </Text>
+                    ) : (
+                      <View style={styles.memberList}>
+                        {members.map((m) => (
+                          <View key={m.userId} style={styles.memberRow}>
+                            <Text style={{ color: theme.text, fontSize: 12, flex: 1 }}>
+                              👤 {m.email} · {formatVaultRoleLabel(m.role)}
+                            </Text>
+                            <Pressable
+                              disabled={shareBusy}
+                              onPress={() => void handleRemoveMember(r.id, m.userId, m.email)}
+                            >
+                              <Text style={{ color: theme.danger, fontSize: 12 }}>Retirer</Text>
+                            </Pressable>
+                          </View>
+                        ))}
+                      </View>
+                    )}
+                  </View>
                 )}
+                <View style={styles.linkButtonsRow}>
+                  {!linkedLocal && (
+                    <Pressable
+                      onPress={() => !isRetrieving && void handleRetrieveRemote(r)}
+                      style={[styles.syncButton, { backgroundColor: theme.accent, opacity: isRetrieving ? 0.6 : 1 }]}
+                    >
+                      {isRetrieving ? (
+                        <View style={s.statusRow}>
+                          <ActivityIndicator size="small" color="#fff" />
+                          <Text style={s.buttonText}>Dépôt des fichiers…</Text>
+                        </View>
+                      ) : (
+                        <Text style={s.buttonText}>Connecter sur cet appareil…</Text>
+                      )}
+                    </Pressable>
+                  )}
+                  {!r.isOwner && (
+                    <Pressable
+                      disabled={isLeaving}
+                      onPress={() => void handleLeaveSharedVault(r)}
+                      style={[styles.syncButton, styles.linkSecondaryButton, { borderColor: theme.danger, opacity: isLeaving ? 0.6 : 1 }]}
+                    >
+                      <Text style={{ color: theme.danger, fontSize: 12 }}>
+                        {isLeaving ? 'Sortie…' : 'Quitter ce coffre partagé'}
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
               </View>
             );
-          })}
+                })}
+              </View>
+            ));
+          })()}
 
           {/* Création directe d'un coffre distant DANS LE COMPTE (v0.4.14) :
               le coffre est une donnée du compte, créé sans machine — vide au
@@ -854,6 +1079,7 @@ export function AccountSyncSection() {
                     <Text style={[styles.vaultPathText, { color: theme.textMuted }]}>
                       {result.summary.pushed} envoyée(s), {result.summary.pulled} reçue(s),{' '}
                       {result.summary.deleted} supprimée(s), {result.summary.conflicts} conflit(s)
+                      {result.summary.readOnlyBlockedPushes ? ` — ${result.summary.readOnlyBlockedPushes} envoi(s) bloqué(s) (lecture seule)` : ''}
                       {result.summary.errors.length > 0 ? ` — ${result.summary.errors.length} erreur(s)` : ''}
                     </Text>
                   )}
@@ -874,7 +1100,7 @@ export function AccountSyncSection() {
                             onPress={() => void handleConnectExisting(v, r.id)}
                             style={styles.remotePickerRow}
                           >
-                            <Text style={{ color: theme.text }}>☁️ {r.name}</Text>
+                            <Text style={{ color: theme.text }}>{r.isOwner ? '☁️' : '🤝'} {r.name}{!r.isOwner ? ` (Partagé · ${formatVaultRoleLabel(r.role)})` : ''}</Text>
                           </Pressable>
                         ))}
                       {(remoteVaults ?? []).length === 0 && (
@@ -1069,6 +1295,58 @@ const styles = StyleSheet.create({
   },
   noticeText: {
     fontSize: 12,
+  },
+  remoteGroup: {
+    gap: 4,
+  },
+  remoteGroupTitle: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 6,
+  },
+  remoteHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  sharedBadge: {
+    fontSize: 11,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  remoteActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    marginTop: 2,
+  },
+  sharePanel: {
+    gap: 8,
+    padding: 10,
+    marginTop: 4,
+    borderWidth: 1,
+    borderRadius: 8,
+  },
+  sharePanelTitle: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  rolePill: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  memberList: {
+    gap: 4,
+  },
+  memberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   remoteRow: {
     gap: 4,

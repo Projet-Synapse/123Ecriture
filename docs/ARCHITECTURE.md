@@ -568,7 +568,7 @@ bas) sur le projet Supabase partagé "Projet Synapse".
   (`stampCreatedByDevice` — condition `is null`, un re-lien depuis une autre
   machine n'écrase pas la provenance). La carte « Coffres distants »
   affiche « 🏠 provient de X » — demande de l'utilisatrice pour distinguer
-  les coffres créés depuis son PC portable (LORDI) de ceux créés ailleurs ;
+  les coffres créés depuis un PC portable de ceux créés ailleurs ;
   les coffres antérieurs au suivi ont été backfillés à la main (SQL).
 - **Synchronisation des suppressions** (v0.4.17) : l'état de référence
   `.123ecriture/sync-state.json` (dans le dossier du coffre, suit les
@@ -615,7 +615,7 @@ bas) sur le projet Supabase partagé "Projet Synapse".
   était un fichier normal : elle se synchronisait, et un appareil en
   retard la REPOUSSAIT comme contenu actif après une suppression —
   ressuscitant en boucle des fichiers supprimés (vécu : copies « (conflit
-  2026-09-18…) » revenues sur LORDI puis re-téléchargées partout ; 16 lignes
+  2026-09-18…) » revenues sur le poste secondaire puis re-téléchargées partout ; 16 lignes
   nettoyées à la main en base).
 - **Coffres = dossiers Obsidian + tâches enrichies** (v0.4.40) : les 5
   coffres de l'app POINTENT désormais directement sur
@@ -747,8 +747,8 @@ bas) sur le projet Supabase partagé "Projet Synapse".
   ☀️/🌙 séparées ont été retirées à la demande de l'utilisatrice.
 - **Personnalisation PAR COFFRE + règles UI** (v0.4.32) : l'apparence
   vit désormais dans `.123ecriture/appearance.json` DU COFFRE actif (dossier
-  caché, jamais synchronisé) — chaque coffre a la sienne (PROGRAMMATION ≠
-  DIVERS), chaîne de résolution coffre → global → défauts champ par champ.
+  caché, jamais synchronisé) — chaque coffre a la sienne (Coffre A ≠
+  Coffre B), chaîne de résolution coffre → global → défauts champ par champ.
   RÈGLES UI posées à la demande de l'utilisatrice (à respecter pour tout
   futur réglage) : (2) options multiples non numériques = boutons
   COLLAPSIBLES VERTICAUX (OptionCollapse) ; (3) réglages numériques =

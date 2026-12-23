@@ -29,8 +29,8 @@ import { SliderField } from './properties/SliderField';
 // Section « Personnalisation » de Paramètres — RÈGLES à respecter pour
 // TOUT futur réglage de cette carte :
 // 1. PAR COFFRE : tout ce qui suit s'applique au coffre ACTIF uniquement
-//    (fichier .123ecriture/appearance.json du coffre — PROGRAMMATION et
-//    DIVERS ont chacun leur apparence).
+//    (fichier .123ecriture/appearance.json du coffre — Coffre A et
+//    Coffre B ont chacun leur apparence).
 // 2. Options multiples non numériques → boutons COLLAPSIBLES VERTICAUX
 //    (OptionCollapse).
 // 3. Réglages numériques → CURSEURS (SliderField).
