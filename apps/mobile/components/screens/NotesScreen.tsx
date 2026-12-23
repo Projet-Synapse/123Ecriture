@@ -29,7 +29,7 @@ import {
 import { applyFormulas, formulaContext, readFormulas } from '../../lib/properties/formulas/dynamicProperties';
 import { vaultFormulasFor } from '../../lib/properties/formulas/vaultFormulaCache';
 import { applyAutoVaultFormulas, applyAutoVaultFormulasToContent } from '../../lib/properties/formulas/vaultFormulas';
-import { applyPathChange, isPathAffected, mergeRestoredOpenTabs, remapPath, tabScrollOffset, visibleOpenTabs } from '../../lib/notes/openTabs';
+import { applyPathChange, isPathAffected, mergeRestoredOpenTabs, tabScrollOffset, visibleOpenTabs } from '../../lib/notes/openTabs';
 import { aiLockMenuItem, normalizeLockedPaths } from '../../lib/ai/aiLock';
 import { normalizeAiGateway } from '../../lib/ai/aiPolicy';
 import { runAiTurn } from '../../lib/ai/aiChat';
@@ -50,7 +50,7 @@ import { notify, setToastActionHandler } from '../../lib/notify/notify';
 import { linksUpdatedMessage } from '../../lib/notify/notifyCore';
 import { noteTitlePlacement } from '../../lib/notes/noteTitle';
 import { EditorNoteTitle, type EditorNoteTitleHandle } from '../editors/EditorNoteTitle';
-import { isPathChanging, shouldWriteSave } from '../../lib/notes/saveGuard';
+import { isPathChanging } from '../../lib/notes/saveGuard';
 import type { FormattingResult, Selection } from '../../lib/editor/mdxFormatting';
 import { NOTES_TOOLBAR_ACTIONS, type ToolbarAction } from '../../lib/editor/notesToolbarActions';
 import { toolbarRoute, type EditorCommand } from '../../lib/editor/editorCommands';
@@ -82,10 +82,16 @@ import {
   computeAutoScrollDelta,
   isSameDragInsertion,
   applyOptimisticMove,
+  applyOptimisticRename,
   applyOptimisticReorder,
   resolveDragInsertion,
   type DragInsertion,
 } from '../../lib/explorer/dragDrop';
+import {
+  awaitWithTimeout,
+  canWriteOwnedSave,
+  remapActiveNoteBuffer,
+} from '../../lib/notes/activeNoteBuffer';
 import { createSequentialTaskQueue, runInBoundedBatches } from '../../lib/explorer/linkRewriteQueue';
 import {
   canHandleExplorerClipboardShortcut,
@@ -398,6 +404,14 @@ export function NotesScreen({
     treeRef.current = tree;
   }, [tree]);
   const [activeNote, setActiveNote] = useState<VaultEntry | null>(null);
+  // Note active, contenu courant et propriétaire du contenu tenus à jour
+  // ENSEMBLE de façon synchrone (voir lib/notes/activeNoteBuffer.ts) : évite
+  // tout décalage entre contentRef (immédiat) et activeNoteRef (autrefois
+  // mis à jour en useEffect après rendu), cause du mélange de contenu lors
+  // d'un renommage suivi d'un clic rapide sur une autre note.
+  const activeNoteRef = useRef<VaultEntry | null>(null);
+  const contentOwnerRef = useRef<string | null>(null);
+  const openNoteSeqRef = useRef(0);
   // APERÇU DE DOSSIER : quand un dossier est cliqué dans l'explorateur, son
   // chemin est mémorisé ici et la zone éditeur affiche FolderPreview au
   // lieu de l'éditeur de note. null = pas d'aperçu (une note est ouverte,
@@ -409,6 +423,7 @@ export function NotesScreen({
   const [noteHistory, setNoteHistory] = useState<string[]>([]);
   const navigatingBackRef = useRef(false);
   const [content, setContentState] = useState('');
+  const [status, setStatus] = useState<Status>('idle');
   // Contenu courant tenu à jour dans une ref : lue par la sauvegarde,
   // flushSave/openNote (sans les recréer à chaque frappe) et par les
   // éditeurs de propriétés. TOUJOURS à jour, même quand l'état React
@@ -419,9 +434,65 @@ export function NotesScreen({
   // première frappe (jamais pendant le rendu).
   const typingCommitRef = useRef<TypingCommitter | null>(null);
   useEffect(() => () => typingCommitRef.current?.cancel(), []);
-  // Remplacement du contenu (ouverture, conversion, propriétés…) : immédiat,
-  // et toute publication de frappe en attente est abandonnée.
+  // Ouverture atomique d'une note : activeNoteRef, contentRef et
+  // contentOwnerRef basculent dans le même tour synchrone.
+  const setActiveNoteAndContent = useCallback((note: VaultEntry, text: string) => {
+    typingCommitRef.current?.cancel();
+    activeNoteRef.current = note;
+    contentRef.current = text;
+    contentOwnerRef.current = note.relPath;
+    setActiveNote(note);
+    setContentState(text);
+  }, []);
+  // Fermeture atomique de l'éditeur (changement de coffre, suppression,
+  // fermeture du dernier onglet…).
+  const clearActiveNoteAndContent = useCallback(() => {
+    typingCommitRef.current?.cancel();
+    activeNoteRef.current = null;
+    contentRef.current = '';
+    contentOwnerRef.current = null;
+    setActiveNote(null);
+    setContentState('');
+  }, []);
+  // Suivi atomique d'un renommage ou déplacement sur la note active (ou un
+  // dossier parent qui la contient) : met à jour activeNoteRef, contentOwnerRef
+  // et synchronise immédiatement l'état React `content` (utile si l'éditeur
+  // est remonté via sa clé `relPath`).
+  const remapActiveNoteAtomic = useCallback(
+    (oldRelPath: string, newRelPath: string, newName?: string) => {
+      const current = {
+        note: activeNoteRef.current,
+        content: contentRef.current,
+        ownerPath: contentOwnerRef.current,
+      };
+      const { buffer, changed, closed } = remapActiveNoteBuffer(current, oldRelPath, newRelPath, newName);
+      if (!changed) return;
+      typingCommitRef.current?.cancel();
+      activeNoteRef.current = buffer.note;
+      contentRef.current = buffer.content;
+      contentOwnerRef.current = buffer.ownerPath;
+      setActiveNote(buffer.note);
+      setContentState(buffer.content);
+      if (closed) setStatus('idle');
+    },
+    [],
+  );
+  // Écriture du tampon en mémoire conditionnée au propriétaire : ignore toute
+  // mise à jour asynchrone tardive visant une note déjà quittée.
+  const setOwnedContent = useCallback((targetPath: string, text: string): boolean => {
+    if (activeNoteRef.current?.relPath !== targetPath || contentOwnerRef.current !== targetPath) {
+      return false;
+    }
+    typingCommitRef.current?.cancel();
+    contentRef.current = text;
+    setContentState(text);
+    return true;
+  }, []);
+  // Remplacement du contenu de la note active (propriétés, formatage, pièce
+  // jointe…) : immédiat, vérifie que le tampon appartient bien à la note active.
   const setContent = useCallback((text: string) => {
+    const active = activeNoteRef.current;
+    if (!active || contentOwnerRef.current !== active.relPath) return;
     typingCommitRef.current?.cancel();
     contentRef.current = text;
     setContentState(text);
@@ -432,13 +503,20 @@ export function NotesScreen({
   useEffect(() => {
     if (!activeNote) return;
     const relPath = activeNote.relPath;
-    const timer = setTimeout(() => vaultLinkIndex.updateFromContent(relPath, contentRef.current), LINK_INDEX_EDIT_DELAY_MS);
+    const timer = setTimeout(() => {
+      if (activeNoteRef.current?.relPath === relPath && contentOwnerRef.current === relPath) {
+        vaultLinkIndex.updateFromContent(relPath, contentRef.current);
+      }
+    }, LINK_INDEX_EDIT_DELAY_MS);
     return () => clearTimeout(timer);
   }, [activeNote, content]);
   // Frappe dans l'éditeur : ref immédiate ; état React publié après une
   // courte pause sur desktop/web, tout de suite sur Android (éditeur en
   // WebView, fil séparé : le re-rendu n'y freine pas la frappe).
   const typeContent = useCallback((text: string) => {
+    const active = activeNoteRef.current;
+    if (!active || contentOwnerRef.current !== active.relPath) return;
+    const ownerAtEdit = active.relPath;
     contentRef.current = text;
     if (Platform.OS !== 'web') {
       typingCommitRef.current?.cancel();
@@ -449,13 +527,18 @@ export function NotesScreen({
       typingCommitRef.current = createTypingCommitter({
         delayMs: 250,
         maxWaitMs: 1000,
-        commit: () => setContentState(contentRef.current),
+        commit: () => {
+          if (activeNoteRef.current?.relPath === contentOwnerRef.current) {
+            setContentState(contentRef.current);
+          }
+        },
       });
     }
-    typingCommitRef.current.schedule();
+    if (contentOwnerRef.current === ownerAtEdit) {
+      typingCommitRef.current.schedule();
+    }
   }, []);
   const getContent = useCallback(() => contentRef.current, []);
-  const [status, setStatus] = useState<Status>('idle');
   const [viewMode, setViewMode] = useState<ViewMode>(preferences.editorDefaultMode);
   // Sur natif, l'éditeur CodeMirror est du pur DOM (crash au montage) :
   // Source et Intermédiaire passent par le MÊME éditeur web que le desktop
@@ -637,14 +720,7 @@ export function NotesScreen({
   // avant de déplacer le fichier.
   const changingPathsRef = useRef<Set<string>>(new Set());
   const saveInFlightRef = useRef<Promise<void> | null>(null);
-  // Note active tenue à jour dans une ref, même rôle que `contentRef`
-  // ci-dessous : flusher l'autosave en attente au changement de note
-  // (openNote) sans dépendre du state `activeNote` d'une closure créée à un
-  // rendu antérieur.
-  const activeNoteRef = useRef<VaultEntry | null>(activeNote);
-  useEffect(() => {
-    activeNoteRef.current = activeNote;
-  }, [activeNote]);
+  // (activeNoteRef & contentOwnerRef : déclarées avec l'état `activeNote` plus haut, mises à jour de façon synchrone.)
   // Contenu courant tenu à jour dans une ref (plutôt qu'ajouté aux deps de
   // flushSave/openNote) : sinon elles changeraient d'identité à chaque
   // frappe, ce qui réenregistrerait l'écouteur clavier global à chaque
@@ -879,10 +955,7 @@ export function NotesScreen({
     collapsedPublishRef.current = seededFromMemory;
     userCollapsedRef.current = new Set();
      
-    setActiveNote(null);
-     
-    setContent('');
-     
+    clearActiveNoteAndContent();
     setStatus('idle');
     let cancelled = false;
     void (async () => {
@@ -1053,26 +1126,24 @@ export function NotesScreen({
   const readNoteLive = useCallback(
     async (relPath: string): Promise<string> => {
       if (!vault) throw new Error('coffre indisponible');
-      return activeNoteRef.current?.relPath === relPath ? contentRef.current : vault.readNote(relPath);
+      const isOwned = activeNoteRef.current?.relPath === relPath && contentOwnerRef.current === relPath;
+      return isOwned ? contentRef.current : vault.readNote(relPath);
     },
     [vault],
   );
   const rewriteNoteForMentions = useCallback(
     async (relPath: string, transform: (source: string) => { content: string; count: number } | null): Promise<number> => {
       if (!vault) throw new Error('coffre indisponible');
-      const isActive = activeNoteRef.current?.relPath === relPath;
-      const source = isActive ? contentRef.current : await vault.readNote(relPath);
+      const isOwned = activeNoteRef.current?.relPath === relPath && contentOwnerRef.current === relPath;
+      const source = isOwned ? contentRef.current : await vault.readNote(relPath);
       const result = transform(source);
       if (!result || result.count === 0 || result.content === source) return 0;
-      if (isActive) {
-        contentRef.current = result.content;
-        setContent(result.content);
-      }
+      setOwnedContent(relPath, result.content);
       await vault.writeNote(relPath, result.content);
       vaultLinkIndex.updateFromContent(relPath, result.content);
       return result.count;
     },
-    [setContent, vault],
+    [setOwnedContent, vault],
   );
 
   const refreshOccurrences = useCallback(async () => {
@@ -1216,26 +1287,34 @@ export function NotesScreen({
   const openNote = useCallback(
     async (node: VaultNoteNode) => {
       if (!vault) return;
+      const openSeq = ++openNoteSeqRef.current;
       try {
         // Sauvegarde débouncée en attente de la note QUITTÉE : flush AVANT
-        // le changement. Le timer du debounce garde sa closure (le contenu
-        // serait de toute façon écrit au bon relPath), mais ses
-        // setStatus/refreshTree tardifs s'appliquaient à la NOUVELLE note
-        // déjà affichée — et fermer l'app dans la fenêtre des 600 ms
-        // perdait la frappe. Pas de refreshTree ici : best-effort, le
-        // prochain enregistrement rafraîchira l'arbre.
+        // le changement, uniquement si le tampon en mémoire appartient bien à
+        // cette note (contentOwnerRef) et qu'elle n'est pas en cours de renommage.
         if (saveTimer.current && activeNoteRef.current && activeNoteRef.current.relPath !== node.relPath) {
           clearTimeout(saveTimer.current);
           saveTimer.current = null;
           const leftNote = activeNoteRef.current;
-          void materializeTimestamps(leftNote.relPath, contentRef.current, leftNote.kind)
-            .then((finalText) => {
-              noteOwnEdit(leftNote.relPath);
-              return vault.writeNote(leftNote.relPath, finalText);
+          const leftContent = contentRef.current;
+          if (
+            canWriteOwnedSave({
+              targetPath: leftNote.relPath,
+              activePath: leftNote.relPath,
+              ownerPath: contentOwnerRef.current,
+              changing: changingPathsRef.current,
             })
-            .catch((error) => {
-              console.error('[vault] échec de la sauvegarde différée au changement de note :', error);
-            });
+          ) {
+            void materializeTimestamps(leftNote.relPath, leftContent, leftNote.kind)
+              .then((finalText) => {
+                if (isPathChanging(leftNote.relPath, changingPathsRef.current)) return;
+                noteOwnEdit(leftNote.relPath);
+                return vault.writeNote(leftNote.relPath, finalText);
+              })
+              .catch((error) => {
+                console.error('[vault] échec de la sauvegarde différée au changement de note :', error);
+              });
+          }
         }
         const leftRelPath = activeNoteRef.current?.relPath ?? null;
         let text = await vault.readNote(node.relPath);
@@ -1280,12 +1359,15 @@ export function NotesScreen({
             console.error('[properties] échec des fonctions du coffre à l’ouverture :', error);
           }
         }
+        // Une autre ouverture (ou un changement de coffre) a eu lieu pendant
+        // la lecture disque : abandonner ce résultat périmé pour ne pas
+        // écraser la sélection plus récente.
+        if (openSeq !== openNoteSeqRef.current) return;
         savedFrontmatterRef.current.set(node.relPath, parseFrontmatter(text).data);
         if (navigatingBackRef.current) navigatingBackRef.current = false;
         else setNoteHistory((history) => pushNoteHistory(history, leftRelPath, node.relPath));
-        setActiveNote(node);
         setPreviewFolderRelPath(null);
-        setContent(text);
+        setActiveNoteAndContent(node, text);
         setStatus('idle');
         // Paramètres → Éditeur → "Mode d'édition par défaut" : chaque note
         // rouverte repart de ce mode plutôt que de garder celui de la note
@@ -1310,7 +1392,7 @@ export function NotesScreen({
         setStatus('error');
       }
     },
-    [vault, vaultPath, setContent, preferences.editorDefaultMode, materializeTimestamps, applyOpenTabs],
+    [vault, vaultPath, setActiveNoteAndContent, preferences.editorDefaultMode, materializeTimestamps, applyOpenTabs],
   );
 
 
@@ -1338,18 +1420,23 @@ export function NotesScreen({
       }
       // Dernier onglet, ou voisin introuvable entre-temps : flush de la
       // note quittée puis éditeur vide ("Sélectionne ou crée une note").
-      if (saveTimer.current && activeNoteRef.current) {
+      if (
+        saveTimer.current &&
+        activeNoteRef.current?.relPath === relPath &&
+        contentOwnerRef.current === relPath &&
+        !isPathChanging(relPath, changingPathsRef.current)
+      ) {
         clearTimeout(saveTimer.current);
         saveTimer.current = null;
-        void vault?.writeNote(relPath, contentRef.current).catch((error) => {
+        const textToFlush = contentRef.current;
+        void vault?.writeNote(relPath, textToFlush).catch((error) => {
           console.error('[vault] échec de la sauvegarde différée à la fermeture du dernier onglet :', error);
         });
       }
-      setActiveNote(null);
-      setContent('');
+      clearActiveNoteAndContent();
       setStatus('idle');
     },
-    [applyOpenTabs, openNote, setContent, tree, vault],
+    [applyOpenTabs, openNote, clearActiveNoteAndContent, tree, vault],
   );
 
   // Ctrl+Tab / Ctrl+Shift+Tab : onglet suivant/précédent, en boucle
@@ -1721,7 +1808,11 @@ export function NotesScreen({
 
 //////// 4. Renommage, déplacement, chemin et suppression //////////////////
 
+  // Empêche `onBlur` de soumettre un renommage qui vient d'être annulé par Échap.
+  const renameCancelledRef = useRef(false);
+
   const startRename = useCallback((node: VaultTreeNode) => {
+    renameCancelledRef.current = false;
     setRenamingRelPath(node.relPath);
     setRenamingValue(node.name);
   }, []);
@@ -1739,6 +1830,7 @@ export function NotesScreen({
   }, [activeNote, explorerHidden, startRename]);
 
   const cancelRename = useCallback(() => {
+    renameCancelledRef.current = true;
     setRenamingRelPath(null);
     setRenamingValue('');
   }, []);
@@ -1750,17 +1842,30 @@ export function NotesScreen({
   // fichier, rien ne se perd), et une écriture déjà lancée est attendue.
   // Sans cela, une sauvegarde arrivée après le déplacement RECRÉAIT
   // l'ancien fichier (conversion .md → .mdx : les deux fichiers).
+  const SAVE_IN_FLIGHT_TIMEOUT_MS = 5_000;
+
   const withPathChange = useCallback(
     async <T,>(relPaths: string[], operation: () => Promise<T>): Promise<T> => {
       for (const relPath of relPaths) changingPathsRef.current.add(relPath);
       try {
         const active = activeNoteRef.current;
-        if (vault && active && saveTimer.current && isPathChanging(active.relPath, new Set(relPaths))) {
+        if (
+          vault &&
+          active &&
+          saveTimer.current &&
+          contentOwnerRef.current === active.relPath &&
+          isPathChanging(active.relPath, new Set(relPaths))
+        ) {
           clearTimeout(saveTimer.current);
           saveTimer.current = null;
           await vault.writeNote(active.relPath, contentRef.current);
         }
-        if (saveInFlightRef.current) await saveInFlightRef.current;
+        if (saveInFlightRef.current) {
+          const outcome = await awaitWithTimeout(saveInFlightRef.current, SAVE_IN_FLIGHT_TIMEOUT_MS);
+          if (outcome === 'timeout') {
+            console.warn('[vault] sauvegarde en cours trop longue (> 5 s), poursuite du changement de chemin');
+          }
+        }
         return await operation();
       } finally {
         for (const relPath of relPaths) changingPathsRef.current.delete(relPath);
@@ -1774,41 +1879,50 @@ export function NotesScreen({
   // nom partagée, lib/notes/renameTarget.ts) ; ici, une seule fois pour
   // toutes les plateformes, le contenu est converti (frontmatter intact).
   // Note ouverte : on convertit le texte de l'ÉDITEUR (frappes pas encore
-  // sauvegardées comprises) et on le réinjecte, sinon l'autosauvegarde
-  // réécrirait l'ancien format par-dessus.
+  // sauvegardées comprises) uniquement si contentOwnerRef correspond, sinon
+  // on lit le disque.
   const convertRenamedNote = useCallback(
     async (oldRelPath: string, newRelPath: string) => {
       if (!vault) return;
       const conversion = formatConversionBetween(oldRelPath, newRelPath);
       if (!conversion) return;
-      const isActive = activeNoteRef.current?.relPath === oldRelPath || activeNoteRef.current?.relPath === newRelPath;
-      const source = isActive ? contentRef.current : await vault.readNote(newRelPath);
+      const activePath = activeNoteRef.current?.relPath;
+      const ownerPath = contentOwnerRef.current;
+      const isOwned =
+        (activePath === oldRelPath || activePath === newRelPath) &&
+        (ownerPath === oldRelPath || ownerPath === newRelPath);
+      const source = isOwned ? contentRef.current : await vault.readNote(newRelPath);
       const converted = convertNoteFormat(source, conversion);
-      if (isActive) {
+      const stillOwnedPath =
+        activeNoteRef.current?.relPath === newRelPath && contentOwnerRef.current === newRelPath
+          ? newRelPath
+          : activeNoteRef.current?.relPath === oldRelPath && contentOwnerRef.current === oldRelPath
+            ? oldRelPath
+            : null;
+      if (stillOwnedPath) {
         if (saveTimer.current) clearTimeout(saveTimer.current);
-        contentRef.current = converted;
-        setContent(converted);
+        setOwnedContent(stillOwnedPath, converted);
       }
-      if (isActive || converted !== source) await vault.writeNote(newRelPath, converted);
+      if (isOwned || converted !== source) await vault.writeNote(newRelPath, converted);
     },
-    [setContent, vault],
+    [setOwnedContent, vault],
   );
 
   // Liens internes mis à jour dans tout le coffre (comme Obsidian, voir
-  // lib/notes/linkRewrite.ts) : à appeler APRÈS le déplacement, AVANT
-  // refreshTree (treeRef décrit encore le coffre d'avant). Seuls les
-  // fichiers dont le contenu change sont réécrits — écritures normales,
-  // synchronisées comme une frappe ; aucune suppression, aucune création.
-  // La note ouverte est mise à jour dans l'ÉDITEUR (frappes non encore
-  // sauvegardées comprises), sinon l'autosauvegarde écraserait les liens.
+  // lib/notes/linkRewrite.ts) : exécuté en arrière-plan via la file FIFO
+  // `linkRewriteQueueRef` (jamais bloquant pour l'UI). Seuls les fichiers
+  // dont le contenu change sont réécrits — écritures normales, synchronisées
+  // comme une frappe. Avant toute lecture/écriture du tampon mémoire, vérifie
+  // `contentOwnerRef` (et re-vérifie après chaque `await`) pour ne jamais
+  // mélanger deux notes si l'utilisateur change de note pendant la passe.
   const linkRewriteQueueRef = useRef(createSequentialTaskQueue());
 
   const updateLinksAfterRename = useCallback(
     async (
       oldRelPath: string,
       newRelPath: string,
-      // Lot (déplacement groupé) : liste tenue à jour par l'appelant entre
-      // deux déplacements, l'arbre n'étant rafraîchi qu'à la fin.
+      // Lot (déplacement groupé) ou renommage optimiste : liste capturée AVANT
+      // la mutation de l'arbre.
       knownFiles?: string[],
       // Lot : propriétés « Chemin » lues une fois par l'appelant.
       knownPathProperties?: string[],
@@ -1835,10 +1949,22 @@ export function NotesScreen({
         if (!kind) return;
         const after = renamedPath(before, ctx) ?? before;
         const movedItself = after !== before;
-        const active = activeNoteRef.current;
-        const isActive = active?.relPath === after || active?.relPath === before;
+        const ownedPathNow = (): string | null => {
+          const cur = activeNoteRef.current?.relPath;
+          const own = contentOwnerRef.current;
+          if (!cur || cur !== own) return null;
+          if (cur === after || cur === before) return cur;
+          return null;
+        };
         try {
-          const source = isActive ? contentRef.current : await vault.readNote(after);
+          const readOwned = ownedPathNow();
+          let source = readOwned ? contentRef.current : await vault.readNote(after);
+          // Si l'utilisateur a ouvert cette note pendant la lecture disque,
+          // repartir de son tampon vivant plutôt que d'écraser ses frappes.
+          const ownedAfterRead = ownedPathNow();
+          if (!readOwned && ownedAfterRead) {
+            source = contentRef.current;
+          }
           // Filtre rapide : sans le nom renommé dans le texte (et sans
           // déplacement de la note elle-même), aucun lien ne peut changer.
           const haystack = source.normalize('NFC').toLowerCase();
@@ -1848,11 +1974,9 @@ export function NotesScreen({
               ? { ...rewriteCanvasLinks(source, ctx), properties: 0 }
               : rewriteNoteLinks(source, before, ctx, { pathProperties });
           if (result.count === 0 || result.content === source) return;
-          const currentActive = activeNoteRef.current;
-          const stillActive = currentActive?.relPath === after || currentActive?.relPath === before;
-          if (stillActive) {
-            contentRef.current = result.content;
-            setContent(result.content);
+          const ownedBeforeWrite = ownedPathNow();
+          if (ownedBeforeWrite) {
+            setOwnedContent(ownedBeforeWrite, result.content);
           }
           await vault.writeNote(after, result.content);
           total.links += result.count;
@@ -1876,37 +2000,18 @@ export function NotesScreen({
       }
       return total;
     },
-    [setContent, vault],
+    [setOwnedContent, vault],
   );
 
-  // Suites communes d'un renommage réussi : onglets, note active, favoris,
-  // conversion de format, liens internes, arbre (et donc index de recherche).
+  // Suites rapides d'un renommage réussi : onglets, verrous IA, tâches, note
+  // active (y compris si un dossier parent est renommé), favoris et éventuelle
+  // conversion .md ⇄ .mdx. La réécriture des liens dans tout le coffre est
+  // mise en file d'arrière-plan (`linkRewriteQueueRef`) par l'appelant pour
+  // ne jamais figer l'interface.
   const applyRenameResult = useCallback(
     async (oldRelPath: string, result: { relPath: string; name: string }) => {
       updateOpenTabsAfterPathChange(oldRelPath, result.relPath);
-      // Tout de suite (sans attendre le rendu) : une sauvegarde programmée
-      // pour l'ancien chemin voit qu'il n'est plus celui de la note ouverte.
-      const opened = activeNoteRef.current;
-      if (opened?.relPath === oldRelPath) {
-        activeNoteRef.current = { ...opened, relPath: result.relPath, name: result.name };
-      }
-      setActiveNote((current) => {
-        if (!current) return current;
-        if (current.relPath === oldRelPath) {
-          // La note ouverte est exactement l'élément renommé : on continue
-          // à l'éditer sous son nouveau nom plutôt que de fermer l'éditeur.
-          return { ...current, relPath: result.relPath, name: result.name };
-        }
-        if (isPathAffected(current.relPath, oldRelPath)) {
-          // Un dossier PARENT de la note ouverte a été renommé : le
-          // relPath de la note change en cascade, mais on ne le connaît
-          // pas précisément ici — on ferme plutôt que de risquer d'écrire
-          // sur un chemin périmé. Il suffit de recliquer la note.
-          setContent('');
-          return null;
-        }
-        return current;
-      });
+      remapActiveNoteAtomic(oldRelPath, result.relPath, result.name);
       void remapFavoritesAfterRename(oldRelPath, result.relPath);
       try {
         await convertRenamedNote(oldRelPath, result.relPath);
@@ -1921,28 +2026,54 @@ export function NotesScreen({
           message: `La conversion de format a échoué : ${errorMessage(error)}`,
         });
       }
-      await updateLinksAfterRename(oldRelPath, result.relPath);
-      await refreshTree();
     },
-    [updateOpenTabsAfterPathChange, remapFavoritesAfterRename, updateLinksAfterRename, refreshTree, setContent, convertRenamedNote],
+    [updateOpenTabsAfterPathChange, remapActiveNoteAtomic, remapFavoritesAfterRename, convertRenamedNote],
   );
 
-  // Renommage effectif d'une note ou d'un dossier + suites communes
-  // (onglets, note active, favoris, conversion .md ⇄ .mdx, liens internes,
-  // arbre). Renvoie l'erreur au lieu de l'afficher : chaque point d'entrée
-  // (explorateur, titre de l'éditeur) choisit comment la présenter.
+  // Renommage optimiste immédiat sur l'arbre (+ rollback en cas d'erreur),
+  // puis réécriture des liens en arrière-plan via `linkRewriteQueueRef`
+  // (exactement comme `performMove`) : plus aucun gel de l'explorateur ni
+  // de l'éditeur.
   const renameEntry = useCallback(
     async (
       relPath: string,
       value: string,
     ): Promise<{ ok: true; result: { relPath: string; name: string } } | { ok: false; error: unknown }> => {
       if (!vault) return { ok: false, error: new Error('Aucun coffre ouvert.') };
+      const prevTree = treeRef.current;
+      const filesBefore = flattenNotes(prevTree).map((n) => n.relPath);
+      const isFolder = findNodeByPath(prevTree, relPath)?.type === 'folder';
+      const prevActive = activeNoteRef.current;
+      const prevOwner = contentOwnerRef.current;
+
+      const optimistic = applyOptimisticRename(prevTree, relPath, value);
+      let optimisticActivePath: string | null = null;
+      if (optimistic) {
+        treeRef.current = optimistic.tree;
+        setTree(optimistic.tree);
+        if (prevActive && isPathAffected(prevActive.relPath, relPath)) {
+          remapActiveNoteAtomic(relPath, optimistic.renamedRelPath, optimistic.renamedName);
+          optimisticActivePath = activeNoteRef.current?.relPath ?? null;
+        }
+      }
+
       try {
         let renamed: { relPath: string; name: string } = { relPath, name: value };
+        const changingPaths = optimistic ? [relPath, optimistic.renamedRelPath] : [relPath];
         const run = () =>
-          withPathChange([relPath], async () => {
+          withPathChange(changingPaths, async () => {
             const result = await vault.rename(relPath, value);
             renamed = result;
+            // Si la note active avait déjà été basculée de façon optimiste
+            // vers un chemin différent du résultat réel, on la réconcilie.
+            if (
+              optimistic &&
+              optimisticActivePath !== null &&
+              activeNoteRef.current?.relPath === optimisticActivePath &&
+              result.relPath !== optimistic.renamedRelPath
+            ) {
+              remapActiveNoteAtomic(optimistic.renamedRelPath, result.relPath, result.name);
+            }
             await applyRenameResult(relPath, result);
           });
         // Changement de format : exclusif avec la synchro — le déplacement ET
@@ -1951,15 +2082,52 @@ export function NotesScreen({
         // Renommage simple : inchangé (pas d'attente d'un cycle en cours).
         if (willConvertFormat(relPath, value)) await syncStatus.runSyncExclusive(run);
         else await run();
+
+        if (!optimistic || renamed.relPath !== optimistic.renamedRelPath) {
+          await refreshTree();
+        } else {
+          void refreshTree();
+        }
+
+        const finalResult = renamed;
+        void linkRewriteQueueRef.current.enqueue(() =>
+          updateLinksAfterRename(relPath, finalResult.relPath, filesBefore, undefined, {
+            isFolder,
+            silentToast: false,
+          }),
+        );
+
         return { ok: true, result: renamed };
       } catch (error) {
+        if (optimistic) {
+          treeRef.current = prevTree;
+          setTree(prevTree);
+          if (optimisticActivePath !== null && activeNoteRef.current?.relPath === optimisticActivePath) {
+            activeNoteRef.current = prevActive;
+            contentOwnerRef.current = prevOwner;
+            setActiveNote(prevActive);
+          }
+        }
         return { ok: false, error };
       }
     },
-    [vault, syncStatus, applyRenameResult, withPathChange],
+    [
+      vault,
+      syncStatus,
+      applyRenameResult,
+      withPathChange,
+      remapActiveNoteAtomic,
+      refreshTree,
+      setTree,
+      updateLinksAfterRename,
+    ],
   );
 
   const submitRename = useCallback(async () => {
+    if (renameCancelledRef.current) {
+      renameCancelledRef.current = false;
+      return;
+    }
     if (!vault || !renamingRelPath) return;
     const relPath = renamingRelPath;
     const value = renamingValue;
@@ -2022,6 +2190,7 @@ export function NotesScreen({
       const filesBefore = flattenNotes(prevTree).map((n) => n.relPath);
       const isFolder = node.type === 'folder';
       const prevActive = activeNoteRef.current;
+      const prevOwner = contentOwnerRef.current;
 
       const optimistic = applyOptimisticMove(prevTree, node.relPath, destinationRelPath);
       let optimisticActivePath: string | null = null;
@@ -2029,37 +2198,25 @@ export function NotesScreen({
         treeRef.current = optimistic.tree;
         setTree(optimistic.tree);
         if (prevActive && isPathAffected(prevActive.relPath, node.relPath)) {
-          const nextActivePath = remapPath(prevActive.relPath, node.relPath, optimistic.movedRelPath);
-          if (nextActivePath) {
-            optimisticActivePath = nextActivePath;
-            const nextActive = { ...prevActive, relPath: nextActivePath };
-            activeNoteRef.current = nextActive;
-            setActiveNote(nextActive);
-          }
+          remapActiveNoteAtomic(node.relPath, optimistic.movedRelPath);
+          optimisticActivePath = activeNoteRef.current?.relPath ?? null;
         }
       }
 
       try {
-        const result = await withPathChange([node.relPath], () => vault.move(node.relPath, destinationRelPath));
+        const changingPaths = optimistic ? [node.relPath, optimistic.movedRelPath] : [node.relPath];
+        const result = await withPathChange(changingPaths, () => vault.move(node.relPath, destinationRelPath));
         const opened = activeNoteRef.current;
         if (opened) {
           const isTrackedOptimistic = optimisticActivePath !== null && opened.relPath === optimisticActivePath;
-          const originalActivePath = isTrackedOptimistic && prevActive ? prevActive.relPath : opened.relPath;
-          if (originalActivePath === node.relPath) {
-            const updated = { ...opened, relPath: result.relPath, name: result.name };
-            activeNoteRef.current = updated;
-            setActiveNote(updated);
-          } else if (isPathAffected(originalActivePath, node.relPath)) {
-            const remapped = remapPath(originalActivePath, node.relPath, result.relPath);
-            if (remapped) {
-              const updated = { ...opened, relPath: remapped };
-              activeNoteRef.current = updated;
-              setActiveNote(updated);
-            } else {
-              activeNoteRef.current = null;
-              setContent('');
-              setActiveNote(null);
+          if (isTrackedOptimistic && optimistic) {
+            if (result.relPath !== optimistic.movedRelPath) {
+              remapActiveNoteAtomic(optimistic.movedRelPath, result.relPath, result.name);
+            } else if (opened.relPath === result.relPath && opened.name !== result.name) {
+              remapActiveNoteAtomic(result.relPath, result.relPath, result.name);
             }
+          } else {
+            remapActiveNoteAtomic(node.relPath, result.relPath, result.name);
           }
         }
         updateOpenTabsAfterPathChange(node.relPath, result.relPath);
@@ -2082,6 +2239,7 @@ export function NotesScreen({
           setTree(prevTree);
           if (optimisticActivePath !== null && activeNoteRef.current?.relPath === optimisticActivePath) {
             activeNoteRef.current = prevActive;
+            contentOwnerRef.current = prevOwner;
             setActiveNote(prevActive);
           }
         }
@@ -2090,7 +2248,7 @@ export function NotesScreen({
         void refreshTree();
       }
     },
-    [vault, withPathChange, updateOpenTabsAfterPathChange, updateLinksAfterRename, refreshTree, setTree, setContent],
+    [vault, withPathChange, remapActiveNoteAtomic, updateOpenTabsAfterPathChange, updateLinksAfterRename, refreshTree, setTree],
   );
 
   // Rangement suggéré des supertags (Propriétés) : sur CLIC seulement. Crée
@@ -2142,20 +2300,15 @@ export function NotesScreen({
           return next ? { ...prev, clipboard: next } : null;
         });
         updateOpenTabsAfterPathChange(node.relPath, null);
-        setActiveNote((current) => {
-          if (!current) return current;
-          if (isPathAffected(current.relPath, node.relPath)) {
-            setContent('');
-            return null;
-          }
-          return current;
-        });
+        if (activeNoteRef.current && isPathAffected(activeNoteRef.current.relPath, node.relPath)) {
+          clearActiveNoteAndContent();
+        }
         await refreshTree();
       } catch (error) {
         console.error('[vault] échec de la suppression :', error);
       }
     },
-    [vault, syncStatus, updateOpenTabsAfterPathChange, refreshTree, setContent],
+    [vault, syncStatus, updateOpenTabsAfterPathChange, clearActiveNoteAndContent, refreshTree],
   );
 
   // "Dupliquer" (menu contextuel) — copie DANS LE MÊME dossier (voir
@@ -2192,18 +2345,27 @@ export function NotesScreen({
     async (newRelPath: string) => {
       if (!vault || !editingPathNode) return;
       const node = editingPathNode;
+      const filesBefore = flattenNotes(treeRef.current).map((n) => n.relPath);
+      const isFolder = node.type === 'folder';
       try {
+        let movedResult: { relPath: string; name: string } | null = null;
         await syncStatus.runSyncExclusive(() => withPathChange([node.relPath], async () => {
           const result = await vault.setPath(node.relPath, newRelPath);
-          // Onglets, note active, favoris, conversion .md ⇄ .mdx, arbre :
-          // mêmes suites qu'un renommage depuis l'explorateur.
-          // On ne ferme la boîte QU'APRÈS ces suites : si on la fermait
-          // juste après setPath, un échec plus loin laissait l'explorateur
-          // inchangé, sans message (« il ne s'est rien passé »).
+          movedResult = result;
           await applyRenameResult(node.relPath, result);
           setEditingPathNode(null);
           setEditPathError(null);
         }));
+        await refreshTree();
+        if (movedResult) {
+          const finalResult: { relPath: string; name: string } = movedResult;
+          void linkRewriteQueueRef.current.enqueue(() =>
+            updateLinksAfterRename(node.relPath, finalResult.relPath, filesBefore, undefined, {
+              isFolder,
+              silentToast: false,
+            }),
+          );
+        }
       } catch (error) {
         console.error('[vault] échec de la modification du chemin :', error);
         setEditPathError(errorMessage(error));
@@ -2211,7 +2373,7 @@ export function NotesScreen({
         await refreshTree();
       }
     },
-    [vault, syncStatus, editingPathNode, applyRenameResult, withPathChange, refreshTree],
+    [vault, syncStatus, editingPathNode, applyRenameResult, withPathChange, refreshTree, updateLinksAfterRename],
   );
 
   const toggleCollapse = useCallback(
@@ -2900,49 +3062,39 @@ export function NotesScreen({
 
   const scheduleSave = useCallback(
     () => {
-      if (!vault || !activeNote) return;
+      const scheduledNote = activeNoteRef.current;
+      if (!vault || !scheduledNote) return;
+      const targetRelPath = scheduledNote.relPath;
+      const targetKind = scheduledNote.kind;
       // PAS de setStatus('saving') ici : cette fonction tourne à CHAQUE
       // frappe, et un setState supplémentaire = un re-render complet de
-      // NotesScreen par caractère (l'app est déjà re-rendue par
-      // setContent). Le statut passe à "saving" dans le timer, au moment
-      // où l'écriture a réellement lieu.
+      // NotesScreen par caractère. Le statut passe à "saving" dans le timer.
       if (saveTimer.current) clearTimeout(saveTimer.current);
       saveTimer.current = setTimeout(() => {
         saveTimer.current = null;
         const run = (async () => {
           try {
             // La note a été quittée pendant les 600 ms (openNote a flushé
-            // elle-même) ou est en cours de renommage : abandonner plutôt
-            // que réécrire (ou recréer) l'ancien fichier.
+            // elle-même), son propriétaire ne correspond plus, ou elle est en
+            // cours de renommage : abandonner plutôt que mélanger/recréer.
             const writable = () =>
-              shouldWriteSave({
-                targetPath: activeNote.relPath,
+              canWriteOwnedSave({
+                targetPath: targetRelPath,
                 activePath: activeNoteRef.current?.relPath,
+                ownerPath: contentOwnerRef.current,
                 changing: changingPathsRef.current,
               });
             if (!writable()) return;
             setStatus('saving');
             // Texte lu au MOMENT de l'exécution (pas au schedule) : une
-            // frappe arrivée entre les deux doit être incluse — sinon la
-            // sauvegarde écrasait le disque avec une version périmée.
-            const finalText = await materializeTimestamps(activeNote.relPath, contentRef.current, activeNote.kind);
-            // PAS de setContent(finalText) : réinjecter le texte matérialisé
-            // remplacerait ENTIÈREMENT le contenu côté CodeMirror (mode
-            // Source : value=content) et écraserait les frappes arrivées
-            // pendant l'aller-retour. La matérialisation des dates va sur
-            // le DISQUE ; l'éditeur reste la source de l'affichage, les
-            // clés créées (created/modified) apparaissent à la réouverture.
-            // Revérifié APRÈS l'attente : un renommage a pu démarrer.
+            // frappe arrivée entre les deux doit être incluse.
+            const finalText = await materializeTimestamps(targetRelPath, contentRef.current, targetKind);
+            // Revérifié APRÈS l'attente : un renommage ou changement de note a
+            // pu démarrer pendant materializeTimestamps.
             if (!writable()) return;
-            noteOwnEdit(activeNote.relPath);
-            await vault.writeNote(activeNote.relPath, finalText);
+            noteOwnEdit(targetRelPath);
+            await vault.writeNote(targetRelPath, finalText);
             setStatus('saved');
-            // PAS de refreshTree() ici (contrairement à flushSave) : un
-            // simple edit ne change pas la structure du coffre, et un walk
-            // complet du coffre + re-render de l'explorateur après CHAQUE
-            // pause de frappe étranglait l'écriture (l'arbre est
-            // rafraîchi par les chemins qui changent réellement la
-            // structure : création, renommage, suppression, déplacement).
           } catch (error) {
             console.error('[vault] échec de sauvegarde :', error);
             setStatus('error');
@@ -2954,7 +3106,7 @@ export function NotesScreen({
         });
       }, AUTOSAVE_DELAY_MS);
     },
-    [vault, activeNote, materializeTimestamps],
+    [vault, materializeTimestamps],
   );
 
   // useCallback (pas une simple flèche) : dépendre de showEditorActionsMenu
@@ -3069,26 +3221,28 @@ export function NotesScreen({
   // déjà pour ne rien perdre, mais un raccourci "Enregistrer" qui attend
   // quand même 600ms avant d'écrire donnerait l'impression de ne rien faire.
   const flushSave = useCallback(() => {
-    if (!vault || !activeNote) return;
+    const currentNote = activeNoteRef.current;
+    if (!vault || !currentNote) return;
+    const targetRelPath = currentNote.relPath;
+    const targetKind = currentNote.kind;
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = null;
-    if (isPathChanging(activeNote.relPath, changingPathsRef.current)) return;
+    const writable = () =>
+      canWriteOwnedSave({
+        targetPath: targetRelPath,
+        activePath: activeNoteRef.current?.relPath,
+        ownerPath: contentOwnerRef.current,
+        changing: changingPathsRef.current,
+      });
+    if (!writable()) return;
     setStatus('saving');
     const run = (async () => {
       try {
-        // Mêmes garde-fous que scheduleSave : ne pas réécrire l'ancien
-        // fichier si la note a changé pendant l'aller-retour, et ne pas
-        // réinjecter le texte matérialisé dans l'éditeur (remplacement
-        // intégral CodeMirror = curseur déplacé, frappes écrasées).
-        if (activeNoteRef.current?.relPath !== activeNote.relPath) return;
-        const finalText = await materializeTimestamps(activeNote.relPath, contentRef.current, activeNote.kind);
-        if (
-          !shouldWriteSave({ targetPath: activeNote.relPath, activePath: activeNoteRef.current?.relPath, changing: changingPathsRef.current })
-        ) {
-          return;
-        }
-        noteOwnEdit(activeNote.relPath);
-        await vault.writeNote(activeNote.relPath, finalText);
+        if (!writable()) return;
+        const finalText = await materializeTimestamps(targetRelPath, contentRef.current, targetKind);
+        if (!writable()) return;
+        noteOwnEdit(targetRelPath);
+        await vault.writeNote(targetRelPath, finalText);
         setStatus('saved');
         await refreshTree();
       } catch (error) {
@@ -3100,7 +3254,7 @@ export function NotesScreen({
     void run.finally(() => {
       if (saveInFlightRef.current === run) saveInFlightRef.current = null;
     });
-  }, [vault, activeNote, refreshTree, materializeTimestamps]);
+  }, [vault, refreshTree, materializeTimestamps]);
 
   // Bouton/geste retour Android, dans l'ordre (lib/ui/backStack.ts) :
   // menus/panneaux → [section, App.tsx] → fichier précédent → explorateur
@@ -3243,7 +3397,7 @@ export function NotesScreen({
     if (Platform.OS !== 'web') return;
     const handleBeforeUnload = () => {
       const note = activeNoteRef.current;
-      if (!saveTimer.current || !note) return;
+      if (!saveTimer.current || !note || contentOwnerRef.current !== note.relPath) return;
       clearTimeout(saveTimer.current);
       saveTimer.current = null;
       void vault?.writeNote(note.relPath, contentRef.current).catch(() => undefined);
@@ -3761,10 +3915,7 @@ export function NotesScreen({
       for (const relPath of relPaths) {
         try {
           const result = await withPathChange([relPath], () => vault.move(relPath, destinationRelPath));
-          const opened = activeNoteRef.current;
-          if (opened?.relPath === relPath) {
-            activeNoteRef.current = { ...opened, relPath: result.relPath, name: result.name };
-          }
+          remapActiveNoteAtomic(relPath, result.relPath, result.name);
           const isFolder = findNodeByPath(treeRef.current, relPath)?.type === 'folder';
           const linkTotal = await updateLinksAfterRename(relPath, result.relPath, knownFiles, pathProperties);
           bulkTotal.links += linkTotal.links;
@@ -3772,17 +3923,6 @@ export function NotesScreen({
           bulkTotal.properties += linkTotal.properties;
           knownFiles = knownFiles.map((p) => renamedPath(p, { from: relPath, to: result.relPath, isFolder }) ?? p);
           updateOpenTabsAfterPathChange(relPath, result.relPath);
-          setActiveNote((current) => {
-            if (!current) return current;
-            if (current.relPath === relPath) {
-              return { ...current, relPath: result.relPath, name: result.name };
-            }
-            if (isPathAffected(current.relPath, relPath)) {
-              setContent('');
-              return null;
-            }
-            return current;
-          });
         } catch (error) {
           console.error('[vault] échec du déplacement groupé :', error);
         }
@@ -3793,7 +3933,7 @@ export function NotesScreen({
       }
       await refreshTree();
     },
-    [vault, selectedRelPaths, refreshTree, withPathChange, updateLinksAfterRename, updateOpenTabsAfterPathChange, setContent],
+    [vault, selectedRelPaths, refreshTree, withPathChange, remapActiveNoteAtomic, updateLinksAfterRename, updateOpenTabsAfterPathChange],
   );
 
   // "Supprimer" de la barre d'actions groupées — boucle sur `vault.delete`
@@ -3817,21 +3957,16 @@ export function NotesScreen({
           return next ? { ...prev, clipboard: next } : null;
         });
         updateOpenTabsAfterPathChange(relPath, null);
-        setActiveNote((current) => {
-          if (!current) return current;
-          if (isPathAffected(current.relPath, relPath)) {
-            setContent('');
-            return null;
-          }
-          return current;
-        });
+        if (activeNoteRef.current && isPathAffected(activeNoteRef.current.relPath, relPath)) {
+          clearActiveNoteAndContent();
+        }
       } catch (error) {
         console.error('[vault] échec de la suppression groupée :', error);
       }
     }
     setSelectedRelPaths(new Set());
     await refreshTree();
-  }, [vault, selectedRelPaths, refreshTree, updateOpenTabsAfterPathChange, setContent]);
+  }, [vault, selectedRelPaths, refreshTree, updateOpenTabsAfterPathChange, clearActiveNoteAndContent]);
 
 
   // Bascule Fichiers ⇄ Tags (bouton à côté du tri ⇅) — charge la liste des
@@ -4414,6 +4549,7 @@ export function NotesScreen({
                       <NativeFileTypeUnavailable color={theme.textMuted} />
                     ) : (
                       <CodeEditor
+                        key={activeNote.relPath}
                         value={content}
                         onChange={handleChangeContent}
                         fileName={activeNote.name}
@@ -4565,6 +4701,7 @@ export function NotesScreen({
                           {/* Corps SEUL (frontmatter retiré, affiché par la
                               carte ci-dessus) — voir bodyOnly/handleChangeBody. */}
                           <MdxEditorWeb
+                            key={`split:${activeNote.relPath}`}
                             value={bodyOnly}
                             onChange={handleChangeBody}
                             onOpenWikilink={(t) => void handleOpenWikilink(t)}
@@ -4600,6 +4737,7 @@ export function NotesScreen({
                         <NativeReadingScroll scrollbarColor={`${theme.accent}88`} backgroundColor={editorCanvas}>
                           {renderContentTitle(activeNote)}
                           <MdxEditorWeb
+                            key={`source:${activeNote.relPath}`}
                             value={content}
                             onChange={handleChangeContent}
                             onOpenWikilink={(t) => void handleOpenWikilink(t)}
@@ -4639,6 +4777,7 @@ export function NotesScreen({
                             tree={tree}
                           />
                           <MdxEditor
+                            key={`split:${activeNote.relPath}`}
                             value={bodyOnly}
                             onChange={handleChangeBody}
                             livePreview
@@ -4672,6 +4811,7 @@ export function NotesScreen({
                         <ScrollView style={[styles.previewFull, { backgroundColor: editorCanvas }]} contentContainerStyle={{ paddingBottom: 40, flexGrow: 1, backgroundColor: editorCanvas }}>
                           {renderContentTitle(activeNote)}
                           <MdxEditor
+                            key={`source:${activeNote.relPath}`}
                             value={content}
                             onChange={handleTypeContent}
                             livePreview={false}
