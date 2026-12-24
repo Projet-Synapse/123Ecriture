@@ -14,6 +14,7 @@
 //
 //////////////////////////////////////////////////////////////////////////////
 
+import { attachmentKey, isExternalAttachment, type AiAttachmentRef } from './aiAttachments';
 import type { AiGatewaySettings } from './aiPolicy';
 import { runAiTurn, type AiNoteContext, type AiTurnResult } from './aiChat';
 import { consultedPrompt, emptyLiveProcess, withErrorStep, type AiLiveProcess } from './aiProcess';
@@ -33,7 +34,6 @@ import {
   type AiConversation,
   type AiStoredMessage,
 } from './aiStore';
-import type { AiAttachmentRef } from './aiAttachments';
 import { LEGACY_CONVERSATIONS_PATH, readWithLegacyFallback } from './aiLegacyPaths';
 import type { AiInlineConfirmChoice, AiInlineConfirmRequest, McpDeps } from './mcpCore';
 
@@ -187,12 +187,14 @@ export function applyAiTurnResult(
 ): AiConversation {
   const userMsg = started.messages.at(-1);
   const pending = userMsg?.role === 'user' ? (userMsg.attachments ?? []) : [];
-  const deniedPaths = new Set(result.deniedAttachments.map((d) => d.relPath));
-  const kept = pending.filter(
-    (item) =>
-      result.attached.some((a) => a.relPath === item.relPath) ||
-      (item.relPath === note?.relPath && includeNote && !deniedPaths.has(item.relPath)),
-  );
+  const deniedKeys = new Set(result.deniedAttachments.map((d) => attachmentKey(d)));
+  const attachedKeys = new Set(result.attached.map((a) => attachmentKey(a)));
+  const kept = pending.filter((item) => {
+    const key = attachmentKey(item);
+    if (attachedKeys.has(key)) return true;
+    if (isExternalAttachment(item)) return !deniedKeys.has(key);
+    return item.relPath === note?.relPath && includeNote && !deniedKeys.has(key);
+  });
   const confirmedUser: AiStoredMessage =
     userMsg?.role === 'user' ? { ...userMsg, attachments: kept.length > 0 ? kept : undefined } : { id: newAiMessageId(), role: 'user', content: '', at: now.toISOString() };
   const withKept: AiConversation = {

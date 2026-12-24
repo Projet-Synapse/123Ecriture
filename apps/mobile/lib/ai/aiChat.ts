@@ -17,6 +17,7 @@
 
 import type { AiGatewaySettings } from './aiPolicy';
 import { canAttachNote, resolveAttachments, type AiAttachmentRef } from './aiAttachments';
+import { loadAiExternalFile, type AiStoredExternalFile } from './aiFileStorage';
 import {
   isThinkingUnsupportedError,
   isToolsUnsupportedError,
@@ -435,6 +436,7 @@ export async function runAiTurn(options: {
   includeNote: boolean;
   note: AiNoteContext | null;
   attachments?: AiAttachmentRef[];
+  readExternalFile?: (id: string) => Promise<AiStoredExternalFile | null>;
   http: AiHttp;
   vault: McpDeps;
   signal?: AbortSignal;
@@ -473,6 +475,7 @@ export async function runAiTurn(options: {
     locked,
     refs: options.attachments ?? [],
     readFile: options.vault.readFile,
+    readExternalFile: options.readExternalFile ?? loadAiExternalFile,
     excludeRelPath: note?.relPath,
   });
   // Réglage de la conversation : les outils coupés le sont pour TOUT le tour
@@ -517,7 +520,7 @@ export async function runAiTurn(options: {
   const messages: AiChatMessage[] = [
     { role: 'system', content: systemFor() },
     ...options.history.filter((m) => m.role !== 'system'),
-    { role: 'user', content: options.userText },
+    { role: 'user', content: options.userText, ...(resolved.images.length > 0 ? { images: resolved.images } : {}) },
   ];
 
   // Démarche en direct.

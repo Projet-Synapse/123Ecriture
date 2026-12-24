@@ -1,25 +1,19 @@
-// ✒️ 123ECRITURE — lib/ai/aiAttachments.ts — notes jointes au chat Assistant
+// ✒️ 123ECRITURE — lib/ai/aiAttachments.ts — notes et fichiers joints au chat Assistant
 //////////////////////////////////////////////////////////////////////////////
 //
-// Pièces jointes du compositeur Assistant (bouton 📎 et raccourci `[[`) :
-// sélection de notes du coffre, contrôle des verrous 🔒 / dossiers
-// autorisés / permissions (même décision que la passerelle), budget de
-// taille total, références enregistrées dans l'historique. Module PUR :
-// lecture du coffre injectée par l'appelant.
+// Pièces jointes du compositeur Assistant :
+//   • Notes du coffre (bouton 📎 et raccourci `[[`) : contrôle des verrous 🔒 /
+//     dossiers autorisés / permissions (même décision que la passerelle).
+//   • Fichiers et images externes (sélecteur, collage, glisser-déposer) :
+//     stockés dans le stockage privé de l'appli (aiFileStorage.ts), jamais
+//     dans le coffre et jamais en base64 dans l'historique synchronisé.
 //
 // Invariants du fichier :
-//   • Une note interdite n'est jamais jointe (pas de contenu dans le
-//     prompt) ; la raison du refus est renvoyée telle quelle.
-//   • Le contenu joint est borné (AI_ATTACHMENTS_MAX_CHARS au total) :
-//     tronqué avec avertissement, jamais coupé en silence.
-//   • L'historique ne conserve que des références (nom + chemin), pas le
-//     corps des notes.
-//
-// SOMMAIRE :
-//   1. Types et constantes
-//   2. Liste / filtrage des notes joignables
-//   3. Autorisation et assemblage du contexte
-//   4. Références d'historique et raccourci [[
+//   • Une note interdite n'est jamais jointe ; la raison du refus est renvoyée.
+//   • Le contenu texte joint (notes + fichiers extraits) est borné
+//     (AI_ATTACHMENTS_MAX_CHARS au total) : tronqué avec avertissement.
+//   • L'historique ne conserve que des références légères (jamais de corps ni
+//     de base64).
 //
 //////////////////////////////////////////////////////////////////////////////
 
@@ -27,14 +21,41 @@ import { decideAiAction, type AiGatewaySettings } from './aiPolicy';
 import { MCP_MAX_READ_BYTES } from './mcpCore';
 import { flattenNotes } from '../notes/vaultTree';
 import { foldForSearch } from '../search/vaultSearch';
+import type { AiChatImage } from './aiClient';
+import { parseDataUrl } from './aiFileExtract';
+import type { AiStoredExternalFile } from './aiFileStorage';
 
 //////// 1. Types et constantes /////////////////////////////////////////////
 
-export type AiAttachmentRef = { relPath: string; name: string };
+export type AiNoteAttachmentRef = {
+  kind?: 'note';
+  relPath: string;
+  name: string;
+};
+
+export type AiExternalAttachmentRef = {
+  kind: 'image' | 'file';
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+};
+
+export type AiAttachmentRef = AiNoteAttachmentRef | AiExternalAttachmentRef;
+
+export function isExternalAttachment(ref: AiAttachmentRef): ref is AiExternalAttachmentRef {
+  return ref.kind === 'image' || ref.kind === 'file';
+}
+
+export function isVaultNoteAttachment(ref: AiAttachmentRef): ref is AiNoteAttachmentRef {
+  return !isExternalAttachment(ref);
+}
+
+export function attachmentKey(ref: AiAttachmentRef): string {
+  return isExternalAttachment(ref) ? ref.id : ref.relPath;
+}
 
 export const AI_ATTACHMENTS_MAX = 20;
-// Même plafond qu'une lecture MCP : le budget est PARTAGÉ entre toutes
-// les notes jointes via 📎 (la note ouverte, elle, reste gérée à part).
 export const AI_ATTACHMENTS_MAX_CHARS = MCP_MAX_READ_BYTES;
 
 export type PackedAttachment = {
@@ -53,6 +74,7 @@ export type ResolveAttachmentsResult = {
   denied: DeniedAttachment[];
   warnings: string[];
   attached: AiAttachmentRef[];
+  images: AiChatImage[];
   promptBlock: string;
 };
 
@@ -60,19 +82,19 @@ export type ResolveAttachmentsResult = {
 
 export function isAttachableNote(note: { relPath: string; kind?: string }): boolean {
   if (note.kind && note.kind !== 'markdown') return false;
-  if (!/\.mdx?$/i.test(note.relPath)) return false;
+  if (!/.mdx?$/i.test(note.relPath)) return false;
   const segments = note.relPath.split('/');
   return segments.every((segment) => segment !== '' && segment !== '.' && segment !== '..' && !segment.startsWith('.'));
 }
 
-export function listAiAttachableNotes(tree: VaultTreeNode[]): AiAttachmentRef[] {
+export function listAiAttachableNotes(tree: VaultTreeNode[]): AiNoteAttachmentRef[] {
   return flattenNotes(tree)
     .filter((note) => isAttachableNote(note))
     .map((note) => ({ relPath: note.relPath, name: note.name }))
     .sort((a, b) => a.name.localeCompare(b.name, 'fr') || a.relPath.localeCompare(b.relPath, 'fr'));
 }
 
-export function filterAiAttachableNotes(notes: readonly AiAttachmentRef[], query: string): AiAttachmentRef[] {
+export function filterAiAttachableNotes(notes: readonly AiNoteAttachmentRef[], query: string): AiNoteAttachmentRef[] {
   const needle = foldForSearch(query.trim());
   if (!needle) return [...notes];
   return notes.filter((note) => foldForSearch(note.name).includes(needle) || foldForSearch(note.relPath).includes(needle));
@@ -82,13 +104,14 @@ export function addAiAttachment(
   current: readonly AiAttachmentRef[],
   next: AiAttachmentRef,
 ): AiAttachmentRef[] {
-  if (current.some((item) => item.relPath === next.relPath)) return [...current];
+  const nextKey = attachmentKey(next);
+  if (current.some((item) => attachmentKey(item) === nextKey)) return [...current];
   if (current.length >= AI_ATTACHMENTS_MAX) return [...current];
   return [...current, next];
 }
 
-export function removeAiAttachment(current: readonly AiAttachmentRef[], relPath: string): AiAttachmentRef[] {
-  return current.filter((item) => item.relPath !== relPath);
+export function removeAiAttachment(current: readonly AiAttachmentRef[], key: string): AiAttachmentRef[] {
+  return current.filter((item) => attachmentKey(item) !== key);
 }
 
 //////// 3. Autorisation et assemblage du contexte //////////////////////////
@@ -105,6 +128,9 @@ export function canAttachNote(
 }
 
 function formatRef(ref: AiAttachmentRef): string {
+  if (isExternalAttachment(ref)) {
+    return ref.kind === 'image' ? `image « ${ref.name} »` : `fichier « ${ref.name} »`;
+  }
   return `« ${ref.name} » (${ref.relPath})`;
 }
 
@@ -117,6 +143,7 @@ export async function resolveAttachments(options: {
   locked: readonly string[];
   refs: readonly AiAttachmentRef[];
   readFile: (relPath: string) => Promise<string>;
+  readExternalFile?: (id: string) => Promise<AiStoredExternalFile | null>;
   excludeRelPath?: string;
   maxChars?: number;
 }): Promise<ResolveAttachmentsResult> {
@@ -124,12 +151,64 @@ export async function resolveAttachments(options: {
   const packed: PackedAttachment[] = [];
   const denied: DeniedAttachment[] = [];
   const warnings: string[] = [];
+  const attached: AiAttachmentRef[] = [];
+  const images: AiChatImage[] = [];
   let used = 0;
   const seen = new Set<string>();
 
   for (const ref of options.refs) {
-    if (seen.has(ref.relPath)) continue;
-    seen.add(ref.relPath);
+    const key = attachmentKey(ref);
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    if (isExternalAttachment(ref)) {
+      if (!options.readExternalFile) {
+        denied.push({ ref, reason: `Le fichier « ${ref.name} » n’est pas disponible sur cet appareil.` });
+        warnings.push(`« ${ref.name} » n’est pas disponible sur cet appareil.`);
+        continue;
+      }
+      const stored = await options.readExternalFile(ref.id);
+      if (!stored) {
+        denied.push({ ref, reason: `Le fichier « ${ref.name} » n’est pas stocké sur cet appareil.` });
+        warnings.push(`« ${ref.name} » n’est pas disponible sur cet appareil.`);
+        continue;
+      }
+      if (ref.kind === 'image') {
+        const parsed = stored.dataUrl ? parseDataUrl(stored.dataUrl) : null;
+        if (!parsed || !stored.dataUrl) {
+          denied.push({ ref, reason: `L’image « ${ref.name} » n’a pas pu être relue.` });
+          warnings.push(`L’image « ${ref.name} » n’a pas pu être relue.`);
+          continue;
+        }
+        images.push({ mimeType: parsed.mimeType, base64: parsed.base64, dataUrl: stored.dataUrl });
+        attached.push(ref);
+        continue;
+      }
+      // Fichier texte / PDF / DOCX extrait
+      const content = stored.extractedText ?? '';
+      if (!content.trim()) {
+        denied.push({ ref, reason: `Aucun texte extractible pour « ${ref.name} ».` });
+        warnings.push(`« ${ref.name} » ne contient pas de texte lisible.`);
+        continue;
+      }
+      if (used >= maxChars) {
+        warnings.push(`« ${ref.name} » n’a pas été joint : limite de taille atteinte.`);
+        continue;
+      }
+      const remaining = maxChars - used;
+      const truncated = content.length > remaining;
+      const body = truncated ? `${content.slice(0, remaining)}
+… (tronqué)` : content;
+      used += truncated ? remaining : content.length;
+      packed.push({ ref, content: body, truncated });
+      attached.push(ref);
+      if (truncated) {
+        warnings.push(`Le contenu joint a été tronqué (limite de ${maxChars} caractères).`);
+      }
+      continue;
+    }
+
+    // Note du coffre
     if (options.excludeRelPath && ref.relPath === options.excludeRelPath) continue;
 
     const allowed = canAttachNote(options.gateway, options.locked, ref.relPath);
@@ -152,30 +231,44 @@ export async function resolveAttachments(options: {
 
     const remaining = maxChars - used;
     const truncated = content.length > remaining;
-    const body = truncated ? `${content.slice(0, remaining)}\n… (tronqué)` : content;
+    const body = truncated ? `${content.slice(0, remaining)}
+… (tronqué)` : content;
     used += truncated ? remaining : content.length;
     packed.push({ ref, content: body, truncated });
+    attached.push(ref);
     if (truncated) {
       warnings.push(`Le contenu joint a été tronqué (limite de ${maxChars} caractères).`);
     }
   }
 
+  const notePacked = packed.filter((item) => isVaultNoteAttachment(item.ref));
+  const filePacked = packed.filter((item) => isExternalAttachment(item.ref));
+
   const lines: string[] = [];
-  if (packed.length > 0) {
+  if (notePacked.length > 0) {
     lines.push('Notes jointes (lecture seule) :');
-    for (const item of packed) {
+    for (const item of notePacked) {
+      lines.push(`\n${formatRef(item.ref)}\n\n${item.content}`);
+    }
+  }
+  if (filePacked.length > 0) {
+    if (lines.length > 0) lines.push('');
+    lines.push('Fichiers joints (lecture seule) :');
+    for (const item of filePacked) {
       lines.push(`\n${formatRef(item.ref)}\n\n${item.content}`);
     }
   }
   for (const item of denied) {
-    lines.push(`La note ${formatRef(item.ref)} n’a pas été jointe : ${item.reason}`);
+    const label = isExternalAttachment(item.ref) ? `Le ${formatRef(item.ref)}` : `La note ${formatRef(item.ref)}`;
+    lines.push(`${label} n’a pas été joint : ${item.reason}`);
   }
 
   return {
     packed,
     denied,
     warnings,
-    attached: packed.map((item) => item.ref),
+    attached,
+    images,
     promptBlock: lines.join('\n'),
   };
 }
@@ -191,8 +284,6 @@ export function historyContentWithAttachments(content: string, attachments?: rea
 
 export type OpenWikilinkQuery = { start: number; end: number; query: string };
 
-// Fragment `[[…` encore ouvert juste avant le curseur (pas de `]]` ni de
-// retour à la ligne depuis l'ouverture).
 export function findOpenWikilinkQuery(text: string, cursor: number): OpenWikilinkQuery | null {
   const pos = Math.max(0, Math.min(cursor, text.length));
   const before = text.slice(0, pos);

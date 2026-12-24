@@ -12,12 +12,13 @@
 import { AI_CONVERSATIONS_FILE, mergeAiConversationsText } from '../sync/aiMerge';
 import { normalizeAiSetup, type AiSetup } from './aiSetup';
 import { parseStoredProcess, toStoredProcess, type AiStep, type AiStoredProcess } from './aiProcess';
+import type { AiAttachmentRef } from './aiAttachments';
 
 export const AI_CONVERSATIONS_PATH = AI_CONVERSATIONS_FILE;
 export const AI_CONVERSATIONS_MAX = 50;
 export const AI_MESSAGES_MAX = 200;
 
-export type AiStoredAttachment = { relPath: string; name: string };
+export type AiStoredAttachment = AiAttachmentRef;
 
 export const AI_INTERRUPTED_TEXT = 'réponse interrompue';
 
@@ -54,16 +55,26 @@ export type AiConversation = {
   setup?: AiSetup;
 };
 
-function parseStoredAttachments(raw: unknown): AiStoredAttachment[] | undefined {
+export function parseStoredAttachments(raw: unknown): AiStoredAttachment[] | undefined {
   if (!Array.isArray(raw)) return undefined;
-  const refs = raw.filter(
-    (item): item is AiStoredAttachment =>
-      !!item &&
-      typeof item === 'object' &&
-      typeof (item as AiStoredAttachment).relPath === 'string' &&
-      (item as AiStoredAttachment).relPath.trim() !== '' &&
-      typeof (item as AiStoredAttachment).name === 'string',
-  );
+  const refs: AiStoredAttachment[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if ((rec.kind === 'image' || rec.kind === 'file') && typeof rec.id === 'string' && rec.id.trim() !== '' && typeof rec.name === 'string') {
+      refs.push({
+        kind: rec.kind,
+        id: rec.id.trim(),
+        name: rec.name,
+        mimeType: typeof rec.mimeType === 'string' ? rec.mimeType : 'application/octet-stream',
+        size: typeof rec.size === 'number' && Number.isFinite(rec.size) && rec.size >= 0 ? rec.size : 0,
+      });
+      continue;
+    }
+    if (typeof rec.relPath === 'string' && rec.relPath.trim() !== '' && typeof rec.name === 'string') {
+      refs.push({ relPath: rec.relPath, name: rec.name });
+    }
+  }
   return refs.length > 0 ? refs : undefined;
 }
 
