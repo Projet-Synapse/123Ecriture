@@ -17,6 +17,8 @@
 import type { AiGatewaySettings } from './aiPolicy';
 import { runAiTurn, type AiNoteContext, type AiTurnResult } from './aiChat';
 import { consultedPrompt, emptyLiveProcess, withErrorStep, type AiLiveProcess } from './aiProcess';
+import { buildLessonsReminder, buildRegenerationBlock, type AiReport } from './aiReports';
+import { loadAiReports } from './aiReportStorage';
 import { applyRegeneratedReply } from './aiRegenerate';
 import { formatAiError, type AiChatMessage, type AiHttp } from './aiClient';
 import type { AiChatSettings } from './aiSettings';
@@ -55,6 +57,9 @@ export type AiRuntimeSnapshot = {
   startedAt: number | null;
   error: string | null;
   conversation: AiConversation | null;
+  // Examen silencieux d'un signalement en cours : l'écran ne montre pas de
+  // nouvelle bulle de réponse, seulement l'état « examen ».
+  reviewing: boolean;
 };
 
 export type StartAiTurnOptions = {
@@ -77,6 +82,8 @@ export type StartAiTurnOptions = {
   vaultId?: string | null;
   // Enregistre un fichier dans les « toujours autorisés » du coffre.
   onAlwaysAllowFile?: (vaultId: string, relPath: string) => Promise<void> | void;
+  // Régénération après un signalement : rapport pris en compte dans le prompt système.
+  reportContext?: Pick<AiReport, 'kinds' | 'detail' | 'faultyAnswer' | 'review' | 'status'>;
 };
 
 const idle = (): AiRuntimeSnapshot => ({
@@ -90,6 +97,7 @@ const idle = (): AiRuntimeSnapshot => ({
   startedAt: null,
   error: null,
   conversation: null,
+  reviewing: false,
 });
 
 let snapshot: AiRuntimeSnapshot = idle();
@@ -277,6 +285,7 @@ export function startAiTurn(options: StartAiTurnOptions): boolean {
     startedAt: Date.now(),
     error: null,
     conversation: options.conversation,
+    reviewing: false,
   });
   maybeSyncSession(options.conversation, options.vaultId);
   void runAiTurnInBackground(seq, ctrl, options);
@@ -297,9 +306,13 @@ async function runAiTurnInBackground(
   let draft = '';
   let progress: AiLiveProcess = emptyLiveProcess();
   try {
+    const lessons = buildLessonsReminder(await loadAiReports(), options.vaultId ?? options.conversation.vaultId);
+    if (seq !== generation) return;
+    const systemSuffix = [lessons, options.reportContext ? buildRegenerationBlock(options.reportContext) : ''].filter(Boolean).join('\n\n');
     const result = await runAiTurn({
       settings: options.settings,
       gateway: options.gateway,
+      systemSuffix: systemSuffix || undefined,
       history: options.history,
       userText: options.userText,
       includeNote: options.includeNote,
@@ -374,6 +387,7 @@ async function runAiTurnInBackground(
       startedAt: null,
       error: warnings || null,
       conversation: completed,
+      reviewing: false,
     });
   } catch (err) {
     if (seq !== generation) return;
@@ -391,6 +405,7 @@ async function runAiTurnInBackground(
         startedAt: null,
         error: isStopError(message) ? null : message,
         conversation: options.conversation,
+        reviewing: false,
       });
     } else {
       // L'échec reste visible dans la démarche enregistrée (pas seulement dans le bandeau d'erreur).
@@ -408,9 +423,84 @@ async function runAiTurnInBackground(
         startedAt: null,
         error: isStopError(message) ? null : message,
         conversation: ended,
+        reviewing: false,
       });
     }
   } finally {
     if (seq === generation) abortCtrl = null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Examen silencieux d'un signalement (⚑ Signaler)
+// ---------------------------------------------------------------------------
+
+export type AiReviewTurnOptions = Omit<StartAiTurnOptions, 'replaceAssistantId' | 'reportContext' | 'persist'> & {
+  // Consigne d'examen (buildReviewPrompt) : placée dans le message utilisateur du tour.
+  reviewPrompt: string;
+};
+
+export type AiReviewTurnResult = { ok: true; text: string } | { ok: false; stopped: boolean; error?: string };
+
+// Lance un tour HORS conversation : rien n'est ajouté à l'historique ni écrit
+// dans le coffre (outils d'écriture coupés, aucune persistance). Renvoie le
+// texte produit par l'IA (le rapport JSON attendu) ou l'échec.
+export async function runAiReviewTurn(options: AiReviewTurnOptions): Promise<AiReviewTurnResult> {
+  if (snapshot.busy) return { ok: false, stopped: false, error: 'Une génération est déjà en cours.' };
+  const seq = ++generation;
+  const ctrl = new AbortController();
+  abortCtrl = ctrl;
+  emit({
+    busy: true,
+    regenerating: false,
+    reviewing: true,
+    vaultId: options.vaultId ?? options.conversation.vaultId ?? null,
+    conversationId: options.conversation.id,
+    draft: '',
+    process: emptyLiveProcess(),
+    pendingConfirm: null,
+    startedAt: Date.now(),
+    error: null,
+    conversation: options.conversation,
+  });
+  try {
+    const lessons = buildLessonsReminder(await loadAiReports(), options.vaultId ?? options.conversation.vaultId);
+    if (seq !== generation) return { ok: false, stopped: true };
+    const result = await runAiTurn({
+      settings: options.settings,
+      gateway: options.gateway,
+      history: options.history,
+      userText: options.reviewPrompt,
+      includeNote: options.includeNote,
+      note: options.note,
+      attachments: options.attachments,
+      http: options.http,
+      vault: options.vault,
+      setup: options.setup,
+      readOnlyTools: true,
+      systemSuffix: lessons || undefined,
+      consulted: consultedPrompt(options.conversation.messages.filter((m) => m.role === 'assistant').map((m) => m.process)),
+      signal: ctrl.signal,
+    });
+    if (seq !== generation) return { ok: false, stopped: true };
+    const text = result.content?.trim() ?? '';
+    return text ? { ok: true, text } : { ok: false, stopped: false, error: 'Examen vide.' };
+  } catch (err) {
+    const message = formatAiError(err, options.settings);
+    return { ok: false, stopped: ctrl.signal.aborted || isStopError(message), error: message };
+  } finally {
+    if (seq === generation) {
+      abortCtrl = null;
+      emit({
+        busy: false,
+        regenerating: false,
+        reviewing: false,
+        conversationId: null,
+        draft: '',
+        process: emptyLiveProcess(),
+        pendingConfirm: null,
+        startedAt: null,
+      });
+    }
   }
 }

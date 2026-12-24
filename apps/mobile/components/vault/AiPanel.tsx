@@ -36,6 +36,7 @@ import {
   getAiRuntimeSnapshot,
   persistAiConversationsList,
   resolveAiConfirm,
+  runAiReviewTurn,
   startAiTurn,
   stopAiTurn,
   subscribeAiRuntime,
@@ -92,6 +93,17 @@ import { AiModelPicker } from './AiModelPicker';
 import { AiNotePicker } from './AiNotePicker';
 import { AiSetupMenu, AiSetupPills } from './AiSetupMenu';
 import { AiLiveHeader, AiProcessView } from './AiProcessView';
+import { AiReportDialog } from './AiReportDialog';
+import {
+  buildReviewPrompt,
+  fallbackLesson,
+  newAiReportId,
+  parseReviewOutput,
+  sourcesFromProcess,
+  type AiReport,
+  type AiReportKind,
+} from '../../lib/ai/aiReports';
+import { saveAiReport } from '../../lib/ai/aiReportStorage';
 import { NoteRenderer } from './NoteRenderer';
 
 // ✒️ 123ECRITURE — components/vault/AiPanel.tsx — panneau de chat Assistant
@@ -306,6 +318,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
   const [localError, setError] = useState<string | null>(null);
   const [runtime, setRuntime] = useState<AiRuntimeSnapshot>(() => getAiRuntimeSnapshot());
   const [listOpen, setListOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const loadedRef = useRef(false);
   const draftsReadyRef = useRef(false);
@@ -606,6 +619,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
   const busyHere = busy && runtime.conversationId === active.id;
   const busyElsewhere = busy && runtime.conversationId !== active.id;
   const regenerating = busyHere && runtime.regenerating;
+  const reviewingHere = busyHere && runtime.reviewing;
   const draft = busyHere ? runtime.draft : '';
   const error =
     localError ??
@@ -766,6 +780,80 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
       setup: activeRef.current.setup ?? setupFile.defaults,
       vaultId: vaultKey,
       onAlwaysAllowFile,
+    });
+  };
+
+  // ⚑ Signaler la dernière réponse : signalement enregistré tout de suite
+  // (stockage privé de l'appli), examen silencieux par l'Assistant, rapport
+  // complété, puis régénération automatique qui tient compte du rapport.
+  // Si l'examen échoue, le signalement brut est conservé et sert à régénérer.
+  // Stop pendant l'examen : le signalement reste enregistré, pas de régénération.
+  const submitReport = async (kinds: AiReportKind[], detail: string) => {
+    setReportOpen(false);
+    const current = activeRef.current;
+    const turn = findRegenerableTurn(current.messages);
+    if (!turn || busy || !gateway.enabled) return;
+    const faulty = turn.assistant;
+    const variantIndex = currentVariantIndex(faulty);
+    let report: AiReport = {
+      id: newAiReportId(),
+      at: new Date().toISOString(),
+      vaultId: vaultKey,
+      conversationId: current.id,
+      messageId: faulty.id,
+      variantIndex,
+      userRequest: turn.user.content,
+      faultyAnswer: faulty.content,
+      kinds,
+      ...(detail ? { detail } : {}),
+      sources: sourcesFromProcess(faulty.processVariants?.[variantIndex] ?? faulty.process),
+      lesson: fallbackLesson(kinds, detail),
+      status: 'review_failed',
+    };
+    await saveAiReport(report).catch(() => undefined);
+    const vault = createRendererAiVault(async () => ({ settings: gatewayRef.current, locked }), chat.name, () => graphGroups, () => vaultLinkIndex.getSnapshot());
+    const history = toHistory(current.messages.slice(0, turn.userIndex));
+    const review = await runAiReviewTurn({
+      conversation: current,
+      settings: chat,
+      gateway: gatewayRef.current,
+      history: [...history, { role: 'user', content: userTextForRegenerate(turn.user) }, { role: 'assistant', content: faulty.content }],
+      userText: '',
+      includeNote,
+      note: currentNote,
+      attachments: turn.user.attachments,
+      http: resolveAiHttp(),
+      vault,
+      setup: current.setup ?? setupFile.defaults,
+      vaultId: vaultKey,
+      reviewPrompt: buildReviewPrompt(report),
+    });
+    if (!review.ok && review.stopped) return;
+    const parsed = review.ok ? parseReviewOutput(review.text) : null;
+    if (parsed) {
+      report = { ...report, review: parsed.review, lesson: parsed.lesson, status: 'done' };
+      await saveAiReport(report).catch(() => undefined);
+    }
+    // La conversation a pu changer pendant l'examen (suppression…) : on ne
+    // régénère que si la réponse signalée est toujours la dernière.
+    const after = findRegenerableTurn(activeRef.current.messages);
+    if (!after || after.assistant.id !== faulty.id || getAiRuntimeSnapshot().busy) return;
+    startAiTurn({
+      conversation: activeRef.current,
+      settings: chat,
+      gateway: gatewayRef.current,
+      history: toHistory(activeRef.current.messages.slice(0, after.userIndex)),
+      userText: userTextForRegenerate(after.user),
+      includeNote,
+      note: currentNote,
+      attachments: after.user.attachments,
+      http: resolveAiHttp(),
+      vault,
+      persist: createVaultAiPersistence(),
+      replaceAssistantId: faulty.id,
+      setup: activeRef.current.setup ?? setupFile.defaults,
+      vaultId: vaultKey,
+      reportContext: report,
     });
   };
 
@@ -1035,6 +1123,15 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
                     {isLastAssistant ? (
                       <AiBtn
                         theme={theme}
+                        label="⚑ Signaler"
+                        a11y="Signaler une faute importante dans cette réponse"
+                        disabled={busy}
+                        onPress={() => setReportOpen(true)}
+                      />
+                    ) : null}
+                    {isLastAssistant ? (
+                      <AiBtn
+                        theme={theme}
                         label="↻ Régénérer"
                         a11y="Régénérer la réponse"
                         disabled={busy}
@@ -1067,7 +1164,14 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
               </View>
               );
             })}
-            {busyHere && !regenerating && (
+            {reviewingHere ? (
+              <View style={[styles.bubble, { borderColor: theme.border, backgroundColor: theme.background }]} accessibilityLabel="Examen du signalement en cours">
+                <Text style={{ color: theme.textMuted, fontSize: 12, fontStyle: 'italic' }}>
+                  ⚑ {assistantSubject(chat.name)} examine le signalement et prépare son rapport…
+                </Text>
+              </View>
+            ) : null}
+            {busyHere && !regenerating && !reviewingHere && (
               <View style={[styles.bubble, { borderColor: theme.border, backgroundColor: theme.background }]}>
                 <AiLiveHeader theme={theme} subject={assistantSubject(chat.name)} live={runtime.process} startedAt={runtime.startedAt} />
                 <AiProcessView
@@ -1191,6 +1295,13 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
           </View>
         </View>
       </View>
+      <AiReportDialog
+        visible={reportOpen}
+        theme={theme}
+        assistantName={assistantWithArticle(chat.name)}
+        onCancel={() => setReportOpen(false)}
+        onSubmit={(kinds, detail) => void submitReport(kinds, detail)}
+      />
       <AiSetupMenu
         visible={setupMenu.open}
         anchor={setupMenu.anchor}

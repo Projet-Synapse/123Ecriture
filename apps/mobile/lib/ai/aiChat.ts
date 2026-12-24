@@ -197,6 +197,7 @@ for (const schema of [MCP_INDEX_TOOLS.listProperties, MCP_INDEX_TOOLS.listOccurr
 // Sans promptHint, le modèle ne sait pas qu'il peut écrire (écart du
 // 21/12/2026 : le bloc disait « OUTILS (lecture seule) » alors que
 // create_file existait dans les définitions — Murphy refusait d'écrire).
+export const AI_WRITE_TOOL_NAMES: readonly string[] = ['create_file', 'edit_file', 'move_file', 'delete_file'];
 const WRITE_TOOL_HINTS: Record<string, string> = {
   create_file: 'create_file : crée une nouvelle note (vault optionnel — vide = coffre actif, path = chemin relatif, content = contenu complet)',
   edit_file: 'edit_file : modifie une note existante (mode replace, append ou prepend) avec le contenu voulu',
@@ -299,7 +300,7 @@ export function buildAiToolsPrompt(options: {
   const lines = ['OUTILS :'];
   if (hasVault) lines.push(`- ${vaultUsage.join(' ; ')}.`);
   if (options.web) lines.push('- web_search : cherche sur le web (extraits seulement).');
-  for (const tool of activeExtraTools(options.env)) if (tool.promptHint) lines.push(`- ${tool.promptHint}`);
+  for (const tool of activeExtraTools(options.env)) if (tool.promptHint && !off.has(tool.def.name)) lines.push(`- ${tool.promptHint}`);
   const vaultRules =
     'Règles : si la question porte sur les notes, les personnages, les lieux, le projet de l’utilisatrice, ou si tu ne trouves pas l’information dans le message, CHERCHE dans le coffre avant de répondre (puis lis la note la plus pertinente). ' +
       'Ne dis jamais que tu n’as pas accès au coffre. Ne cherche pas pour une simple salutation. ' +
@@ -453,6 +454,12 @@ export async function runAiTurn(options: {
   setup?: AiSetup;
   // Confirmation inline dans la bulle de réponse (Oui / Toujours / Non).
   onConfirmAction?: (req: AiInlineConfirmRequest) => Promise<AiInlineConfirmChoice>;
+  // Bloc ajouté à la fin du prompt système de CE tour (rappel des leçons des
+  // signalements, rapport d'un signalement pour la régénération, consigne d'examen).
+  systemSuffix?: string;
+  // Tour d'examen d'un signalement : outils d'écriture retirés (définitions,
+  // consignes, exécution), pour ne jamais rien modifier dans le coffre.
+  readOnlyTools?: boolean;
 }): Promise<AiTurnResult> {
   if (!options.gateway.enabled) {
     throw new Error('L’IA n’est pas activée. Va dans Paramètres → 🤖 IA / Passerelle et coche « Activer la passerelle IA ».');
@@ -473,9 +480,13 @@ export async function runAiTurn(options: {
   const setup = normalizeAiSetup(options.setup);
   const settings = applySetupToChatSettings(options.settings, setup);
   const disabled = disabledToolNames(setup);
+  if (options.readOnlyTools) for (const name of AI_WRITE_TOOL_NAMES) disabled.add(name);
   const skills = await resolveSkills({ gateway: options.gateway, locked, paths: setup.skills ?? [], readFile: options.vault.readFile });
   const setupParts = [skills.block, setup.instructions ? `CONSIGNES DE L’UTILISATRICE POUR CETTE CONVERSATION :\n${setup.instructions}` : ''].filter(Boolean);
-  const baseSystem = buildAiSystemPrompt(settings, note, options.includeNote, noteDenied, resolved.promptBlock, setupParts.join('\n\n'));
+  const systemSuffix = options.systemSuffix?.trim();
+  const baseSystem = [buildAiSystemPrompt(settings, note, options.includeNote, noteDenied, resolved.promptBlock, setupParts.join('\n\n')), systemSuffix]
+    .filter(Boolean)
+    .join('\n\n');
 
   const toolsRequested = options.useTools !== false;
   const extras = options.allowExtras !== false;
