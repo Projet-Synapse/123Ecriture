@@ -146,3 +146,113 @@ export function journalEntryLabel(entry: SyncJournalEntry): string {
       return entry.detail ?? '';
   }
 }
+
+//////// 3. Journal allégé : cycles à vide et alertes répétées ///////////
+
+// Messages d'état « info » que le moteur peut réécrire à chaque cycle tant
+// qu'une situation persiste (garde-fou de suppression massive, plan des
+// dossiers, accents, édition différée…). Ils ne sont réécrits que lorsqu'ils
+// apparaissent ou que leur contenu change. Chaque famille a une clé : la
+// dernière entrée écrite de cette famille sert de référence.
+const REPEATABLE_INFO_FAMILIES: { key: string; pattern: RegExp }[] = [
+  { key: 'garde-fou', pattern: /^Garde-fou : / },
+  { key: 'dossiers', pattern: /^Dossiers : / },
+  { key: 'accents', pattern: /^Accents \(graphies Unicode/ },
+  { key: 'edition', pattern: /fichier\(s\) en cours d'édition — synchronisation différée/ },
+  { key: 'retenues', pattern: /suppression\(s\) retenue\(s\)/ },
+  { key: 'lecture-seule', pattern: /^Coffre partagé en lecture seule/ },
+  { key: 'dossiers-illisibles', pattern: /^Dossiers locaux illisibles/ },
+  { key: 'differe', pattern: /^(pull|conflit) différé/ },
+];
+
+export function repeatableJournalFamily(entry: SyncJournalEntry): string | null {
+  if (entry.type !== 'info' || !entry.detail) return null;
+  const family = REPEATABLE_INFO_FAMILIES.find((f) => f.pattern.test(entry.detail as string));
+  if (!family) return null;
+  // Les reports différés portent sur UN fichier : un fichier différent est
+  // une autre information.
+  return family.key === 'differe' ? family.key + ':' + (entry.path ?? '') : family.key;
+}
+
+function sameJournalContent(a: SyncJournalEntry, b: SyncJournalEntry): boolean {
+  return (a.path ?? '') === (b.path ?? '') && (a.detail ?? '') === (b.detail ?? '');
+}
+
+// Types qui racontent une action réelle du cycle.
+const ACTIVITY_TYPES = new Set<SyncJournalEntryType>([
+  'push',
+  'modification',
+  'modification-reçue',
+  'corbeille',
+  'pull',
+  'delete',
+  'conflict',
+  'error',
+  'restore',
+  'upload-start',
+  'upload-end',
+  'download-start',
+  'download-end',
+]);
+
+export type CycleJournalPlan = {
+  // true : retirer ce que ce cycle a écrit dès son début (la « Connexion au
+  // serveur ») avant d'ajouter append.
+  dropCycleStart: boolean;
+  // Entrées du cycle à ajouter au journal persisté (hors « connexion »,
+  // déjà écrite au début du cycle).
+  append: SyncJournalEntry[];
+};
+
+// Décide ce qu'un cycle terminé laisse dans le journal.
+//   • history : journal persisté AVANT le début du cycle (référence des
+//     messages répétés — jamais modifié).
+//   • cycleEntries : entrées accumulées par le cycle (connexion éventuelle
+//     en tête, « cycle-end » en fin).
+//   • activity : le cycle a fait quelque chose (compteurs, actions de
+//     dossiers non journalisées…).
+// Un cycle sans activité ni message nouveau ne laisse RIEN. Un message
+// répété identique au dernier écrit de sa famille est omis ; s'il change,
+// ou s'il revient après un autre message de sa famille (ex. « alerte
+// levée »), il est écrit. Les erreurs et actions réelles ne sont jamais
+// omises.
+export function planCycleJournalEntries(
+  history: SyncJournalEntry[],
+  cycleEntries: SyncJournalEntry[],
+  activity: boolean,
+): CycleJournalPlan {
+  const first = cycleEntries[0]?.type;
+  const body = first === 'connexion' || first === 'cycle-start' ? cycleEntries.slice(1) : cycleEntries;
+  const lastByFamily = new Map<string, SyncJournalEntry>();
+  for (const entry of history) {
+    const family = repeatableJournalFamily(entry);
+    if (family) lastByFamily.set(family, entry);
+  }
+  const kept: SyncJournalEntry[] = [];
+  let cycleEnd: SyncJournalEntry | null = null;
+  let hasActivity = activity;
+  for (const entry of body) {
+    if (entry.type === 'cycle-end') {
+      cycleEnd = entry;
+      continue;
+    }
+    if (ACTIVITY_TYPES.has(entry.type)) hasActivity = true;
+    const family = repeatableJournalFamily(entry);
+    if (family) {
+      const previous = lastByFamily.get(family);
+      if (previous && sameJournalContent(previous, entry)) continue;
+      lastByFamily.set(family, entry);
+      kept.push(entry);
+      continue;
+    }
+    // Autre information (migration, état reconstruit…) : événement ponctuel.
+    if (entry.type === 'info') hasActivity = true;
+    kept.push(entry);
+  }
+  if (hasActivity) {
+    return { dropCycleStart: false, append: cycleEnd ? [...kept, cycleEnd] : kept };
+  }
+  // Sans activité : pas de « Synchronisé — 0 … », seulement les messages
+  // répétés qui viennent d'apparaître ou de changer.
+  return { dropCycleStart: true, append: kept };
+}
