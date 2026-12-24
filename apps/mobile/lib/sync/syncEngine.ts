@@ -41,6 +41,7 @@ import { pickActiveRemoteVault } from './activeVault';
 import {
   capJournalEntries,
   makeJournalEntry,
+  planCycleJournalEntries,
   type SyncJournal,
   type SyncJournalEntry,
 } from './journal';
@@ -221,6 +222,36 @@ export async function truncateJournalEntries(keepLength: number): Promise<void> 
     await vault.writeNote(SYNC_JOURNAL_REL_PATH, JSON.stringify({ entries: entries.slice(0, keepLength) }));
   } catch (error) {
     console.error('[sync] échec de troncature du journal :', error);
+  }
+}
+
+// Retire la dernière entrée si c'est exactement `entry` (même instant et
+// même type). Best-effort comme truncateJournalEntries.
+async function dropTrailingEntry(entry: SyncJournalEntry): Promise<void> {
+  try {
+    const { vault } = requireBridges();
+    const raw = await vault.readNote(SYNC_JOURNAL_REL_PATH);
+    const parsed = JSON.parse(raw) as Partial<SyncJournal>;
+    const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+    const last = entries[entries.length - 1];
+    if (last && last.t === entry.t && last.type === entry.type) {
+      await vault.writeNote(SYNC_JOURNAL_REL_PATH, JSON.stringify({ entries: entries.slice(0, -1) }));
+    }
+  } catch {
+    // Journal absent ou illisible : rien à retirer.
+  }
+}
+
+// Les `length` premières entrées du journal : l'historique AVANT le début
+// du cycle (référence des messages répétés). Best-effort.
+async function readJournalEntriesBefore(length: number): Promise<SyncJournalEntry[]> {
+  try {
+    const { vault } = requireBridges();
+    const raw = await vault.readNote(SYNC_JOURNAL_REL_PATH);
+    const parsed = JSON.parse(raw) as Partial<SyncJournal>;
+    return Array.isArray(parsed.entries) ? parsed.entries.slice(0, length) : [];
+  } catch {
+    return [];
   }
 }
 
@@ -1820,13 +1851,36 @@ async function runLockedCycle(
     console.error('[sync] inventaire appareil :', error);
   }
 
-  // Cycle SANS aucune action : la « Connexion au serveur » est retirée — le
-  // journal ne garde que les cycles qui ont réellement fait quelque chose
-  // (pas de spam de cycles à vide).
-  if (journal.length > 1) {
-    await appendJournalEntries(journal.slice(1));
-  } else {
+  // JOURNAL ALLÉGÉ (journal.ts, planCycleJournalEntries) : un cycle SANS
+  // activité ne laisse rien (ni « Connexion au serveur », ni « Synchronisé —
+  // 0 … »). Avant, la ligne « Dossiers : … » rendait chaque cycle « non
+  // vide », puis slice(1) la retirait quand la connexion n'était pas
+  // annoncée : restaient le « Synchronisé — 0 … » et le garde-fou répétés.
+  // Les messages d'état répétés (garde-fou, dossiers, accents, édition
+  // différée…) ne sont écrits que lorsqu'ils apparaissent ou changent.
+  // Seule l'ÉCRITURE du journal change : détection et suspension du
+  // garde-fou, revue et suppressions restent identiques.
+  const foldersChanged = Object.entries(folderStates).some(([marker, hash]) =>
+    hash === null ? marker in syncState.files : syncState.files[marker] !== hash,
+  );
+  const activity =
+    foldersChanged ||
+    summary.pushed > 0 ||
+    summary.pulled > 0 ||
+    summary.deleted > 0 ||
+    summary.conflicts > 0 ||
+    summary.modifications > 0 ||
+    summary.errors.length > 0;
+  const journalPlan = planCycleJournalEntries(await readJournalEntriesBefore(journalStartLength), journal, activity);
+  if (journalPlan.dropCycleStart) {
     await truncateJournalEntries(journalStartLength);
+    // Journal plein (SYNC_JOURNAL_MAX) : la « connexion » du début a fait
+    // sortir la plus ancienne entrée, la troncature par longueur ne la
+    // retire donc pas — on la retire si elle est encore la dernière.
+    if (journal[0]?.type === 'connexion') await dropTrailingEntry(journal[0]);
+  }
+  if (journalPlan.append.length > 0) {
+    await appendJournalEntries(journalPlan.append);
   }
 
   return summary;
