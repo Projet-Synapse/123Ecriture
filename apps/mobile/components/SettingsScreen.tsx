@@ -19,6 +19,7 @@ import { FilesLinksSection } from './settings/FilesLinksSection';
 import { NavigationCustomizationSection } from './settings/NavigationCustomizationSection';
 import { TemplatesSection } from './settings/TemplatesSection';
 import { AiGatewaySection, AiLockSection } from './settings/AiSection';
+import { AiReportsSection } from './settings/AiReportsSection';
 import { AiChatSection } from './settings/AiChatSection';
 import { FormattingSection } from './settings/FormattingSection';
 import { NotificationsSection } from './settings/NotificationsSection';
@@ -76,6 +77,7 @@ function renderSection(id: SettingsSectionId) {
       return (
         <>
           <AiGatewaySection />
+          <AiReportsSection />
           <AiChatSection />
           <AiLockSection />
         </>
