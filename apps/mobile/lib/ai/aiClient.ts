@@ -34,9 +34,16 @@ export type AiToolCall = {
   index?: number;
 };
 
+export type AiChatImage = {
+  mimeType: string;
+  base64: string;
+  dataUrl: string;
+};
+
 export type AiChatMessage = {
   role: AiRole;
   content: string;
+  images?: AiChatImage[];
   toolCalls?: AiToolCall[];
   toolCallId?: string;
   toolName?: string;
@@ -315,7 +322,17 @@ export function describeAiCapabilities(capabilities: readonly string[] | null): 
   return `Outils : ${tools ? 'oui' : 'non (repli en texte)'} · Raisonnement : ${thinking ? 'oui' : 'non'}.`;
 }
 
-function httpErrorMessage(res: AiHttpResult, settings: AiChatSettings): string {
+export function isVisionUnsupportedError(status: number, text: string): boolean {
+  if (status !== 400 && status !== 404 && status !== 415 && status !== 422 && status !== 500) return false;
+  return /vision|image_url|does not support image|doesn't support image|not.*multimodal|multimodal.*not|unsupported.*image|unknown field.*images|images.*not supported|invalid.*image|cannot.*image|expected.*string.*content|content.*must be a string/i.test(
+    text,
+  );
+}
+
+function httpErrorMessage(res: AiHttpResult, settings: AiChatSettings, hadImages = false): string {
+  if (hadImages && isVisionUnsupportedError(res.status, res.text)) {
+    return 'Ce modèle (ou ce serveur) ne prend pas en charge les images. Retire l’image jointe ou choisis un modèle compatible vision.';
+  }
   let msg = res.text.slice(0, 240);
   try {
     const parsed = JSON.parse(res.text) as { error?: unknown };
@@ -589,6 +606,14 @@ function toProviderMessages(messages: AiChatMessage[], provider: AiChatSettings[
           })),
         };
       }
+      if (m.role === 'user' && m.images && m.images.length > 0) {
+        const parts: unknown[] = [];
+        if (m.content) parts.push({ type: 'text', text: m.content });
+        for (const img of m.images) {
+          parts.push({ type: 'image_url', image_url: { url: img.dataUrl } });
+        }
+        return { role: 'user', content: parts };
+      }
       return { role: m.role, content: m.content };
     }
     if (m.role === 'tool') return { role: 'tool', content: m.content, tool_name: m.toolName ?? '' };
@@ -598,6 +623,9 @@ function toProviderMessages(messages: AiChatMessage[], provider: AiChatSettings[
         content: m.content,
         tool_calls: m.toolCalls.map((c) => ({ function: { name: c.name, arguments: c.arguments } })),
       };
+    }
+    if (m.role === 'user' && m.images && m.images.length > 0) {
+      return { role: 'user', content: m.content, images: m.images.map((img) => img.base64) };
     }
     return { role: m.role, content: m.content };
   });
@@ -671,6 +699,7 @@ export async function streamAiChat(
   const base = normalizeAiBaseUrl(settings.baseUrl);
   const openai = settings.provider === 'openai';
   const url = openai ? `${base}/v1/chat/completions` : `${base}/api/chat`;
+  const hadImages = messages.some((m) => (m.images?.length ?? 0) > 0);
   const body = aiChatRequestBody(settings, messages, options.tools, options.think === true);
   const timed = withTimeout(options.signal, AI_CHAT_TIMEOUT_MS);
   let raw = '';
@@ -683,7 +712,12 @@ export async function streamAiChat(
   const onLine = (line: string) => {
     const parsed = openai ? parseOpenAiSseLine(line) : parseOllamaLine(line);
     if (!parsed || parsed === 'done') return;
-    if ('error' in parsed) throw new Error(parsed.error);
+    if ('error' in parsed) {
+      if (hadImages && isVisionUnsupportedError(400, parsed.error)) {
+        throw new Error('Ce modèle (ou ce serveur) ne prend pas en charge les images. Retire l’image jointe ou choisis un modèle compatible vision.');
+      }
+      throw new Error(parsed.error);
+    }
     if (parsed.finishReason) finishReason = parsed.finishReason;
     if (parsed.content) raw += parsed.content;
     if (parsed.thinking) nativeThinking += parsed.thinking;
@@ -723,7 +757,7 @@ export async function streamAiChat(
           if (r.ok) for (const line of r.text.split('\n')) onLine(line);
           return r;
         })();
-    if (!res.ok) throw new Error(httpErrorMessage(res, settings));
+    if (!res.ok) throw new Error(httpErrorMessage(res, settings, hadImages));
     return { content: shown, thinking: shownThinking, toolCalls: toolCalls.filter((c) => c.name), ...(finishReason ? { finishReason } : {}) };
   } catch (error) {
     throw new Error(formatAiError(error, settings));

@@ -16,11 +16,14 @@ import {
   filterAiAttachableNotes,
   findOpenWikilinkQuery,
   historyContentWithAttachments,
+  isVaultNoteAttachment,
   listAiAttachableNotes,
   removeAiAttachment,
   AI_ATTACHMENTS_MAX,
   type AiAttachmentRef,
+  type AiNoteAttachmentRef,
 } from '../../lib/ai/aiAttachments';
+import { browserFilesToRaw, ingestRawExternalFiles, pickExternalFiles, type RawPickedFile } from '../../lib/ai/aiFilePicker';
 import { type AiNoteContext } from '../../lib/ai/aiChat';
 import { resolveAiHttp, type AiChatMessage } from '../../lib/ai/aiClient';
 import { shouldSendOnEnter } from '../../lib/ai/aiInsert';
@@ -90,6 +93,7 @@ import { useVaults } from '../../lib/sync/VaultsContext';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import type { Theme } from '../../theme';
 import { AiModelPicker } from './AiModelPicker';
+import { AiAttachmentChips } from './AiAttachmentChips';
 import { AiNotePicker } from './AiNotePicker';
 import { AiSetupMenu, AiSetupPills } from './AiSetupMenu';
 import { AiLiveHeader, AiProcessView } from './AiProcessView';
@@ -186,41 +190,6 @@ function AiBtn({
   );
 }
 
-function AttachmentChips({
-  items,
-  theme,
-  onRemove,
-}: {
-  items: readonly AiAttachmentRef[];
-  theme: Theme;
-  onRemove?: (relPath: string) => void;
-}) {
-  if (items.length === 0) return null;
-  return (
-    <View style={styles.chips} accessibilityLabel="Notes jointes">
-      {items.map((item) => (
-        <View key={item.relPath} style={[styles.chip, { borderColor: theme.border, backgroundColor: theme.background }]}>
-          <Text style={{ color: theme.text, fontSize: 12 }} numberOfLines={1}>
-            📎 {item.name}
-          </Text>
-          {onRemove ? (
-            <Pressable
-              onPress={() => onRemove(item.relPath)}
-              accessibilityRole="button"
-              accessibilityLabel={`Retirer « ${item.name} »`}
-              hitSlop={8}
-              style={styles.chipRemove}
-            >
-              <Text style={{ color: theme.textMuted, fontSize: 12 }}>✕</Text>
-            </Pressable>
-          ) : null}
-        </View>
-      ))}
-    </View>
-  );
-}
-
-
 const CONFIRM_ACTION_TITLES: Record<AiInlineConfirmRequest['action'], string> = {
   read: '📄 Ouvrir un fichier',
   search: '🔍 Chercher dans le coffre',
@@ -307,11 +276,13 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
   const [cursor, setCursor] = useState(() => sessionComposer(vaultKey).text.length);
   const [attachments, setAttachments] = useState<AiAttachmentRef[]>(() => sessionComposer(vaultKey).attachments);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const composerBoxRef = useRef<View | null>(null);
   // Bulle « + » : outils, harnais, skills (AiSetupMenu.tsx).
   const [setupMenu, setSetupMenu] = useState<{ open: boolean; anchor: Rect | null }>({ open: false, anchor: null });
   const plusRef = useRef<View>(null);
   const { file: setupFile } = useAiSetupFile();
-  const [vaultNotes, setVaultNotes] = useState<AiAttachmentRef[]>([]);
+  const [vaultNotes, setVaultNotes] = useState<AiNoteAttachmentRef[]>([]);
   const [notesLoading, setNotesLoading] = useState(false);
   const [includeNoteOverride, setIncludeNoteOverride] = useState<boolean | null>(null);
   const includeNote = includeNoteOverride ?? chat.includeCurrentNote;
@@ -666,7 +637,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
   };
 
   const attachNote = useCallback(
-    (note: AiAttachmentRef) => {
+    (note: AiNoteAttachmentRef) => {
       const allowed = canAttachNote(gateway, locked, note.relPath);
       if (!allowed.ok) {
         setError(allowed.reason);
@@ -674,7 +645,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
       }
       let accepted = true;
       setAttachments((current) => {
-        if (current.length >= AI_ATTACHMENTS_MAX && !current.some((item) => item.relPath === note.relPath)) {
+        if (current.length >= AI_ATTACHMENTS_MAX && !current.some((item) => isVaultNoteAttachment(item) && item.relPath === note.relPath)) {
           accepted = false;
           return current;
         }
@@ -689,6 +660,95 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
     },
     [gateway, locked],
   );
+
+  const attachRawFiles = useCallback(
+    async (rawFiles: readonly RawPickedFile[]) => {
+      if (rawFiles.length === 0) return;
+      const remaining = AI_ATTACHMENTS_MAX - attachmentsRef.current.length;
+      if (remaining <= 0) {
+        setError(`Tu as atteint la limite de ${AI_ATTACHMENTS_MAX} pièces jointes.`);
+        return;
+      }
+      const batch = rawFiles.slice(0, remaining);
+      const { added, errors } = await ingestRawExternalFiles(batch);
+      if (added.length > 0) {
+        setAttachments((current) => {
+          let next = current;
+          for (const item of added) next = addAiAttachment(next, item);
+          return next;
+        });
+      }
+      const msgs = [...errors];
+      if (rawFiles.length > remaining) {
+        msgs.push(`Limite de ${AI_ATTACHMENTS_MAX} pièces jointes atteinte : certains fichiers ont été ignorés.`);
+      }
+      if (msgs.length > 0) setError(msgs.join(' '));
+      else setError(null);
+    },
+    [],
+  );
+
+  const handlePickExternalFiles = useCallback(async () => {
+    try {
+      const rawFiles = await pickExternalFiles();
+      await attachRawFiles(rawFiles);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Impossible d’ouvrir le sélecteur de fichiers.');
+    }
+  }, [attachRawFiles]);
+
+  // Collage (captures d'écran, images, fichiers) et glisser-déposer sur web / Electron.
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const node = composerBoxRef.current as unknown as HTMLElement | null;
+    if (!node || typeof node.addEventListener !== 'function') return;
+
+    const onPaste = (event: ClipboardEvent) => {
+      const files: File[] = [];
+      const items = event.clipboardData?.items;
+      if (items) {
+        for (let i = 0; i < items.length; i += 1) {
+          if (items[i].kind === 'file') {
+            const f = items[i].getAsFile();
+            if (f) files.push(f);
+          }
+        }
+      }
+      if (files.length === 0) return;
+      event.preventDefault();
+      void browserFilesToRaw(files).then(attachRawFiles);
+    };
+
+    const onDragOver = (event: DragEvent) => {
+      if (!event.dataTransfer?.types?.includes('Files')) return;
+      event.preventDefault();
+      setDragOver(true);
+    };
+
+    const onDragLeave = (event: DragEvent) => {
+      if (event.relatedTarget && node.contains(event.relatedTarget as Node)) return;
+      setDragOver(false);
+    };
+
+    const onDrop = (event: DragEvent) => {
+      setDragOver(false);
+      const list = event.dataTransfer?.files;
+      if (!list || list.length === 0) return;
+      event.preventDefault();
+      void browserFilesToRaw(list).then(attachRawFiles);
+    };
+
+    node.addEventListener('paste', onPaste);
+    node.addEventListener('dragover', onDragOver);
+    node.addEventListener('dragleave', onDragLeave);
+    node.addEventListener('drop', onDrop);
+    return () => {
+      node.removeEventListener('paste', onPaste);
+      node.removeEventListener('dragover', onDragOver);
+      node.removeEventListener('dragleave', onDragLeave);
+      node.removeEventListener('drop', onDrop);
+    };
+  }, [attachRawFiles]);
 
   const send = async (text: string) => {
     const trimmed = text.trim();
@@ -734,7 +794,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
       settings: chat,
       gateway: gatewayRef.current,
       history: toHistory(started.messages.slice(0, -1)),
-      userText: trimmed || 'Voici des notes jointes.',
+      userText: trimmed || 'Voici des pièces jointes.',
       includeNote,
       note: currentNote,
       attachments: pendingAttachments,
@@ -971,7 +1031,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
     ? filterAiAttachableNotes(vaultNotes, wikilinkQuery.query).slice(0, 8)
     : [];
 
-  const pickWikilink = (note: AiAttachmentRef) => {
+  const pickWikilink = (note: AiNoteAttachmentRef) => {
     const applied = applyWikilinkPick(input, cursor, note.name);
     if (!applied) return;
     if (attachNote(note)) {
@@ -1070,7 +1130,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
                   <Text selectable style={{ color: userBubble.text, fontSize, lineHeight }}>{msg.content}</Text>
                 ) : null}
                 {msg.role === 'user' && msg.attachments && msg.attachments.length > 0 ? (
-                  <AttachmentChips items={msg.attachments} theme={theme} />
+                  <AiAttachmentChips items={msg.attachments} theme={theme} />
                 ) : null}
                 {msg.role === 'assistant' && !regeneratingThis && !isAiInterruptedMessage(msg) && (gateway.enabled || (msg.process?.steps?.length ?? 0) > 0) ? (() => {
                   const activity = summarizeAssistantTools(msg.process?.steps);
@@ -1209,11 +1269,18 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
             </Text>
           </Pressable>
 
-          <View style={[styles.composer, { borderTopColor: theme.border }]}>
-            <AttachmentChips
+          <View
+            ref={composerBoxRef}
+            style={[
+              styles.composer,
+              { borderTopColor: dragOver ? theme.accent : theme.border },
+              dragOver ? { backgroundColor: theme.accent + '14' } : null,
+            ]}
+          >
+            <AiAttachmentChips
               items={attachments}
               theme={theme}
-              onRemove={(relPath) => setAttachments((current) => removeAiAttachment(current, relPath))}
+              onRemove={(key) => setAttachments((current) => removeAiAttachment(current, key))}
             />
             {wikilinkSuggestions.length > 0 && (
               <View style={[styles.suggest, { borderColor: theme.border, backgroundColor: theme.surface }]} accessibilityLabel="Suggestions de notes">
@@ -1278,6 +1345,13 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
                   void loadVaultNotes();
                 }}
               />
+              <AiBtn
+                theme={theme}
+                label="🖼️"
+                a11y="Joindre une image ou un fichier (.txt, .md, .mdx, .pdf, .docx)"
+                disabled={busyHere}
+                onPress={() => void handlePickExternalFiles()}
+              />
               <View style={styles.composerSpacer} />
               <AiModelPicker theme={theme} chat={chat} onSelect={(model) => void setAiChat({ ...chat, model })} />
               {busyHere ? (
@@ -1323,7 +1397,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
         theme={theme}
         notes={vaultNotes}
         loading={notesLoading}
-        attachedPaths={attachments.map((item) => item.relPath)}
+        attachedPaths={attachments.filter(isVaultNoteAttachment).map((item) => item.relPath)}
         gateway={gateway}
         locked={locked}
         onClose={() => setPickerOpen(false)}

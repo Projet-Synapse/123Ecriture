@@ -1,3 +1,5 @@
+import type { AiAttachmentRef } from './aiAttachments';
+
 // ✒️ 123ECRITURE — lib/ai/aiDrafts.ts — brouillons du champ de saisie Assistant
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -21,7 +23,7 @@ export const AI_DRAFTS_PATH = '.123ecriture/ai-drafts.json';
 export const AI_DRAFTS_MAX = 50;
 export const AI_DRAFT_TEXT_MAX = 32_000;
 
-export type AiDraftAttachment = { relPath: string; name: string };
+export type AiDraftAttachment = AiAttachmentRef;
 
 export type AiDraft = {
   conversationId: string;
@@ -37,14 +39,24 @@ export type AiComposerState = {
 
 function parseAttachments(raw: unknown): AiDraftAttachment[] | undefined {
   if (!Array.isArray(raw)) return undefined;
-  const refs = raw.filter(
-    (item): item is AiDraftAttachment =>
-      !!item &&
-      typeof item === 'object' &&
-      typeof (item as AiDraftAttachment).relPath === 'string' &&
-      (item as AiDraftAttachment).relPath.trim() !== '' &&
-      typeof (item as AiDraftAttachment).name === 'string',
-  );
+  const refs: AiDraftAttachment[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if ((rec.kind === 'image' || rec.kind === 'file') && typeof rec.id === 'string' && rec.id.trim() !== '' && typeof rec.name === 'string') {
+      refs.push({
+        kind: rec.kind,
+        id: rec.id.trim(),
+        name: rec.name,
+        mimeType: typeof rec.mimeType === 'string' ? rec.mimeType : 'application/octet-stream',
+        size: typeof rec.size === 'number' && Number.isFinite(rec.size) && rec.size >= 0 ? rec.size : 0,
+      });
+      continue;
+    }
+    if (typeof rec.relPath === 'string' && rec.relPath.trim() !== '' && typeof rec.name === 'string') {
+      refs.push({ relPath: rec.relPath, name: rec.name });
+    }
+  }
   return refs.length > 0 ? refs : undefined;
 }
 

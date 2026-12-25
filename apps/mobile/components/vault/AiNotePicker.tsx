@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { canAttachNote, filterAiAttachableNotes, type AiAttachmentRef } from '../../lib/ai/aiAttachments';
+import { canAttachNote, filterAiAttachableNotes, type AiNoteAttachmentRef } from '../../lib/ai/aiAttachments';
 import type { AiGatewaySettings } from '../../lib/ai/aiPolicy';
 import type { Theme } from '../../theme';
 
@@ -18,13 +18,13 @@ import type { Theme } from '../../theme';
 type Props = {
   visible: boolean;
   theme: Theme;
-  notes: AiAttachmentRef[];
+  notes: AiNoteAttachmentRef[];
   loading?: boolean;
   attachedPaths: readonly string[];
   gateway: AiGatewaySettings;
   locked: readonly string[];
   onClose: () => void;
-  onSelect: (note: AiAttachmentRef) => void;
+  onSelect: (note: AiNoteAttachmentRef) => void;
   onDeny: (reason: string) => void;
 };
 
@@ -49,7 +49,7 @@ export function AiNotePicker({
     onClose();
   };
 
-  const pick = (note: AiAttachmentRef) => {
+  const pick = (note: AiNoteAttachmentRef) => {
     if (attached.has(note.relPath)) return;
     const allowed = canAttachNote(gateway, locked, note.relPath);
     if (!allowed.ok) {
