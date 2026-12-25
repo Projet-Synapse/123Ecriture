@@ -668,7 +668,10 @@ export async function runAiTurn(options: {
     // Identifiants UNIQUES sur tout le tour : Ollama n'en fournit pas et les
     // numéros repartaient de 0 à chaque tour de boucle (OpenAI / LM Studio ne
     // pouvaient plus relier un résultat à son appel).
-    const calledAs = requested.map((call) => ({ ...call, id: `call_${(callSeq += 1)}` }));
+    // Gemini : l'id de l'appel est renvoyé tel quel (functionCall.id ↔ functionResponse.id).
+    const calledAs = requested.map((call) =>
+      settings.provider === 'gemini' && call.id ? { ...call } : { ...call, id: `call_${(callSeq += 1)}` },
+    );
     const results: { call: AiToolCall; text: string }[] = [];
     for (const call of calledAs) {
       if (options.signal?.aborted) throw abortError();

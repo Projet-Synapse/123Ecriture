@@ -664,7 +664,7 @@ declare global {
     };
     // Chat Assistant (lib/ai/aiSettings.ts) — connexion Ollama / LM Studio.
     aiChat?: {
-      provider: 'ollama' | 'openai';
+      provider: 'ollama' | 'openai' | 'gemini';
       baseUrl: string;
       model: string;
       name: string;

@@ -299,7 +299,7 @@ export interface Preferences {
     tokenCreatedAt?: string;
   };
   aiChat?: {
-    provider: 'ollama' | 'openai';
+    provider: 'ollama' | 'openai' | 'gemini';
     baseUrl: string;
     model: string;
     name: string;

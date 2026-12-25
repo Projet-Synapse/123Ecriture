@@ -35,6 +35,8 @@ import { normalizeAiGateway } from '../../lib/ai/aiPolicy';
 import { runAiTurn } from '../../lib/ai/aiChat';
 import { resolveAiHttp } from '../../lib/ai/aiClient';
 import { assistantSubject, normalizeAiChat } from '../../lib/ai/aiSettings';
+import { resolveActiveAiChat } from '../../lib/ai/aiGeminiProfile';
+import { loadGeminiProfile } from '../../lib/ai/aiGeminiStorage';
 import {
   canRequestAiAnalysis,
   AI_ANALYZE_PROMPT,
@@ -3561,7 +3563,7 @@ export function NotesScreen({
     }
     if (!activeNote) return;
     const gateway = normalizeAiGateway(preferences.aiGateway);
-    const chat = normalizeAiChat(preferences.aiChat);
+    const chat = resolveActiveAiChat(normalizeAiChat(preferences.aiChat), await loadGeminiProfile());
     const ctrl = new AbortController();
     analysisAbortRef.current = ctrl;
     setAnalyzingNote(true);
