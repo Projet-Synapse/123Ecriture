@@ -35,6 +35,11 @@ function stamp(c: RawConversation): number {
   return Number.isNaN(t) ? 0 : t;
 }
 
+function titleStamp(c: RawConversation): number {
+  const t = typeof c.titleUpdatedAt === 'string' ? Date.parse(c.titleUpdatedAt) : NaN;
+  return Number.isNaN(t) ? 0 : t;
+}
+
 function messageCount(c: RawConversation): number {
   return Array.isArray(c.messages) ? c.messages.length : 0;
 }
@@ -91,6 +96,26 @@ export function mergeAiConversationLists(
       picked = cb && same(cr, cb) ? undefined : cr;
     }
     if (picked) out.push(picked);
+  }
+  // Titre choisi à la main : une version plus récente par ses messages peut
+  // venir d'un appareil (ou d'une génération) parti de l'ancien titre. On
+  // reporte alors le renommage le plus récent sur la version retenue.
+  for (let i = 0; i < out.length; i += 1) {
+    const picked = out[i];
+    const versions = [l.get(picked.id), r.get(picked.id)].filter((v): v is RawConversation => !!v);
+    let best: RawConversation | undefined;
+    for (const v of versions) {
+      if (v.titleCustom !== true || typeof v.title !== 'string' || !v.title.trim()) continue;
+      if (!best || titleStamp(v) > titleStamp(best)) best = v;
+    }
+    if (!best || best === picked) continue;
+    if (picked.titleCustom === true && titleStamp(picked) >= titleStamp(best)) continue;
+    out[i] = {
+      ...picked,
+      title: best.title,
+      titleCustom: true,
+      ...(typeof best.titleUpdatedAt === 'string' ? { titleUpdatedAt: best.titleUpdatedAt } : {}),
+    };
   }
   out.sort((x, y) => stamp(y) - stamp(x));
   return out.slice(0, max);

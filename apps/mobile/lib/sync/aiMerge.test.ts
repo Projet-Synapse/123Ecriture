@@ -155,3 +155,30 @@ describe('périmètre de synchro du fichier Assistant', () => {
     expect(validateConfigText(AI_CONVERSATIONS_FILE, '[{"id":"a"}]').ok).toBe(false);
   });
 });
+
+describe('titre personnalisé des conversations', () => {
+  const titled = (extra: Record<string, unknown>) => ({ id: 'c1', title: 'Auto', createdAt: 'a', updatedAt: '2026-12-01T10:00:00.000Z', messages: [{ id: 'm1' }], ...extra });
+
+  it('synchro : un message écrit ailleurs depuis l’ancien titre ne fait pas perdre le renommage', () => {
+    const renamed = titled({ title: 'Titre à moi', titleCustom: true, titleUpdatedAt: '2026-12-25T09:00:00.000Z', updatedAt: '2026-12-25T09:00:00.000Z' });
+    const laterElsewhere = titled({ updatedAt: '2026-12-25T09:10:00.000Z', messages: [{ id: 'm1' }, { id: 'm2' }] });
+    const merged = mergeAiConversationLists(null, [renamed], [laterElsewhere]);
+    expect(merged[0].messages).toHaveLength(2);
+    expect(merged[0].title).toBe('Titre à moi');
+    expect(merged[0].titleCustom).toBe(true);
+  });
+
+  it('synchro : entre deux renommages, le plus récent gagne', () => {
+    const a = titled({ title: 'Nom A', titleCustom: true, titleUpdatedAt: '2026-12-25T09:00:00.000Z', updatedAt: '2026-12-25T09:00:00.000Z' });
+    const b = titled({ title: 'Nom B', titleCustom: true, titleUpdatedAt: '2026-12-25T09:30:00.000Z', updatedAt: '2026-12-25T09:05:00.000Z', messages: [{ id: 'm1' }, { id: 'm2' }] });
+    expect(mergeAiConversationLists(null, [a], [b])[0].title).toBe('Nom B');
+    const c = titled({ title: 'Nom C', titleCustom: true, titleUpdatedAt: '2026-12-25T11:00:00.000Z', updatedAt: '2026-12-25T11:00:00.000Z' });
+    expect(mergeAiConversationLists(null, [c], [b])[0].title).toBe('Nom C');
+  });
+
+  it('synchro : sans renommage, comportement inchangé', () => {
+    const old = titled({});
+    const fresh = titled({ title: 'Nouveau', updatedAt: '2026-12-02T10:00:00.000Z' });
+    expect(mergeAiConversationLists(null, [old], [fresh])[0]).toEqual(fresh);
+  });
+});
