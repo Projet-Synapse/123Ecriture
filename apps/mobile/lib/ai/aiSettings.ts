@@ -13,7 +13,7 @@
 import { normalizeDisabledSources, type AiSource } from './aiSourceIds';
 import { assertLocalHttpAllowed } from './localHttpGuard';
 
-export type AiChatProvider = 'ollama' | 'openai';
+export type AiChatProvider = 'ollama' | 'openai' | 'gemini';
 
 export type AiChatSettings = {
   provider: AiChatProvider;

@@ -97,6 +97,8 @@ import { useVaults } from '../../lib/sync/VaultsContext';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import type { Theme } from '../../theme';
 import { AiModelPicker } from './AiModelPicker';
+import { resolveActiveAiChat } from '../../lib/ai/aiGeminiProfile';
+import { useGeminiProfile } from '../../lib/ai/aiGeminiStorage';
 import { AiAttachmentChips } from './AiAttachmentChips';
 import { AiNotePicker } from './AiNotePicker';
 import { AiSetupMenu, AiSetupPills } from './AiSetupMenu';
@@ -257,7 +259,14 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
   const { preferences, setAiChat, setAiGateway } = usePreferences();
   const gateway = useMemo(() => normalizeAiGateway(preferences.aiGateway), [preferences.aiGateway]);
   const gatewayRef = useRef(gateway);
-  const chat = useMemo(() => normalizeAiChat(preferences.aiChat), [preferences.aiChat]);
+  const localChat = useMemo(() => normalizeAiChat(preferences.aiChat), [preferences.aiChat]);
+  const [geminiProfile, saveGeminiProfile] = useGeminiProfile();
+  // IA réellement utilisée : profil Gemini (stocké sur l'appareil) s'il est actif, sinon l'IA locale.
+  const chat = useMemo(() => resolveActiveAiChat(localChat, geminiProfile), [localChat, geminiProfile]);
+  const selectModel = (model: string) => {
+    if (geminiProfile.active) void saveGeminiProfile({ model });
+    else void setAiChat({ ...localChat, model });
+  };
   const locked = useMemo(() => preferences.aiLockedPaths ?? [], [preferences.aiLockedPaths]);
   const graphGroups = useMemo(() => normalizeGraphGroups(preferences.graphGroups), [preferences.graphGroups]);
   const [conversations, setConversations] = useState<AiConversation[]>([]);
@@ -1398,7 +1407,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
                 onPress={() => void handlePickExternalFiles()}
               />
               <View style={styles.composerSpacer} />
-              <AiModelPicker theme={theme} chat={chat} onSelect={(model) => void setAiChat({ ...chat, model })} />
+              <AiModelPicker theme={theme} chat={chat} onSelect={(model) => selectModel(model)} />
               {busyHere ? (
                 <AiBtn theme={theme} label="Stop" a11y="Arrêter la réponse" onPress={stop} />
               ) : (
@@ -1433,7 +1442,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
         onClose={() => setSetupMenu((m) => ({ ...m, open: false }))}
         onChange={changeSetup}
         onResetToDefaults={() => changeSetup(undefined)}
-        onSelectModel={(model) => void setAiChat({ ...chat, model })}
+        onSelectModel={(model) => selectModel(model)}
         onInsertText={insertIntoInput}
         onOpenSettings={onOpenSettings}
       />

@@ -19,6 +19,14 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { normalizeAiBaseUrl, openaiFrequencyPenalty, type AiChatSettings } from './aiSettings';
+import {
+  geminiHeaders,
+  geminiHttpError,
+  geminiModelUrl,
+  geminiRequestBody,
+  listGeminiModels,
+  parseGeminiSseLine,
+} from './aiGemini';
 
 export const AI_LIST_TIMEOUT_MS = 15_000;
 export const AI_CHAT_TIMEOUT_MS = 300_000;
@@ -32,6 +40,8 @@ export type AiToolCall = {
   // Rang de l'appel dans le flux OpenAI (les fragments suivants ne répètent
   // PAS l'id : seul l'index les relie au premier).
   index?: number;
+  // Gemini : signature de réflexion renvoyée avec l'appel, à repasser telle quelle.
+  thoughtSignature?: string;
 };
 
 export type AiChatImage = {
@@ -47,6 +57,8 @@ export type AiChatMessage = {
   toolCalls?: AiToolCall[];
   toolCallId?: string;
   toolName?: string;
+  // Gemini : signature de réflexion d'une réponse sans appel d'outil.
+  thoughtSignature?: string;
 };
 
 export type AiToolDef = {
@@ -252,6 +264,16 @@ export function createFetchHttp(fetchFn: typeof fetch = fetch): AiHttp {
 }
 
 export async function listAiModels(settings: AiChatSettings, http: AiHttp, signal?: AbortSignal): Promise<string[]> {
+  if (settings.provider === 'gemini') {
+    const timedGemini = withTimeout(signal, AI_LIST_TIMEOUT_MS);
+    try {
+      return await listGeminiModels(settings, http, timedGemini.signal);
+    } catch (error) {
+      throw new Error(formatAiError(error, settings));
+    } finally {
+      timedGemini.cancel();
+    }
+  }
   const base = normalizeAiBaseUrl(settings.baseUrl);
   const url = settings.provider === 'openai' ? `${base}/v1/models` : `${base}/api/tags`;
   const timed = withTimeout(signal, AI_LIST_TIMEOUT_MS);
@@ -277,6 +299,13 @@ export async function listAiModels(settings: AiChatSettings, http: AiHttp, signa
 
 export async function testAiConnection(settings: AiChatSettings, http: AiHttp, signal?: AbortSignal): Promise<string[]> {
   const models = await listAiModels(settings, http, signal);
+  if (settings.provider === 'gemini') {
+    const wanted = settings.model.trim().replace(/^models\//, '');
+    if (wanted && !models.includes(wanted)) {
+      throw new Error(`Connexion réussie, mais le modèle « ${wanted} » n’est pas proposé par Gemini. Modèles disponibles : ${models.slice(0, 12).join(', ') || '(aucun)'}.`);
+    }
+    return models;
+  }
   if (settings.model && !models.includes(settings.model)) {
     throw new Error(
       `Connexion réussie, mais le modèle « ${settings.model} » n’est pas installé. Modèles disponibles : ${models.slice(0, 12).join(', ') || '(aucun)'}.` +
@@ -698,9 +727,17 @@ export async function streamAiChat(
   if (!settings.model.trim()) throw new Error('Choisis un modèle dans Paramètres → 🤖 IA / Passerelle.');
   const base = normalizeAiBaseUrl(settings.baseUrl);
   const openai = settings.provider === 'openai';
-  const url = openai ? `${base}/v1/chat/completions` : `${base}/api/chat`;
+  const gemini = settings.provider === 'gemini';
+  if (gemini && !settings.apiKey?.trim()) {
+    throw new Error('Ajoute ta clé API Gemini dans Paramètres → 🤖 IA / Passerelle.');
+  }
+  const url = gemini
+    ? geminiModelUrl(settings.model, 'streamGenerateContent')
+    : openai
+      ? `${base}/v1/chat/completions`
+      : `${base}/api/chat`;
   const hadImages = messages.some((m) => (m.images?.length ?? 0) > 0);
-  const body = aiChatRequestBody(settings, messages, options.tools, options.think === true);
+  const body = gemini ? geminiRequestBody(settings, messages, options.tools) : aiChatRequestBody(settings, messages, options.tools, options.think === true);
   const timed = withTimeout(options.signal, AI_CHAT_TIMEOUT_MS);
   let raw = '';
   let shown = '';
@@ -710,7 +747,7 @@ export async function streamAiChat(
   let finishReason: string | undefined;
   let shownCalls = '';
   const onLine = (line: string) => {
-    const parsed = openai ? parseOpenAiSseLine(line) : parseOllamaLine(line);
+    const parsed = gemini ? parseGeminiSseLine(line) : openai ? parseOpenAiSseLine(line) : parseOllamaLine(line);
     if (!parsed || parsed === 'done') return;
     if ('error' in parsed) {
       if (hadImages && isVisionUnsupportedError(400, parsed.error)) {
@@ -733,7 +770,10 @@ export async function streamAiChat(
     }
     if (parsed.serverEvents) for (const event of parsed.serverEvents) options.onServerEvent?.(event);
     if (parsed.toolCalls.length) {
-      toolCalls = mergeToolCalls(toolCalls, parsed.toolCalls, openai);
+      if (gemini) {
+        // Gemini : chaque appel arrive complet, avec son id (à renvoyer tel quel) et sa signature.
+        toolCalls = [...toolCalls, ...parsed.toolCalls.map((c) => ({ ...c, arguments: { ...c.arguments } }))];
+      } else toolCalls = mergeToolCalls(toolCalls, parsed.toolCalls, openai);
       const named = toolCalls.filter((c) => c.name);
       const signature = named.map((c) => `${c.name}|${typeof c.arguments.__raw === 'string' ? 'raw' : JSON.stringify(c.arguments)}`).join(';');
       if (named.length > 0 && signature !== shownCalls) {
@@ -746,7 +786,7 @@ export async function streamAiChat(
     const input = {
       url,
       method: 'POST',
-      headers: headersOf(settings),
+      headers: gemini ? geminiHeaders(settings.apiKey) : headersOf(settings),
       body: JSON.stringify(body),
       signal: timed.signal,
     };
@@ -757,7 +797,7 @@ export async function streamAiChat(
           if (r.ok) for (const line of r.text.split('\n')) onLine(line);
           return r;
         })();
-    if (!res.ok) throw new Error(httpErrorMessage(res, settings, hadImages));
+    if (!res.ok) throw new Error(gemini ? geminiHttpError(res, settings.model) : httpErrorMessage(res, settings, hadImages));
     return { content: shown, thinking: shownThinking, toolCalls: toolCalls.filter((c) => c.name), ...(finishReason ? { finishReason } : {}) };
   } catch (error) {
     throw new Error(formatAiError(error, settings));

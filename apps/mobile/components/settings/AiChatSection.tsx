@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import Slider from '@react-native-community/slider';
 
@@ -28,6 +28,8 @@ import {
   type AiChatSettings,
 } from '../../lib/ai/aiSettings';
 import { normalizeAiGateway } from '../../lib/ai/aiPolicy';
+import { resolveActiveAiChat, type AiGeminiProfile } from '../../lib/ai/aiGeminiProfile';
+import { useGeminiProfile } from '../../lib/ai/aiGeminiStorage';
 import { AI_SOURCES } from '../../lib/ai/aiSources';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import type { Theme } from '../../theme';
@@ -47,8 +49,12 @@ import { settingsStyles as s } from './settingsStyles';
 export function AiChatSection() {
   const { preferences, theme, setAiChat } = usePreferences();
   const gateway = useMemo(() => normalizeAiGateway(preferences.aiGateway), [preferences.aiGateway]);
-  const chat = useMemo(() => normalizeAiChat(preferences.aiChat), [preferences.aiChat]);
-  const save = (patch: Partial<AiChatSettings>) => void setAiChat({ ...chat, ...patch });
+  const localChat = useMemo(() => normalizeAiChat(preferences.aiChat), [preferences.aiChat]);
+  const [gemini, saveGemini] = useGeminiProfile();
+  const geminiActive = gemini.active;
+  // `chat` = réglages de l'IA réellement utilisée (Gemini actif → profil Gemini).
+  const chat = useMemo(() => resolveActiveAiChat(localChat, gemini), [localChat, gemini]);
+  const save = (patch: Partial<AiChatSettings>) => void setAiChat({ ...localChat, ...patch });
   const [models, setModels] = useState<string[] | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -88,9 +94,9 @@ export function AiChatSection() {
   const providerBtn = (id: AiChatProvider, label: string) => (
     <Pressable
       onPress={() => save({ provider: id, baseUrl: id === 'ollama' ? DEFAULT_AI_CHAT.baseUrl : 'http://127.0.0.1:1234' })}
-      style={[s.modeButton, { borderColor: chat.provider === id ? theme.accent : theme.border }]}
+      style={[s.modeButton, { borderColor: localChat.provider === id ? theme.accent : theme.border }]}
     >
-      <Text style={{ color: chat.provider === id ? theme.accent : theme.text }}>{label}</Text>
+      <Text style={{ color: localChat.provider === id ? theme.accent : theme.text }}>{label}</Text>
     </Pressable>
   );
 
@@ -117,10 +123,13 @@ export function AiChatSection() {
     }
   }
 
-  const input = (value: string, onChange: (v: string) => void, extra?: { multiline?: boolean; placeholder?: string }) => (
+  const input = (value: string, onChange: (v: string) => void, extra?: { multiline?: boolean; placeholder?: string; secret?: boolean }) => (
     <TextInput
       value={value}
       onChangeText={onChange}
+      secureTextEntry={extra?.secret === true}
+      autoCapitalize={extra?.secret ? 'none' : undefined}
+      autoCorrect={extra?.secret ? false : undefined}
       placeholder={extra?.placeholder}
       placeholderTextColor={theme.textMuted}
       multiline={extra?.multiline}
@@ -142,6 +151,38 @@ export function AiChatSection() {
         {gateway.enabled ? '' : ' (actuellement désactivée.)'}
       </Text>
 
+      <Text style={[s.label, { color: theme.textMuted }]}>IA utilisée par l’Assistant</Text>
+      <View style={s.row}>
+        {(
+          [
+            [false, 'IA locale (Murphy)'],
+            [true, 'Gemini (clé API)'],
+          ] as [boolean, string][]
+        ).map(([active, label]) => (
+          <Pressable
+            key={label}
+            onPress={() => {
+              setModels(null);
+              setStatus(null);
+              void saveGemini({ active });
+            }}
+            style={[s.modeButton, { borderColor: geminiActive === active ? theme.accent : theme.border }]}
+            accessibilityRole="button"
+            accessibilityState={{ selected: geminiActive === active }}
+          >
+            <Text style={{ color: geminiActive === active ? theme.accent : theme.text }}>{label}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <Text style={[s.hint, { color: theme.textMuted }]}>
+        Les réglages de l’IA locale et ceux de Gemini sont mémorisés séparément : tu peux passer de l’un à l’autre sans retaper l’URL de Murphy.
+        La clé Gemini reste sur cet appareil (jamais dans le coffre, donc jamais synchronisée) ; à saisir une fois par appareil.
+      </Text>
+
+      {geminiActive ? (
+        <GeminiFields gemini={gemini} save={(patch) => void saveGemini(patch)} theme={theme} input={input} models={models} />
+      ) : (
+        <>
       <Text style={[s.label, { color: theme.textMuted }]}>Fournisseur</Text>
       <View style={s.row}>
         {providerBtn('ollama', 'Ollama')}
@@ -149,29 +190,38 @@ export function AiChatSection() {
       </View>
 
       <Text style={[s.label, { color: theme.textMuted }]}>URL</Text>
-      {input(chat.baseUrl, (baseUrl) => save({ baseUrl }), {
-        placeholder: chat.provider === 'ollama' ? 'http://127.0.0.1:11434' : 'http://127.0.0.1:1234',
+      {input(localChat.baseUrl, (baseUrl) => save({ baseUrl }), {
+        placeholder: localChat.provider === 'ollama' ? 'http://127.0.0.1:11434' : 'http://127.0.0.1:1234',
       })}
       <Text style={[s.hint, { color: theme.textMuted }]}>
-        {chat.provider === 'ollama'
+        {localChat.provider === 'ollama'
           ? 'Sur ce PC : http://127.0.0.1:11434. Sur un téléphone, mets l’IP du PC (ex. http://192.168.1.26:11434) et lance Ollama avec OLLAMA_HOST=0.0.0.0 et OLLAMA_ORIGINS=*.'
           : 'LM Studio : démarre le serveur local (souvent le port 1234) et active CORS si besoin. L’URL peut se terminer par /v1.'}
       </Text>
 
       <Text style={[s.label, { color: theme.textMuted }]}>Modèle</Text>
-      {input(chat.model, (model) => save({ model }), { placeholder: 'qwen3:8b' })}
+      {input(localChat.model, (model) => save({ model }), { placeholder: 'qwen3:8b' })}
       {models && models.length > 0 && (
         <View style={s.row}>
           {models.slice(0, 16).map((name) => (
             <Pressable
               key={name}
               onPress={() => save({ model: name })}
-              style={[s.modeButton, { borderColor: chat.model === name ? theme.accent : theme.border }]}
+              style={[s.modeButton, { borderColor: localChat.model === name ? theme.accent : theme.border }]}
             >
-              <Text style={{ color: chat.model === name ? theme.accent : theme.text, fontSize: 12 }}>{name}</Text>
+              <Text style={{ color: localChat.model === name ? theme.accent : theme.text, fontSize: 12 }}>{name}</Text>
             </Pressable>
           ))}
         </View>
+      )}
+
+      {localChat.provider === 'openai' ? (
+        <>
+          <Text style={[s.label, { color: theme.textMuted }]}>Clé API (optionnelle, LM Studio n’en a généralement pas besoin)</Text>
+          {input(localChat.apiKey ?? '', (apiKey) => save({ apiKey: apiKey || undefined }), { placeholder: 'sk-…' })}
+        </>
+      ) : null}
+        </>
       )}
 
       <Text style={[s.label, { color: theme.textMuted }]}>Nom de l’IA</Text>
@@ -179,13 +229,6 @@ export function AiChatSection() {
 
       <Text style={[s.label, { color: theme.textMuted }]}>Prompt système / personnalité</Text>
       {input(chat.systemPrompt, (systemPrompt) => save({ systemPrompt }), { multiline: true })}
-
-      {chat.provider === 'openai' ? (
-        <>
-          <Text style={[s.label, { color: theme.textMuted }]}>Clé API (optionnelle, LM Studio n’en a généralement pas besoin)</Text>
-          {input(chat.apiKey ?? '', (apiKey) => save({ apiKey: apiKey || undefined }), { placeholder: 'sk-…' })}
-        </>
-      ) : null}
 
       <SettingsToggle
         label="Joindre la note ouverte par défaut"
@@ -213,7 +256,7 @@ export function AiChatSection() {
         step={AI_REPEAT_PENALTY_STEP}
         placeholder={AI_REPEAT_PENALTY_SLIDER_PLACEHOLDER}
         hint={
-          chat.provider === 'openai'
+          localChat.provider === 'openai'
             ? 'Au-dessus de 1 = moins de répétitions. Côté OpenAI / LM Studio, envoyée comme frequency_penalty (valeur − 1) : l’API n’a pas de repeat_penalty. « Par défaut » laisse le réglage du serveur.'
             : 'Au-dessus de 1 = moins de répétitions. « Par défaut » laisse le réglage du serveur.'
         }
@@ -390,5 +433,50 @@ function SampleSlider({
       />
       <Text style={[s.hint, { color: theme.textMuted }]}>{hint}</Text>
     </View>
+  );
+}
+
+// Champs propres à Gemini (clé, modèle). Le profil est stocké à part, sur l’appareil.
+function GeminiFields({
+  gemini,
+  save,
+  theme,
+  input,
+  models,
+}: {
+  gemini: AiGeminiProfile;
+  save: (patch: Partial<AiGeminiProfile>) => void;
+  theme: Theme;
+  input: (value: string, onChange: (v: string) => void, extra?: { multiline?: boolean; placeholder?: string; secret?: boolean }) => ReactElement;
+  models: string[] | null;
+}) {
+  return (
+    <>
+      <Text style={[s.label, { color: theme.textMuted }]}>Clé API Gemini (Google AI Studio)</Text>
+      {input(gemini.apiKey, (apiKey) => save({ apiKey }), { placeholder: 'Clé API Google AI Studio', secret: true })}
+      <Text style={[s.hint, { color: theme.textMuted }]}>
+        Crée une clé sur aistudio.google.com (Get API key). Elle est masquée et conservée uniquement sur cet appareil.
+        {gemini.apiKey ? '' : ' Aucune clé enregistrée pour l’instant.'}
+      </Text>
+
+      <Text style={[s.label, { color: theme.textMuted }]}>Modèle Gemini</Text>
+      {input(gemini.model, (model) => save({ model }), { placeholder: 'gemini-3.8-flash' })}
+      {models && models.length > 0 && (
+        <View style={s.row}>
+          {models.slice(0, 24).map((name) => (
+            <Pressable
+              key={name}
+              onPress={() => save({ model: name })}
+              style={[s.modeButton, { borderColor: gemini.model === name ? theme.accent : theme.border }]}
+            >
+              <Text style={{ color: gemini.model === name ? theme.accent : theme.text, fontSize: 12 }}>{name}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+      <Text style={[s.hint, { color: theme.textMuted }]}>
+        « Lister les modèles » affiche ceux que ta clé peut utiliser. Gemini peut appeler les outils du coffre, comme l’IA locale, et lire les images jointes.
+      </Text>
+    </>
   );
 }
