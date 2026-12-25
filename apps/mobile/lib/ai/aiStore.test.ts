@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  adoptCustomTitle,
   mergeWithStored,
+  normalizeConversationTitle,
+  renameConversation,
+  titleAfterMessage,
   newConversation,
   parseAiConversations,
   serializeAiConversations,
@@ -14,6 +18,7 @@ import {
   aiHistoryNeedsWrite,
   AI_CONVERSATIONS_MAX,
   AI_INTERRUPTED_TEXT,
+  type AiConversation,
 } from './aiStore';
 
 describe('aiStore', () => {
@@ -233,5 +238,86 @@ describe('démarche de l’Assistant enregistrée avec la réponse', () => {
     });
     expect(ended.messages[1].process?.steps[0]).toMatchObject({ status: 'error', detail: 'interrompu' });
     expect(ended.messages[1].process?.reasoning).toBe('hmm');
+  });
+});
+
+describe('renommage des conversations', () => {
+  const base = (): AiConversation => ({
+    id: 'c1',
+    title: 'Premier message',
+    createdAt: '2026-12-01T10:00:00.000Z',
+    updatedAt: '2026-12-01T10:00:00.000Z',
+    messages: [{ id: 'm1', role: 'user', content: 'Premier message', at: '2026-12-01T10:00:00.000Z' }],
+  });
+
+  it('normalizeConversationTitle : espaces autour retirés, nom vide refusé, longueur bornée', () => {
+    expect(normalizeConversationTitle('  Mon roman  ')).toBe('Mon roman');
+    expect(normalizeConversationTitle('   ')).toBeNull();
+    expect(normalizeConversationTitle('')).toBeNull();
+    expect(normalizeConversationTitle('\t\n')).toBeNull();
+    expect(normalizeConversationTitle('x'.repeat(200))).toHaveLength(120);
+  });
+
+  it('renameConversation : titre choisi, marqué personnalisé, updatedAt avancé, ordre conservé', () => {
+    const other = { ...base(), id: 'c2', title: 'Autre' };
+    const { conversations, renamed } = renameConversation([other, base()], 'c1', '  Plan du chapitre  ', new Date('2026-12-25T09:00:00.000Z'));
+    expect(renamed?.title).toBe('Plan du chapitre');
+    expect(renamed?.titleCustom).toBe(true);
+    expect(renamed?.titleUpdatedAt).toBe('2026-12-25T09:00:00.000Z');
+    expect(renamed?.updatedAt).toBe('2026-12-25T09:00:00.000Z');
+    expect(conversations.map((c) => c.id)).toEqual(['c2', 'c1']);
+    expect(conversations[0]).toBe(other);
+  });
+
+  it('renameConversation : nom vide ou conversation inconnue, rien ne change', () => {
+    const list = [base()];
+    expect(renameConversation(list, 'c1', '   ').renamed).toBeNull();
+    expect(renameConversation(list, 'c1', '   ').conversations).toEqual(list);
+    expect(renameConversation(list, 'absent', 'Nom').renamed).toBeNull();
+  });
+
+  it('le titre personnalisé survit à l’écriture / relecture de ai-conversations.json', () => {
+    const { conversations } = renameConversation([base()], 'c1', 'Titre à moi');
+    const [again] = parseAiConversations(serializeAiConversations(conversations));
+    expect(again.title).toBe('Titre à moi');
+    expect(again.titleCustom).toBe(true);
+    expect(again.titleUpdatedAt).toBe(conversations[0].titleUpdatedAt);
+    // Ancienne conversation sans marque : pas de champ ajouté.
+    const [plain] = parseAiConversations(serializeAiConversations([base()]));
+    expect(plain.titleCustom).toBeUndefined();
+  });
+
+  it('titleAfterMessage : le premier message ne remplace pas un titre choisi à la main', () => {
+    const empty = { ...base(), title: 'Nouvelle conversation', messages: [] };
+    const { renamed } = renameConversation([empty], 'c1', 'Idées');
+    expect(titleAfterMessage(renamed!, titleFromUserText('Bonjour'))).toBe('Idées');
+    expect(titleAfterMessage(renamed!, 'Suggestions')).toBe('Idées');
+    expect(titleAfterMessage(empty, titleFromUserText('Bonjour'))).toBe('Bonjour');
+  });
+
+  it('adoptCustomTitle : une copie partie avant le renommage ne remet pas l’ancien titre', () => {
+    const { renamed } = renameConversation([base()], 'c1', 'Titre à moi', new Date('2026-12-25T09:00:00.000Z'));
+    const stale = { ...base(), updatedAt: '2026-12-25T09:05:00.000Z' };
+    expect(adoptCustomTitle(stale, renamed).title).toBe('Titre à moi');
+    expect(adoptCustomTitle(stale, renamed).titleCustom).toBe(true);
+    expect(adoptCustomTitle(stale, renamed).updatedAt).toBe('2026-12-25T09:05:00.000Z');
+    // Un renommage plus récent dans la copie entrante l'emporte.
+    const newer = { ...stale, title: 'Encore un autre', titleCustom: true, titleUpdatedAt: '2026-12-25T10:00:00.000Z' };
+    expect(adoptCustomTitle(newer, renamed).title).toBe('Encore un autre');
+    // Sans titre personnalisé connu : inchangé.
+    expect(adoptCustomTitle(stale, base())).toBe(stale);
+  });
+
+  it('mergeWithStored : la fin d’une génération ne réécrit pas le titre renommé pendant ce temps', () => {
+    const { conversations: disk } = renameConversation([base()], 'c1', 'Titre à moi', new Date('2026-12-25T09:00:00.000Z'));
+    const finished = {
+      ...base(),
+      updatedAt: '2026-12-25T09:05:00.000Z',
+      messages: [...base().messages, { id: 'm2', role: 'assistant' as const, content: 'Réponse', at: '2026-12-25T09:05:00.000Z' }],
+    };
+    const [merged] = mergeWithStored(serializeAiConversations(disk), [finished]);
+    expect(merged.messages).toHaveLength(2);
+    expect(merged.title).toBe('Titre à moi');
+    expect(merged.titleCustom).toBe(true);
   });
 });

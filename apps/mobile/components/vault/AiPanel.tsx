@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 
 import { isEmptySetup, normalizeAiSetup, type AiSetup } from '../../lib/ai/aiSetup';
 import { useAiSetupFile } from '../../lib/ai/aiSetupState';
@@ -69,6 +69,7 @@ import {
 import {
   AI_CONVERSATIONS_PATH,
   AI_INTERRUPTED_TEXT,
+  adoptCustomTitle,
   aiHistoryNeedsWrite,
   deleteConversation,
   finalizeInterruptedConversations,
@@ -76,8 +77,11 @@ import {
   lastMessageIsPendingUser,
   newConversation,
   newAiMessageId,
+  normalizeConversationTitle,
   parseAiConversations,
+  renameConversation,
   scopeConversationsToVault,
+  titleAfterMessage,
   titleFromUserText,
   upsertConversation,
   withInterruptedReply,
@@ -261,6 +265,9 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
   // Menu contextuel clic droit sur une conversation (suppression).
   const [contextMenu, setContextMenu] = useState<{ conversationId: string; title: string; x: number; y: number } | null>(null);
   const conversationsRef = useRef(conversations);
+  // « Renommer » : conversation en cours de renommage et nom saisi.
+  const [renameTarget, setRenameTarget] = useState<{ conversationId: string } | null>(null);
+  const [renameText, setRenameText] = useState('');
   const activeRef = useRef(active);
   // Toute sélection venant de l'utilisatrice est mémorisée pour la session
   // (aiSession.ts), isolée par coffre actif.
@@ -433,7 +440,9 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
         const runningId = snap.busy && snapForThisVault ? snap.conversationId : null;
         const finalized = finalizeInterruptedConversations(parsed, runningId);
         const withRuntime =
-          snapForThisVault && snap.conversation ? upsertConversation(finalized.list, snap.conversation) : finalized.list;
+          snapForThisVault && snap.conversation
+          ? upsertConversation(finalized.list, adoptCustomTitle(snap.conversation, finalized.list.find((c) => c.id === snap.conversation?.id)))
+          : finalized.list;
         let session = getAiSessionConversation(vaultKey);
         if (session && lastMessageIsPendingUser(session) && session.id !== runningId) {
           session = withInterruptedReply(session);
@@ -500,6 +509,34 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
     [applyComposer, persist, scheduleDraftsPersist, setActive, vaultKey],
   );
 
+  const openRename = useCallback((conversationId: string) => {
+    setContextMenu(null);
+    const target =
+      conversationsRef.current.find((c) => c.id === conversationId) ?? (activeRef.current.id === conversationId ? activeRef.current : undefined);
+    setRenameText(target?.title ?? '');
+    setRenameTarget({ conversationId });
+  }, []);
+
+  const submitRename = useCallback(() => {
+    if (!renameTarget) return;
+    // Nom vide : refusé, la fenêtre reste ouverte.
+    if (!normalizeConversationTitle(renameText)) return;
+    const id = renameTarget.conversationId;
+    const list = conversationsRef.current;
+    const inList = list.some((c) => c.id === id);
+    const source = inList ? list : activeRef.current.id === id ? [activeRef.current, ...list] : list;
+    const { conversations: renamedList, renamed } = renameConversation(source, id, renameText);
+    setRenameTarget(null);
+    if (!renamed) return;
+    const nextList = inList ? renamedList : renamedList.filter((c) => c.id !== id || c.messages.length > 0);
+    if (activeRef.current.id === id) {
+      setActive({ ...activeRef.current, title: renamed.title, titleCustom: true, titleUpdatedAt: renamed.titleUpdatedAt, updatedAt: renamed.updatedAt });
+    }
+    // Une conversation encore vide n'est pas enregistrée : son nom partira avec son premier message.
+    if (inList || renamed.messages.length > 0) persist(nextList);
+    else setConversations(nextList);
+  }, [persist, renameTarget, renameText, setActive]);
+
   // Fermeture du menu contextuel clic droit (Escape ou clic ailleurs).
   useEffect(() => {
     if (!contextMenu || Platform.OS !== 'web' || typeof window === 'undefined') return;
@@ -558,7 +595,15 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
       if (!snap.conversation) return;
       const snapVault = snap.vaultId ?? snap.conversation.vaultId ?? 'default';
       if (snapVault !== vaultKeyRef.current) return;
-      const next = snap.conversation;
+      // Une génération partie avant un renommage revient avec l'ancien titre :
+      // le titre choisi à la main est conservé.
+      const fromList = conversationsRef.current.find((c) => c.id === snap.conversation?.id);
+      const fromActive = activeRef.current.id === snap.conversation.id ? activeRef.current : undefined;
+      const known =
+        fromActive?.titleCustom && (!fromList?.titleCustom || (fromActive.titleUpdatedAt ?? '') >= (fromList.titleUpdatedAt ?? ''))
+          ? fromActive
+          : fromList;
+      const next = adoptCustomTitle(snap.conversation, known);
       setConversations((list) => upsertConversation(list, next));
       if (activeRef.current.id === next.id) setActiveState(next);
     });
@@ -576,7 +621,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
       const assistant: AiStoredMessage = { id: newAiMessageId(), role: 'assistant', content: body, at: now };
       const next: AiConversation = {
         ...current,
-        title: current.messages.length === 0 ? 'Suggestions' : current.title,
+        title: current.messages.length === 0 ? titleAfterMessage(current, 'Suggestions') : current.title,
         updatedAt: now,
         messages: [...current.messages, assistant],
       };
@@ -778,7 +823,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
     const started: AiConversation = {
       ...active,
       ...(setupNow ? { setup: setupNow } : {}),
-      title: active.messages.length === 0 ? titleFromUserText(trimmed || pendingAttachments[0]?.name || '') : active.title,
+      title: active.messages.length === 0 ? titleAfterMessage(active, titleFromUserText(trimmed || pendingAttachments[0]?.name || '')) : active.title,
       updatedAt: now,
       messages: [...active.messages, userMsg],
     };
@@ -964,7 +1009,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
                   e.preventDefault();
                   e.stopPropagation();
                   const menuW = 220;
-                  const menuH = 44;
+                  const menuH = 88;
                   const x = Math.max(8, Math.min(e.clientX, windowWidth - menuW - 8));
                   const y = Math.max(8, Math.min(e.clientY, windowHeight - menuH - 8));
                   setContextMenu({ conversationId: c.id, title: c.title, x, y });
@@ -985,7 +1030,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
                   conversationId: c.id,
                   title: c.title,
                   x: Math.max(8, Math.min(40, windowWidth - 228)),
-                  y: Math.max(8, Math.min(120, windowHeight - 52)),
+                  y: Math.max(8, Math.min(120, windowHeight - 96)),
                 });
               }}
               accessibilityRole="button"
@@ -1406,6 +1451,60 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
         }}
         onDeny={(reason) => setError(reason)}
       />
+      <Modal visible={renameTarget !== null} transparent animationType="fade" onRequestClose={() => setRenameTarget(null)}>
+        <Pressable
+          style={styles.renameBackdrop}
+          onPress={() => setRenameTarget(null)}
+          accessibilityRole="button"
+          accessibilityLabel="Annuler le renommage"
+        >
+          <Pressable
+            style={[styles.renameDialog, { backgroundColor: theme.surface, borderColor: theme.border }]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <Text style={[styles.title, { color: theme.text }]}>Renommer la conversation</Text>
+            <TextInput
+              value={renameText}
+              onChangeText={setRenameText}
+              autoFocus
+              selectTextOnFocus
+              maxLength={120}
+              returnKeyType="done"
+              onSubmitEditing={submitRename}
+              onKeyPress={(e) => {
+                if ((e.nativeEvent as { key?: string }).key === 'Escape') setRenameTarget(null);
+              }}
+              placeholder="Nom de la conversation"
+              placeholderTextColor={theme.textMuted}
+              accessibilityLabel="Nouveau nom de la conversation"
+              style={[styles.renameInput, { color: theme.text, borderColor: theme.border, backgroundColor: theme.background }]}
+            />
+            <View style={styles.renameActions}>
+              <Pressable
+                onPress={() => setRenameTarget(null)}
+                accessibilityRole="button"
+                accessibilityLabel="Annuler le renommage"
+                style={[styles.renameBtn, { borderColor: theme.border }]}
+              >
+                <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Annuler</Text>
+              </Pressable>
+              <Pressable
+                onPress={submitRename}
+                disabled={!normalizeConversationTitle(renameText)}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: !normalizeConversationTitle(renameText) }}
+                accessibilityLabel="Valider le nouveau nom"
+                style={[
+                  styles.renameBtn,
+                  { borderColor: theme.accent, backgroundColor: theme.accent, opacity: normalizeConversationTitle(renameText) ? 1 : 0.45 },
+                ]}
+              >
+                <Text style={{ color: '#fff', fontSize: 13, fontWeight: '600' }}>Renommer</Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
       {contextMenu ? (
         <View
           style={[
@@ -1419,6 +1518,14 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
           ]}
           accessibilityLabel={`Menu de la conversation ${contextMenu.title}`}
         >
+          <Pressable
+            onPress={() => openRename(contextMenu.conversationId)}
+            accessibilityRole="button"
+            accessibilityLabel={`Renommer la conversation ${contextMenu.title}`}
+            style={styles.contextMenuItem}
+          >
+            <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>✏️ Renommer</Text>
+          </Pressable>
           <Pressable
             onPress={() => removeConversation(contextMenu.conversationId)}
             accessibilityRole="button"
@@ -1484,4 +1591,9 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   contextMenuItem: { paddingHorizontal: 12, paddingVertical: 8 },
+  renameBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center', padding: 16 },
+  renameDialog: { width: '100%', maxWidth: 420, borderWidth: 1, borderRadius: 12, padding: 14, gap: 10 },
+  renameInput: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, minHeight: 40, fontSize: 14 },
+  renameActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
+  renameBtn: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7 },
 });

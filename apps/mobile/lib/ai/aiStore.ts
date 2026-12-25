@@ -53,6 +53,13 @@ export type AiConversation = {
   // Outils, skills et consignes de CETTE conversation (bulle « + » du champ de
   // saisie, aiSetup.ts). Absent = réglages par défaut du coffre.
   setup?: AiSetup;
+  // Titre choisi à la main (« Renommer » du menu de la conversation).
+  // Tant qu'il est vrai, le titre automatique (premier message) ne le remplace pas.
+  titleCustom?: boolean;
+  // Date du dernier renommage manuel : en cas de fusion (synchro, écriture du
+  // runtime), le renommage le plus récent l'emporte sur une copie partie d'un
+  // ancien titre.
+  titleUpdatedAt?: string;
 };
 
 export function parseStoredAttachments(raw: unknown): AiStoredAttachment[] | undefined {
@@ -109,6 +116,9 @@ export function parseAiConversations(text: string | null | undefined): AiConvers
         updatedAt: typeof c.updatedAt === 'string' ? c.updatedAt : '',
         ...(typeof c.vaultId === 'string' && c.vaultId.trim() ? { vaultId: c.vaultId.trim() } : {}),
         ...(c.setup && typeof c.setup === 'object' && !Array.isArray(c.setup) ? { setup: normalizeAiSetup(c.setup) } : {}),
+        ...(c.titleCustom === true && typeof c.title === 'string' && c.title.trim()
+          ? { titleCustom: true, ...(typeof c.titleUpdatedAt === 'string' && c.titleUpdatedAt ? { titleUpdatedAt: c.titleUpdatedAt } : {}) }
+          : {}),
         messages: Array.isArray(c.messages)
           ? c.messages
               .filter(
@@ -154,6 +164,56 @@ export function titleFromUserText(text: string): string {
   const line = text.trim().split(/\s+/).join(' ');
   if (!line) return 'Nouvelle conversation';
   return line.length > 48 ? `${line.slice(0, 45)}…` : line;
+}
+
+export const AI_CONVERSATION_TITLE_MAX = 120;
+
+// Nom saisi dans « Renommer » : espaces autour retirés, longueur bornée.
+// null si vide (renommage refusé).
+export function normalizeConversationTitle(raw: string): string | null {
+  const title = raw.trim();
+  if (!title) return null;
+  return title.length > AI_CONVERSATION_TITLE_MAX ? title.slice(0, AI_CONVERSATION_TITLE_MAX).trim() : title;
+}
+
+// Titre à enregistrer quand un message arrive : le titre choisi à la main
+// est conservé, sinon le titre automatique proposé.
+export function titleAfterMessage(conversation: AiConversation, automaticTitle: string): string {
+  return conversation.titleCustom ? conversation.title : automaticTitle;
+}
+
+function titleStamp(c: Pick<AiConversation, 'titleUpdatedAt'>): number {
+  const t = typeof c.titleUpdatedAt === 'string' ? Date.parse(c.titleUpdatedAt) : NaN;
+  return Number.isNaN(t) ? 0 : t;
+}
+
+// Garde le titre choisi à la main quand une copie de la conversation partie
+// d'un état antérieur (génération en cours, session) revient avec l'ancien titre.
+export function adoptCustomTitle(incoming: AiConversation, known: AiConversation | null | undefined): AiConversation {
+  if (!known || known.id !== incoming.id || known.titleCustom !== true) return incoming;
+  if (incoming.titleCustom === true && titleStamp(incoming) >= titleStamp(known)) return incoming;
+  return {
+    ...incoming,
+    title: known.title,
+    titleCustom: true,
+    ...(known.titleUpdatedAt ? { titleUpdatedAt: known.titleUpdatedAt } : {}),
+  };
+}
+
+// Renomme une conversation. Nom vide : rien ne change (renamed = null).
+// `updatedAt` avance pour que la synchro considère la conversation modifiée.
+export function renameConversation(
+  conversations: readonly AiConversation[],
+  conversationId: string,
+  rawTitle: string,
+  now = new Date(),
+): { conversations: AiConversation[]; renamed: AiConversation | null } {
+  const title = normalizeConversationTitle(rawTitle);
+  const target = conversations.find((c) => c.id === conversationId);
+  if (!title || !target) return { conversations: [...conversations], renamed: null };
+  const at = now.toISOString();
+  const renamed: AiConversation = { ...target, title, titleCustom: true, titleUpdatedAt: at, updatedAt: at };
+  return { conversations: conversations.map((c) => (c.id === conversationId ? renamed : c)), renamed };
 }
 
 export function upsertConversation(
