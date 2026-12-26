@@ -338,7 +338,11 @@ export class EditableTableWidget extends WidgetType {
   }
 
   private build(wrap: HTMLElement, view: EditorView): void {
-    const table = parseMarkdownTable(this.source);
+    // L'écouteur « focusout » est posé une seule fois sur le DOM du widget et
+    // garde l'instance d'origine : this.source peut donc être périmé après
+    // des modifications. On relit la source actuelle dans le document.
+    const source = blockAt(view, wrap)?.source ?? this.source;
+    const table = parseMarkdownTable(source);
     const colors = this.colors;
     const editable = isEditable(view);
     const activeEl =
@@ -365,13 +369,13 @@ export class EditableTableWidget extends WidgetType {
           if (r === active.row && k === active.col) continue;
           renderCellInline(c, table.rows[r]?.[k] ?? '', colors, this.callbacks);
         }
-        wrap.dataset.source = this.source;
+        wrap.dataset.source = source;
         return;
       }
     }
 
     wrap.textContent = '';
-    wrap.dataset.source = this.source;
+    wrap.dataset.source = source;
 
     const tools = document.createElement('div');
     tools.className = 'cm-md-table-tools';

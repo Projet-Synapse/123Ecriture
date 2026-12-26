@@ -135,16 +135,51 @@ function arrowIntoTable(view: EditorView, direction: 1 | -1): boolean {
   if (!isRendered(view, block.from)) return false;
   const parsed = parseMarkdownTable(block.source);
   const cell = direction === 1 ? { row: 0, col: 0 } : { row: parsed.rows.length - 1, col: 0 };
-  requestCellFocus(view, { ...cell, selectAll: false, caret: direction === 1 ? 'start' : 'end' });
   if (!focusTableCellFromEditor(view, block.from, cell, direction === 1 ? 'start' : 'end')) {
-    // Le widget n'est pas encore dessiné : poser la sélection dedans, le rendu ouvrira la cellule.
+    // Le widget n'est pas encore dessiné : demander le focus pour son rendu.
+    // (Ne pas le demander quand la cellule a déjà le focus : la demande
+    // resterait en attente et serait rejouée au prochain redessin du
+    // tableau, replaçant la sélection dedans après un clic ailleurs.)
+    requestCellFocus(view, { ...cell, selectAll: false, caret: direction === 1 ? 'start' : 'end' });
     view.dispatch({ selection: EditorSelection.cursor(direction === 1 ? block.from : block.to) });
   }
   return true;
 }
 
+/**
+ * Clic sur la ligne juste SOUS un tableau rendu, après avoir édité une
+ * cellule d'EN-TÊTE : CodeMirror pose alors la sélection à la fin du
+ * tableau (block.to, avant le saut de ligne) au lieu du début de la ligne
+ * cliquée. Le curseur dessiné reste au bon endroit, mais Retour arrière
+ * efface la dernière barre du tableau, et ↑ ne voit plus la ligne sous le
+ * tableau. On replace donc une sélection vide posée exactement à block.to
+ * au début de la ligne suivante (block.to + 1). En mode Intermédiaire, le
+ * tableau rendu ne peut pas recevoir le curseur à cet endroit autrement.
+ */
+function selectionBelowTable(): Extension {
+  return EditorView.updateListener.of((update) => {
+    if (!update.selectionSet && !update.docChanged) return;
+    const sel = update.state.selection.main;
+    if (!sel.empty) return;
+    const doc = update.state.doc;
+    const block = findTableBlocks(doc.toString()).find((t) => t.to === sel.head);
+    if (!block) return;
+    if (block.to + 1 > doc.length || doc.sliceString(block.to, block.to + 1) !== '\n') return;
+    if (!isRendered(update.view, block.from)) return;
+    const view = update.view;
+    setTimeout(() => {
+      const current = view.state.selection.main;
+      if (!current.empty || current.head !== block.to) return;
+      if (view.state.doc.sliceString(block.to, block.to + 1) !== '\n') return;
+      view.dispatch({ selection: EditorSelection.cursor(block.to + 1) });
+    }, 0);
+  });
+}
+
 export function tableKeymap(): Extension {
-  return Prec.high(
+  return [
+    selectionBelowTable(),
+    Prec.high(
     keymap.of([
       { key: 'Tab', run: (view) => tabInRawTable(view, 1) },
       { key: 'Shift-Tab', run: (view) => tabInRawTable(view, -1) },
@@ -152,5 +187,6 @@ export function tableKeymap(): Extension {
       { key: 'ArrowDown', run: (view) => arrowIntoTable(view, 1) },
       { key: 'ArrowUp', run: (view) => arrowIntoTable(view, -1) },
     ]),
-  );
+    ),
+  ];
 }
