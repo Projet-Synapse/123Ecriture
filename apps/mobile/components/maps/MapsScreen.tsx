@@ -169,6 +169,8 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   const [ghost, setGhost] = useState(true);
   const [floorName, setFloorName] = useState<string | null>(null);
   const [confirmDel, setConfirmDel] = useState(false);
+  // Retrait de la carte : confirmation (comme pour un étage), liée à la carte visée.
+  const [confirmRemoveMapId, setConfirmRemoveMapId] = useState<string | null>(null);
   const [selOpening, setSelOpening] = useState<string | null>(null);
   // Barre des épingles : masquable pour voir la carte en entier (état retenu sur l'appareil).
   const [pinsPanelHidden, setPinsPanelHidden] = useState(readPinsPanelHidden);
@@ -686,37 +688,50 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
         <Text style={[styles.title, { color: theme.text }]}>🗺️ Cartographie</Text>
         <ScrollView horizontal style={styles.chipsBar} contentContainerStyle={styles.chips} showsHorizontalScrollIndicator={false}>
           {file.maps.map((m) => (
-            <Pressable key={m.id} onPress={() => setActiveId(m.id)} accessibilityRole="button" accessibilityState={{ selected: m.id === active?.id }} style={[styles.chip, { borderColor: theme.accent, backgroundColor: m.id === active?.id ? theme.accent + '33' : 'transparent' }]}>
+            <Pressable key={m.id} onPress={() => { setActiveId(m.id); setConfirmRemoveMapId(null); }} accessibilityRole="button" accessibilityState={{ selected: m.id === active?.id }} style={[styles.chip, { borderColor: theme.accent, backgroundColor: m.id === active?.id ? theme.accent + '33' : 'transparent' }]}>
               <Text style={{ color: theme.text, fontSize: 12 }}>{m.plan ? '📐 ' : ''}{m.name} · {m.pins.length}</Text>
             </Pressable>
           ))}
           <Pressable onPress={() => setDialog({ kind: 'new' })} style={btn} accessibilityLabel="Nouvelle carte">
             <Text style={{ color: theme.accent, fontSize: 12 }}>＋ Nouvelle carte</Text>
           </Pressable>
+          {active && (confirmRemoveMapId === active.id ? (
+            <>
+              <Pressable onPress={() => { run((f) => removeMap(f, active.id)); setConfirmRemoveMapId(null); setActiveId(null); }} style={[styles.btn, { borderColor: theme.danger }]} accessibilityLabel={'Confirmer le retrait de la carte ' + active.name}>
+                <Text style={{ color: theme.danger, fontSize: 12 }} numberOfLines={1}>Retirer la carte « {active.name} » de la cartographie ?</Text>
+              </Pressable>
+              <Pressable onPress={() => setConfirmRemoveMapId(null)} style={btn} accessibilityLabel="Annuler le retrait de la carte">
+                <Text style={{ color: theme.textMuted, fontSize: 12 }}>✕</Text>
+              </Pressable>
+            </>
+          ) : (
+            <Pressable onPress={() => setConfirmRemoveMapId(active.id)} style={btn} accessibilityLabel="Retirer la carte">
+              <Text style={{ color: theme.textMuted, fontSize: 12 }}>Retirer</Text>
+            </Pressable>
+          ))}
         </ScrollView>
       </View>
       {active && (
         <View style={[styles.toolbar, { borderBottomColor: theme.border }]}>
           {draft ? (
             <>
-              <Text style={{ color: theme.accent, fontSize: 12, flexShrink: 1 }} numberOfLines={1}>{draft.rect ? (ROOM_SHAPES.find((s) => s.id === draft.roomShape)?.icon ?? '▭') + ' ' + (ROOM_SHAPES.find((s) => s.id === draft.roomShape)?.label ?? 'Pièce') + ' : glisse d’un coin à l’autre (ou touche deux coins)' : (draft.kind === 'zones' ? '⬠' : draft.kind === 'rooms' ? '⬡' : '〰') + ' Touche la carte : sommet ' + (draft.points.length + 1)}</Text>
+              <Text style={{ color: theme.accent, fontSize: 12, flexShrink: 1 }} numberOfLines={1}>{draft.rect ? (ROOM_SHAPES.find((s) => s.id === draft.roomShape)?.icon ?? '▭') + ' ' + (ROOM_SHAPES.find((s) => s.id === draft.roomShape)?.label ?? 'Pièce') + ' : glisse d’un coin à l’autre (ou touche deux coins)' : (draft.kind === 'zones' ? '⬠' : draft.kind === 'rooms' ? '⬡' : '〰') + (draft.kind === 'paths' ? ' Glisse pour tracer le chemin, ou touche la carte : sommet ' : ' Touche la carte : sommet ') + (draft.points.length + 1)}</Text>
               <Pressable onPress={() => setDraft((d) => (d ? { ...d, points: d.points.slice(0, -1) } : d))} style={btn} accessibilityLabel="Retirer le dernier point"><Text style={{ color: theme.text, fontSize: 12 }}>↶ Point</Text></Pressable>
               <Pressable onPress={finishDraw} disabled={draft.points.length < minPoints(draft.kind)} style={[styles.btn, { borderColor: theme.accent, opacity: draft.points.length < minPoints(draft.kind) ? 0.4 : 1 }]} accessibilityLabel="Terminer le tracé"><Text style={{ color: theme.accent, fontSize: 12 }}>✓ Terminer</Text></Pressable>
               <Pressable onPress={() => setDraft(null)} style={btn} accessibilityLabel="Abandonner le tracé"><Text style={{ color: theme.textMuted, fontSize: 12 }}>✕</Text></Pressable>
             </>
           ) : (
             <ToolRow wide={wide}>
-              <Pressable onPress={() => { setRoomMenuOpen(false); setPlaceNote(null); setAddMode((a) => !a); }} style={[styles.btn, { borderColor: addMode ? theme.accent : theme.border, backgroundColor: addMode ? theme.accent + '33' : 'transparent' }]} accessibilityLabel="Ajouter une épingle">
+              <Pressable onPress={() => { setRoomMenuOpen(false); setPlaceNote(null); setLassoMode(false); setOpenTool(null); setAddMode((a) => !a); }} style={[styles.btn, { borderColor: addMode ? theme.accent : theme.border, backgroundColor: addMode ? theme.accent + '33' : 'transparent' }]} accessibilityLabel="Ajouter une épingle">
             <Text style={{ color: addMode ? theme.accent : theme.text, fontSize: 12 }}>{addMode ? (placeNote ? '📍 Où placer « ' + baseName(placeNote) + ' » ?' : '📍 Clique sur la carte…') : '📍 Épingle'}</Text>
           </Pressable>
-              <Pressable onPress={() => startDraw('zones')} style={btn} accessibilityLabel="Dessiner une zone"><Text style={{ color: theme.text, fontSize: 12 }}>⬠ Zone</Text></Pressable>
-              <Pressable onPress={() => { setRoomMenuOpen(false); setAddMode(false); setOpenTool(null); setSelShape(null); setLassoMode((l) => !l); }} style={[styles.btn, { borderColor: lassoMode ? theme.accent : theme.border, backgroundColor: lassoMode ? theme.accent + '33' : 'transparent' }]} accessibilityLabel="Zone au lasso"><Text style={{ color: lassoMode ? theme.accent : theme.text, fontSize: 12 }}>{lassoMode ? '➰ Entoure la zone…' : '➰ Lasso'}</Text></Pressable>
+              <Pressable onPress={() => { setRoomMenuOpen(false); setAddMode(false); setOpenTool(null); setSelShape(null); setLassoMode((l) => !l); }} style={[styles.btn, { borderColor: lassoMode ? theme.accent : theme.border, backgroundColor: lassoMode ? theme.accent + '33' : 'transparent' }]} accessibilityLabel="Dessiner une zone au lasso" accessibilityState={{ selected: lassoMode }}><Text style={{ color: lassoMode ? theme.accent : theme.text, fontSize: 12 }}>{lassoMode ? '⬠ Entoure la zone…' : '⬠ Zone'}</Text></Pressable>
               <Pressable onPress={() => startDraw('paths')} style={btn} accessibilityLabel="Dessiner un chemin"><Text style={{ color: theme.text, fontSize: 12 }}>〰 Chemin</Text></Pressable>
               {active.plan && (
                 <>
                   <Pressable onPress={() => { setAddMode(false); setLassoMode(false); setOpenTool(null); setRoomMenuOpen((o) => !o); }} style={[styles.btn, { borderColor: roomMenuOpen ? theme.accent : theme.border, backgroundColor: roomMenuOpen ? theme.accent + '33' : 'transparent' }]} accessibilityRole="button" accessibilityLabel="Choisir une forme de pièce" accessibilityState={{ expanded: roomMenuOpen }}><Text style={{ color: roomMenuOpen ? theme.accent : theme.text, fontSize: 12 }}>{curRoomShape.icon} Pièce · {curRoomShape.label} {roomMenuOpen ? '▴' : '▾'}</Text></Pressable>
                   {OPENING_TYPES.map((o) => (
-                    <Pressable key={o.id} onPress={() => { setRoomMenuOpen(false); setAddMode(false); setSelShape(null); setOpenTool((t) => (t === o.id ? null : o.id)); }} style={[styles.btn, { borderColor: openTool === o.id ? theme.accent : theme.border, backgroundColor: openTool === o.id ? theme.accent + '33' : 'transparent' }]} accessibilityLabel={o.label}><Text style={{ color: openTool === o.id ? theme.accent : theme.text, fontSize: 12 }}>{openTool === o.id ? o.icon + ' Touche un mur…' : o.icon + ' ' + o.label}</Text></Pressable>
+                    <Pressable key={o.id} onPress={() => { setRoomMenuOpen(false); setAddMode(false); setLassoMode(false); setSelShape(null); setOpenTool((t) => (t === o.id ? null : o.id)); }} style={[styles.btn, { borderColor: openTool === o.id ? theme.accent : theme.border, backgroundColor: openTool === o.id ? theme.accent + '33' : 'transparent' }]} accessibilityLabel={o.label}><Text style={{ color: openTool === o.id ? theme.accent : theme.text, fontSize: 12 }}>{openTool === o.id ? o.icon + ' Touche un mur…' : o.icon + ' ' + o.label}</Text></Pressable>
                   ))}
                 </>
               )}
@@ -739,9 +754,6 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
           <Pressable onPress={() => setZoomCmd((z) => ({ n: z.n + 1, kind: 'out' }))} style={btn} accessibilityLabel="Dézoomer"><Text style={{ color: theme.text }}>−</Text></Pressable>
           <Pressable onPress={() => setZoomCmd((z) => ({ n: z.n + 1, kind: 'in' }))} style={btn} accessibilityLabel="Zoomer"><Text style={{ color: theme.text }}>＋</Text></Pressable>
           <Pressable onPress={() => setZoomCmd((z) => ({ n: z.n + 1, kind: 'fit' }))} style={btn} accessibilityLabel="Tout voir"><Text style={{ color: theme.text, fontSize: 12 }}>Tout voir</Text></Pressable>
-          <Pressable onPress={() => { run((f) => removeMap(f, active.id)); setActiveId(null); }} style={btn} accessibilityLabel="Retirer la carte">
-            <Text style={{ color: theme.textMuted, fontSize: 12 }}>Retirer</Text>
-          </Pressable>
         </View>
       )}
       {active?.plan && roomMenuOpen && !draft && (
@@ -879,7 +891,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
               <>
                 <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13, marginTop: 8 }}>À placer ({unplaced.length})</Text>
                 {unplaced.map((u) => (
-                  <Pressable key={u.relPath} onPress={() => { setPlaceNote(u.relPath); setAddMode(true); }} style={styles.pinRow} accessibilityLabel={'Placer ' + baseName(u.relPath)}>
+                  <Pressable key={u.relPath} onPress={() => { setPlaceNote(u.relPath); setLassoMode(false); setOpenTool(null); setRoomMenuOpen(false); setAddMode(true); }} style={styles.pinRow} accessibilityLabel={'Placer ' + baseName(u.relPath)}>
                     <Text numberOfLines={1} style={{ color: placeNote === u.relPath ? theme.accent : theme.text, fontSize: 12 }}>
                       <Text style={{ color: u.spec.color }}>●</Text> {baseName(u.relPath)}
                     </Text>

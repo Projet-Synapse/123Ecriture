@@ -324,6 +324,11 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
           cur.pin = null;
           cur.lasso = [[r0.rx, r0.ry]];
         }
+        // Chemin : le glisser trace le chemin à main levée (au lieu de déplacer la carte).
+        if (geo.current.draft?.kind === 'paths' && !lassoRef.current && cur.dist === 0) {
+          cur.pin = null;
+          cur.lasso = [[r0.rx, r0.ry]];
+        }
         // Rectangle de pièce : glisser d'un coin à l'autre (ou deux appuis).
         if (geo.current.draft?.rect && geo.current.draft.points.length === 0) cur.rect = [r0.rx, r0.ry];
         // Pièce sélectionnée : la glisser la déplace.
@@ -437,6 +442,17 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
             if (vd) onVertexMove?.(vd.i, vd.rx, vd.ry, vd.insert);
             return null;
           });
+          return;
+        }
+        if (cur.lasso && geo.current.draft?.kind === 'paths' && !lassoRef.current) {
+          const pts = cur.lasso;
+          setLassoLive(null);
+          if (tap || pts.length < 2) {
+            const [px, py] = pts[0];
+            if (px >= 0 && px <= 1 && py >= 0 && py <= 1) onDrawPoint?.(px, py);
+          } else {
+            for (const q of pts) onDrawPoint?.(q[0], q[1]);
+          }
           return;
         }
         if (cur.lasso) {
