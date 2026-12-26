@@ -48,17 +48,12 @@ export function UpdateGate({ children }: { children: React.ReactNode }) {
 
   if (state !== 'retard') {
     // En vérification, à jour, ou réseau indisponible : l'app démarre
-    // normalement. Le bandeau discret si la vérification a échoué.
-    return (
-      <>
-        {state === 'échec' ? (
-          <View style={styles.bandeau}>
-            <Text style={styles.bandeauTexte}>⚠️ Vérification de mise à jour impossible (réseau ?)</Text>
-          </View>
-        ) : null}
-        {children}
-      </>
-    );
+    // normalement. Un échec de cette vérification AUTOMATIQUE (réseau)
+    // n'affiche rien : l'ancien bandeau, posé à côté de l'app par le
+    // conteneur racine web (#root en ligne), occupait toute une colonne à
+    // gauche (demande du 26/12/2026). Le résultat d'une vérification
+    // lancée à la main reste visible dans Paramètres → À propos.
+    return <>{children}</>;
   }
 
   return (
@@ -90,6 +85,4 @@ const styles = StyleSheet.create({
   boutonOccupé: { opacity: 0.6 },
   boutonTexte: { fontSize: 16, fontWeight: '700', color: '#fff' },
   hint: { fontSize: 12, textAlign: 'center', color: '#8a8fa0' },
-  bandeau: { backgroundColor: '#5a4a12', padding: 8 },
-  bandeauTexte: { color: '#ffd98a', textAlign: 'center', fontSize: 12 },
 });
