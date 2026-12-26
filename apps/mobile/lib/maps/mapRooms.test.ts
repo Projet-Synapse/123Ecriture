@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseRoomName, polyArea, rectFromCorners, ROOM_SHAPES, roomFontSize, roomShapeFromCorners, snapMove, snapPoint, snapRoomToNeighbors, visualCenter } from './mapPlan';
+import { parseRoomName, polyArea, rectFromCorners, ROOM_SHAPES, roomFontSize, roomShapeFromCorners, snapMove, snapPoint, snapRoomToNeighbors, visualCenter, roomSnapThreshold } from './mapPlan';
 import { normalizeRoom, pointInPoly } from './mapShapes';
 import { addShape, mergeMapsWithoutBase, normalizeMapsFile, serializeMapsFile, shapesOf, type MapsFile } from './mapsFile';
 
@@ -107,5 +107,22 @@ describe('pièces', () => {
     const leftOfEdge: [number, number][] = [[5, 100], [105, 100], [105, 200], [5, 200]];
     const snapped = snapRoomToNeighbors(leftOfEdge, [nearEdge], 30, { width: 1000, height: 1000 });
     expect(Math.min(...snapped.map((p) => p[0]))).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('portée de l’aimantation entre pièces', () => {
+  it('un peu moins d’une case, plus large qu’avant (12,5 → 20 pour une grille de 25)', () => {
+    expect(roomSnapThreshold(25)).toBe(20);
+    expect(roomSnapThreshold(10)).toBe(16);
+    expect(roomSnapThreshold(50)).toBe(40);
+  });
+
+  it('déplacement : collage bord-à-bord à 18 unités, là où l’ancienne portée (12,5) ne prenait pas', () => {
+    const a: [number, number][] = [[100, 100], [200, 100], [200, 200], [100, 200]];
+    const moved: [number, number][] = [[218, 130], [318, 130], [318, 230], [218, 230]];
+    expect(snapRoomToNeighbors(moved, [a], 12.5)).toEqual(moved);
+    expect(snapRoomToNeighbors(moved, [a], roomSnapThreshold(25))).toEqual([[200, 130], [300, 130], [300, 230], [200, 230]]);
+    const far: [number, number][] = [[225, 130], [325, 130], [325, 230], [225, 230]];
+    expect(snapRoomToNeighbors(far, [a], roomSnapThreshold(25))).toEqual(far);
   });
 });

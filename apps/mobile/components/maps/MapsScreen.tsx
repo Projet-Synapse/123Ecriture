@@ -3,12 +3,12 @@ import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDim
 
 import { isImageFile } from '../../lib/files/imageFormats';
 import { mapsStore, newMapId, useMaps } from '../../lib/maps';
-import { gridOf, gridShown, lassoPolygon, parseRoomName, PLAN_SIZES, ROOM_SHAPES, roomFontSize, roomShapeFromCorners, snapMove, snapOn, snapPoint, snapRelative, snapRoomToNeighbors, visualCenter, type RoomShape , doorSwingPath, nearestEdge, openingGeom, OPENING_TYPES, remapOpeningsOnInsert, remapOpeningsOnRemove, type OpeningType } from '../../lib/maps/mapPlan';
+import { gridOf, lassoPolygon, parseRoomName, PLAN_SIZES, ROOM_SHAPES, roomFontSize, roomShapeFromCorners, snapOn, snapPoint, snapToGrid, snapRelative, snapRoomToNeighbors, visualCenter, roomSnapThreshold, type RoomShape , doorSwingPath, nearestEdge, openingGeom, OPENING_TYPES, remapOpeningsOnInsert, remapOpeningsOnRemove, type OpeningType } from '../../lib/maps/mapPlan';
 import { addFloor, countOnFloor, floorBelow, floorOf, moveFloor, onFloor, removeFloor, renameFloor } from '../../lib/maps/mapFloors';
 import { addOpening, removeOpening, removeShapeWithOpenings, setOpenings, updateOpening } from '../../lib/maps/mapsFile';
 import type { OpeningDisplay , ShapeDisplay } from './ShapesLayer';
 import { createWikilinkResolver } from '../../lib/notes/wikilinkResolution';
-import { addMap, addPlanMap, addPin, addShape, baseName, removeMap, removePin, removeShape, shapesOf, updateMap, updatePin, updateShape, type VaultMap } from '../../lib/maps/mapsFile';
+import { addMap, addPlanMap, addPin, addShape, baseName, removeMap, removePin, removeShape, shapesOf, updatePin, updateShape, type VaultMap } from '../../lib/maps/mapsFile';
 import { useVaultLinkIndex } from '../../lib/linkIndex';
 import { cartoSpecs, cartoTagOf, unplacedNotes } from '../../lib/maps/mapTags';
 import { useSupertags } from '../../lib/supertags';
@@ -24,6 +24,7 @@ import { foldText, searchPins } from '../../lib/maps/mapSearch';
 import { DEFAULT_ROOM_FILL, DEFAULT_WALL_COLOR, DEFAULT_WALL_WIDTH, type MapRoom, centroid, DEFAULT_PATH_COLOR, DEFAULT_PATH_WIDTH, DEFAULT_ZONE_COLOR, DEFAULT_ZONE_OPACITY, minPoints, type MapPath, type MapZone, type Pt, type ShapeKind } from '../../lib/maps/mapShapes';
 import { ShapeCard } from './ShapeCard';
 import { DEFAULT_PIN_COLOR } from '../../lib/maps/mapStyle';
+import { snapAxis, type ResizeOptions } from '../../lib/maps/mapResize';
 
 // ✒️ 123ECRITURE — components/maps/MapsScreen.tsx — la section 🗺️ Cartographie
 //////////////////////////////////////////////////////////////////////////////
@@ -46,6 +47,28 @@ import { DEFAULT_PIN_COLOR } from '../../lib/maps/mapStyle';
 type Props = { theme: Theme; onOpenNote: (relPath: string) => void; onOpenWikilink?: (target: string) => void };
 
 const now = () => new Date().toISOString();
+
+// Barre des épingles masquée : préférence d'affichage locale (localStorage
+// desktop/web ; en mémoire seulement si indisponible, ex. Android).
+const PINS_PANEL_KEY = '123ecriture.carto.pinsPanelHidden';
+let pinsPanelHiddenMemory = false;
+function readPinsPanelHidden(): boolean {
+  try {
+    const ls = (globalThis as { localStorage?: Storage }).localStorage;
+    if (ls) return ls.getItem(PINS_PANEL_KEY) === '1';
+  } catch {
+    // stockage indisponible
+  }
+  return pinsPanelHiddenMemory;
+}
+function writePinsPanelHidden(h: boolean) {
+  pinsPanelHiddenMemory = h;
+  try {
+    (globalThis as { localStorage?: Storage }).localStorage?.setItem(PINS_PANEL_KEY, h ? '1' : '0');
+  } catch {
+    // stockage indisponible
+  }
+}
 const PIN_COLOR = DEFAULT_PIN_COLOR;
 
 // Extraits de notes déjà lus (aperçu au survol, fiche) : une lecture par note.
@@ -147,6 +170,13 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   const [floorName, setFloorName] = useState<string | null>(null);
   const [confirmDel, setConfirmDel] = useState(false);
   const [selOpening, setSelOpening] = useState<string | null>(null);
+  // Barre des épingles : masquable pour voir la carte en entier (état retenu sur l'appareil).
+  const [pinsPanelHidden, setPinsPanelHidden] = useState(readPinsPanelHidden);
+  const togglePinsPanel = () =>
+    setPinsPanelHidden((h) => {
+      writePinsPanelHidden(!h);
+      return !h;
+    });
   const [undo, setUndo] = useState<{ mapId: string; kind: ShapeKind; id: string; before: MapZone | MapPath | MapRoom | null }[]>([]);
   // Rôle « 🗺️ Cartographique » : couleur du supertag, filtre, « À placer ».
   const { file: stFile } = useSupertags();
@@ -477,7 +507,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   const snapRoomPt = useCallback((rx: number, ry: number): [number, number] => {
     if (!plan) return [rx, ry];
     const g = gridOf(plan);
-    const p = snapPoint([rx * plan.width, ry * plan.height], roomVerts, Math.max(8, g * 0.5), snapOn(plan) ? g : 0);
+    const p = snapPoint([rx * plan.width, ry * plan.height], roomVerts, roomSnapThreshold(g), snapOn(plan) ? g : 0);
     return [Math.min(1, Math.max(0, p[0] / plan.width)), Math.min(1, Math.max(0, p[1] / plan.height))];
   }, [plan, roomVerts]);
   // Rectangle : terminé dès le second coin (les deux coins peuvent arriver
@@ -511,11 +541,19 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
     const room = shapesOf(active, 'rooms').find((r) => r.id === id);
     if (!room) return;
     const pts = room.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt);
-    const others = shapesOf(active, 'rooms').filter((r) => r.id !== id).flatMap((r) => r.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt));
     const g = gridOf(plan);
-    const moved = snapMove(pts, drx * plan.width, dry * plan.height, others, Math.max(8, g * 0.5), snapOn(plan) ? g : 0).map(([x, y]) => [x / plan.width, y / plan.height] as Pt);
+    // Grille d'abord (si activée), puis aimantation naturelle aux pièces
+    // voisines : collage bord-à-bord et alignement des murs, sans recouvrement.
+    const gridded = pts.map(([x, y]) => [x + drx * plan.width, y + dry * plan.height] as Pt);
+    let onGrid = gridded;
+    if (snapOn(plan) && gridded.length) {
+      const [sx, sy] = snapToGrid(gridded[0], g);
+      onGrid = gridded.map(([x, y]) => [x + sx - gridded[0][0], y + sy - gridded[0][1]] as Pt);
+    }
+    const neighborRooms = shapesOf(active, 'rooms').filter((r) => r.id !== id && (!curFloor || floorOf(r, active.floors) === curFloor)).map((r) => r.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt));
+    const moved = snapRoomToNeighbors(onGrid, neighborRooms, roomSnapThreshold(g), { width: plan.width, height: plan.height }).map(([x, y]) => [x / plan.width, y / plan.height] as Pt);
     changeShape('rooms', id, (f) => updateShape(f, mapId, 'rooms', id, { points: moved }, now()));
-  }, [active, plan, changeShape, mapId]);
+  }, [active, plan, changeShape, mapId, curFloor]);
   // Redimensionner (fiche) : largeur/hauteur ± une case, coin haut-gauche fixe.
   const resizeRoom = (id: string, dw: number, dh: number) => {
     if (!active || !plan) return;
@@ -530,6 +568,37 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
     const pts = room.points.map(([x, y]) => [Math.min(1, (x0 + (x * plan.width - x0) * kx) / plan.width), Math.min(1, (y0 + (y * plan.height - y0) * ky) / plan.height)] as Pt);
     changeShape('rooms', id, (f) => updateShape(f, mapId, 'rooms', id, { points: pts }, now()));
   };
+  // Poignées de redimensionnement : le côté déplacé s'aimante aux sommets
+  // des autres pièces (murs alignés), sinon à la grille ; taille minimale
+  // d'une case. Sans plan (carte image), pas d'aimantation.
+  const resizeOptions = useMemo<ResizeOptions>(() => {
+    if (!plan || !active) return {};
+    const sel = selShape?.kind === 'rooms' ? selShape.id : null;
+    const others = onFloor(shapesOf(active, 'rooms'), curFloor, active.floors).filter((r) => r.id !== sel).flatMap((r) => r.points);
+    const g = gridOf(plan);
+    const step = snapOn(plan) ? g : 0;
+    const thresh = roomSnapThreshold(g);
+    const xs = others.map(([x]) => x * plan.width);
+    const ys = others.map(([, y]) => y * plan.height);
+    return {
+      minW: g / plan.width,
+      minH: g / plan.height,
+      snapX: (v: number) => Math.min(1, Math.max(0, snapAxis(v * plan.width, xs, thresh, step) / plan.width)),
+      snapY: (v: number) => Math.min(1, Math.max(0, snapAxis(v * plan.height, ys, thresh, step) / plan.height)),
+    };
+  }, [plan, active, selShape, curFloor]);
+  // Fin du glisser d'une poignée : une seule écriture (donc une seule annulation ↶).
+  const onRoomResized = useCallback(
+    (id: string, points: Pt[]) => {
+      if (!active) return;
+      const room = shapesOf(active, 'rooms').find((r) => r.id === id);
+      if (!room || room.points.length !== points.length) return;
+      if (room.points.every(([x, y], i) => Math.abs(x - points[i][0]) < 1e-9 && Math.abs(y - points[i][1]) < 1e-9)) return;
+      changeShape('rooms', id, (f) => updateShape(f, mapId, 'rooms', id, { points }, now()));
+    },
+    [active, changeShape, mapId],
+  );
+  const resizeRoomId = selShape?.kind === 'rooms' && !editVerts && !draft && !lassoMode && !openTool ? selShape.id : null;
   const onPinMovedS = useCallback((p: PinDisplay, rx: number, ry: number) => { const [x, y] = snapRelative(plan, rx, ry); onPinMoved(p, x, y); }, [plan, onPinMoved]);
   const onVertexMoveS = useCallback((i: number, rx: number, ry: number, insert: boolean) => { const [x, y] = selShape?.kind === 'rooms' ? snapRoomPt(rx, ry) : snapRelative(plan, rx, ry); onVertexMove(i, x, y, insert); }, [plan, onVertexMove, selShape?.kind, snapRoomPt]);
   // Portes et fenêtres : géométrie calculée une fois (unités), à partir du
@@ -608,11 +677,6 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
     setActiveId(id);
     setDialog(null);
   };
-  const setPlanOpt = (patch: { showGrid?: boolean; snap?: boolean }) => {
-    if (!active?.plan) return;
-    const next = { ...active.plan, ...patch };
-    run((f) => updateMap(f, active.id, { plan: next }, now()));
-  };
 
   //////// 3. Rendu ////////////////////////////////////////////////////////////
   const btn = [styles.btn, { borderColor: theme.border }];
@@ -654,8 +718,6 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
                   {OPENING_TYPES.map((o) => (
                     <Pressable key={o.id} onPress={() => { setRoomMenuOpen(false); setAddMode(false); setSelShape(null); setOpenTool((t) => (t === o.id ? null : o.id)); }} style={[styles.btn, { borderColor: openTool === o.id ? theme.accent : theme.border, backgroundColor: openTool === o.id ? theme.accent + '33' : 'transparent' }]} accessibilityLabel={o.label}><Text style={{ color: openTool === o.id ? theme.accent : theme.text, fontSize: 12 }}>{openTool === o.id ? o.icon + ' Touche un mur…' : o.icon + ' ' + o.label}</Text></Pressable>
                   ))}
-                  <Pressable onPress={() => setPlanOpt({ showGrid: !gridShown(active.plan!) })} style={[styles.btn, { borderColor: gridShown(active.plan) ? theme.accent : theme.border }]} accessibilityLabel="Afficher la grille" accessibilityState={{ selected: gridShown(active.plan) }}><Text style={{ color: theme.text, fontSize: 12 }}>▦ Grille</Text></Pressable>
-                  <Pressable onPress={() => setPlanOpt({ snap: !snapOn(active.plan!) })} style={[styles.btn, { borderColor: snapOn(active.plan) ? theme.accent : theme.border }]} accessibilityLabel="Aimanter à la grille" accessibilityState={{ selected: snapOn(active.plan) }}><Text style={{ color: theme.text, fontSize: 12 }}>🧲 Aimant</Text></Pressable>
                 </>
               )}
               {undo.length > 0 && <Pressable onPress={undoLast} style={btn} accessibilityLabel="Annuler la dernière modification"><Text style={{ color: theme.text, fontSize: 12 }}>↶</Text></Pressable>}
@@ -751,7 +813,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
               <View style={styles.empty}><Text style={{ color: theme.textMuted }}>Chargement de l’image…</Text></View>
             )
           ) : (
-            <MapCanvas theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={floorShapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} onRoomMoved={onRoomMoved} onRoomLink={onOpenWikilink} onPlanTap={plan ? onPlanTap : undefined} openings={openingDisplays} selectedOpening={selOpening} lasso={lassoMode} onLasso={onLasso} />
+            <MapCanvas theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={floorShapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} onRoomMoved={onRoomMoved} resizeRoomId={resizeRoomId} resizeOptions={resizeOptions} onRoomResized={onRoomResized} onRoomLink={onOpenWikilink} onPlanTap={plan ? onPlanTap : undefined} openings={openingDisplays} selectedOpening={selOpening} lasso={lassoMode} onLasso={onLasso} />
           )}
           {active && ready && (
             <MapLegend key={active.id} theme={theme} tags={tagChips} icons={legendIcons} colors={legendColors} hidden={hidden} onToggleTag={toggleTag} startOpen={wide} />
@@ -786,9 +848,19 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
             </Text>
           )}
         </View>
-        {active && (
+        {active && pinsPanelHidden && (
+          <Pressable onPress={togglePinsPanel} accessibilityRole="button" accessibilityLabel="Afficher la barre des épingles" style={[styles.pinsReveal, wide ? styles.pinsRevealWide : styles.pinsRevealNarrow, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <Text style={{ color: theme.textMuted, fontSize: 12 }}>{wide ? '‹' : '⌃'} 📍 {pins.length}</Text>
+          </Pressable>
+        )}
+        {active && !pinsPanelHidden && (
           <ScrollView style={[wide ? styles.sideWide : styles.sideNarrow, { borderColor: theme.border }]} contentContainerStyle={{ padding: 8, gap: 4 }}>
-            <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>Épingles ({pins.length})</Text>
+            <View style={styles.pinsHeader}>
+              <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13, flex: 1 }}>Épingles ({pins.length})</Text>
+              <Pressable onPress={togglePinsPanel} accessibilityRole="button" accessibilityLabel="Cacher la barre des épingles" hitSlop={8} style={styles.pinsHide}>
+                <Text style={{ color: theme.textMuted, fontSize: 13 }}>{wide ? '›' : '⌄'}</Text>
+              </Pressable>
+            </View>
             {pins.length === 0 && <Text style={{ color: theme.textMuted, fontSize: 12 }}>Aucune épingle sur cette carte.</Text>}
             {pins.map((p) => (
               <View key={p.id} style={styles.pinRow}>
@@ -1048,6 +1120,11 @@ const styles = StyleSheet.create({
   hint: { position: 'absolute', left: 8, bottom: 8, fontSize: 11, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
   sideWide: { width: 220, flexGrow: 0, borderLeftWidth: 1 },
   sideNarrow: { maxHeight: 130, flexGrow: 0, borderTopWidth: 1 },
+  pinsHeader: { flexDirection: 'row', alignItems: 'center' },
+  pinsHide: { paddingHorizontal: 6, paddingVertical: 2 },
+  pinsReveal: { position: 'absolute', borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 3, opacity: 0.9 },
+  pinsRevealWide: { right: 6, top: 6 },
+  pinsRevealNarrow: { right: 6, bottom: 6 },
   pinRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 3 },
   search: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4, fontSize: 12, width: 150, minWidth: 90, flexShrink: 1 },
   results: { position: 'absolute', top: 4, left: 120, width: 240, borderWidth: 1, borderRadius: 8, padding: 6, gap: 2, elevation: 6 },
