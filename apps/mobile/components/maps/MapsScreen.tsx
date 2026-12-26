@@ -3,7 +3,7 @@ import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDim
 
 import { isImageFile } from '../../lib/files/imageFormats';
 import { mapsStore, newMapId, useMaps } from '../../lib/maps';
-import { gridOf, gridShown, lassoPolygon, parseRoomName, PLAN_SIZES, ROOM_SHAPES, roomFontSize, roomShapeFromCorners, snapMove, snapOn, snapPoint, snapRelative, snapRoomToNeighbors, visualCenter, type RoomShape , doorSwingPath, nearestEdge, openingGeom, OPENING_TYPES, remapOpeningsOnInsert, remapOpeningsOnRemove, type OpeningType } from '../../lib/maps/mapPlan';
+import { gridOf, gridShown, lassoPolygon, parseRoomName, PLAN_SIZES, ROOM_SHAPES, roomFontSize, roomShapeFromCorners, snapOn, snapPoint, snapToGrid, snapRelative, snapRoomToNeighbors, visualCenter, roomSnapThreshold, type RoomShape , doorSwingPath, nearestEdge, openingGeom, OPENING_TYPES, remapOpeningsOnInsert, remapOpeningsOnRemove, type OpeningType } from '../../lib/maps/mapPlan';
 import { addFloor, countOnFloor, floorBelow, floorOf, moveFloor, onFloor, removeFloor, renameFloor } from '../../lib/maps/mapFloors';
 import { addOpening, removeOpening, removeShapeWithOpenings, setOpenings, updateOpening } from '../../lib/maps/mapsFile';
 import type { OpeningDisplay , ShapeDisplay } from './ShapesLayer';
@@ -478,7 +478,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   const snapRoomPt = useCallback((rx: number, ry: number): [number, number] => {
     if (!plan) return [rx, ry];
     const g = gridOf(plan);
-    const p = snapPoint([rx * plan.width, ry * plan.height], roomVerts, Math.max(8, g * 0.5), snapOn(plan) ? g : 0);
+    const p = snapPoint([rx * plan.width, ry * plan.height], roomVerts, roomSnapThreshold(g), snapOn(plan) ? g : 0);
     return [Math.min(1, Math.max(0, p[0] / plan.width)), Math.min(1, Math.max(0, p[1] / plan.height))];
   }, [plan, roomVerts]);
   // Rectangle : terminé dès le second coin (les deux coins peuvent arriver
@@ -512,11 +512,19 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
     const room = shapesOf(active, 'rooms').find((r) => r.id === id);
     if (!room) return;
     const pts = room.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt);
-    const others = shapesOf(active, 'rooms').filter((r) => r.id !== id).flatMap((r) => r.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt));
     const g = gridOf(plan);
-    const moved = snapMove(pts, drx * plan.width, dry * plan.height, others, Math.max(8, g * 0.5), snapOn(plan) ? g : 0).map(([x, y]) => [x / plan.width, y / plan.height] as Pt);
+    // Grille d'abord (si activée), puis aimantation naturelle aux pièces
+    // voisines : collage bord-à-bord et alignement des murs, sans recouvrement.
+    const gridded = pts.map(([x, y]) => [x + drx * plan.width, y + dry * plan.height] as Pt);
+    let onGrid = gridded;
+    if (snapOn(plan) && gridded.length) {
+      const [sx, sy] = snapToGrid(gridded[0], g);
+      onGrid = gridded.map(([x, y]) => [x + sx - gridded[0][0], y + sy - gridded[0][1]] as Pt);
+    }
+    const neighborRooms = shapesOf(active, 'rooms').filter((r) => r.id !== id && (!curFloor || floorOf(r, active.floors) === curFloor)).map((r) => r.points.map(([x, y]) => [x * plan.width, y * plan.height] as Pt));
+    const moved = snapRoomToNeighbors(onGrid, neighborRooms, roomSnapThreshold(g), { width: plan.width, height: plan.height }).map(([x, y]) => [x / plan.width, y / plan.height] as Pt);
     changeShape('rooms', id, (f) => updateShape(f, mapId, 'rooms', id, { points: moved }, now()));
-  }, [active, plan, changeShape, mapId]);
+  }, [active, plan, changeShape, mapId, curFloor]);
   // Redimensionner (fiche) : largeur/hauteur ± une case, coin haut-gauche fixe.
   const resizeRoom = (id: string, dw: number, dh: number) => {
     if (!active || !plan) return;
@@ -540,7 +548,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
     const others = onFloor(shapesOf(active, 'rooms'), curFloor, active.floors).filter((r) => r.id !== sel).flatMap((r) => r.points);
     const g = gridOf(plan);
     const step = snapOn(plan) ? g : 0;
-    const thresh = Math.max(8, g * 0.5);
+    const thresh = roomSnapThreshold(g);
     const xs = others.map(([x]) => x * plan.width);
     const ys = others.map(([, y]) => y * plan.height);
     return {
@@ -687,7 +695,6 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
                     <Pressable key={o.id} onPress={() => { setRoomMenuOpen(false); setAddMode(false); setSelShape(null); setOpenTool((t) => (t === o.id ? null : o.id)); }} style={[styles.btn, { borderColor: openTool === o.id ? theme.accent : theme.border, backgroundColor: openTool === o.id ? theme.accent + '33' : 'transparent' }]} accessibilityLabel={o.label}><Text style={{ color: openTool === o.id ? theme.accent : theme.text, fontSize: 12 }}>{openTool === o.id ? o.icon + ' Touche un mur…' : o.icon + ' ' + o.label}</Text></Pressable>
                   ))}
                   <Pressable onPress={() => setPlanOpt({ showGrid: !gridShown(active.plan!) })} style={[styles.btn, { borderColor: gridShown(active.plan) ? theme.accent : theme.border }]} accessibilityLabel="Afficher la grille" accessibilityState={{ selected: gridShown(active.plan) }}><Text style={{ color: theme.text, fontSize: 12 }}>▦ Grille</Text></Pressable>
-                  <Pressable onPress={() => setPlanOpt({ snap: !snapOn(active.plan!) })} style={[styles.btn, { borderColor: snapOn(active.plan) ? theme.accent : theme.border }]} accessibilityLabel="Aimanter à la grille" accessibilityState={{ selected: snapOn(active.plan) }}><Text style={{ color: theme.text, fontSize: 12 }}>🧲 Aimant</Text></Pressable>
                 </>
               )}
               {undo.length > 0 && <Pressable onPress={undoLast} style={btn} accessibilityLabel="Annuler la dernière modification"><Text style={{ color: theme.text, fontSize: 12 }}>↶</Text></Pressable>}
