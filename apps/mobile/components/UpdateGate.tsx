@@ -1,7 +1,27 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { notify } from '../lib/notify/notify';
 import { fetchLatestRelease, installedAppVersion, isNewerVersion } from '../lib/updaterAndroid';
+
+// Une seule petite notification par lancement, même si le composant est
+// remonté (rechargement à chaud) : la vérification est automatique.
+let échecDéjàSignalé = false;
+
+const MESSAGE_ÉCHEC_VÉRIFICATION = 'Vérification de mise à jour impossible (réseau ?)';
+
+function signalerÉchecVérification(): void {
+  if (échecDéjàSignalé) return;
+  échecDéjàSignalé = true;
+  notify({
+    type: 'warning',
+    key: 'update-check-failed',
+    message: MESSAGE_ÉCHEC_VÉRIFICATION,
+    // Un peu plus long que le défaut (7 s) : la bulle part pendant le
+    // démarrage, avant que l'interface soit forcément affichée.
+    duration: 10_000,
+  });
+}
 
 // MISE À JOUR FORCÉE AU LANCEMENT (demande de l'utilisatrice, 20/10 : « dès
 // que j'ouvre l'appli, les mises à jour sont forcées »). Au démarrage, on
@@ -33,7 +53,10 @@ export function UpdateGate({ children }: { children: React.ReactNode }) {
           setState('à-jour');
         }
       } catch {
-        if (vivant) setState('échec');
+        if (vivant) {
+          setState('échec');
+          signalerÉchecVérification();
+        }
       }
     })();
     return () => {
@@ -49,10 +72,9 @@ export function UpdateGate({ children }: { children: React.ReactNode }) {
   if (state !== 'retard') {
     // En vérification, à jour, ou réseau indisponible : l'app démarre
     // normalement. Un échec de cette vérification AUTOMATIQUE (réseau)
-    // n'affiche rien : l'ancien bandeau, posé à côté de l'app par le
-    // conteneur racine web (#root en ligne), occupait toute une colonne à
-    // gauche (demande du 26/12/2026). Le résultat d'une vérification
-    // lancée à la main reste visible dans Paramètres → À propos.
+    // n'affiche plus de bandeau (il devenait une colonne jaune à gauche
+    // sur desktop et web) : une petite bulle en bas à droite, une seule
+    // fois par lancement (demande du 26/12/2026).
     return <>{children}</>;
   }
 
