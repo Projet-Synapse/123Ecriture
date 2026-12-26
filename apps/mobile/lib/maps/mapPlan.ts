@@ -63,7 +63,11 @@ export function normalizePlan(v: unknown): MapPlan | null {
 
 export const gridOf = (p: MapPlan) => p.grid ?? DEFAULT_GRID;
 export const gridShown = (p: MapPlan) => p.showGrid !== false;
-export const snapOn = (p: MapPlan) => p.snap !== false;
+// Aimantation à la grille : toujours active depuis le 26/12/2026 (le bouton
+// « 🧲 Aimant » a été retiré). Une ancienne valeur enregistrée
+// « snap: false » est conservée dans le fichier mais ignorée, pour qu'aucune
+// carte ne reste sans aimantation à la grille faute de bouton pour la réactiver.
+export const snapOn = (_p: MapPlan) => true;
 
 //////// Aimantation ///////////////////////////////////////////////////////////
 
@@ -97,6 +101,14 @@ export function gridLines(plan: MapPlan, scale: number, minPx = 6): { step: numb
 }
 
 //////// Pièces : aimantation aux sommets voisins, centre visuel, liens ///////
+
+// Portée (unités du plan) de l'aimantation ENTRE pièces : comportement
+// naturel, toujours actif, indépendant de l'aimantation à la grille
+// (plan.snap). Avant le 26/12/2026 : max(8, grille × 0,5) = 12,5 pour une
+// grille de 25 ; désormais max(16, grille × 0,8) = 20 (un peu moins d'une case).
+export function roomSnapThreshold(grid: number): number {
+  return Math.max(16, grid * 0.8);
+}
 
 // Aimante un point (unités) au sommet voisin le plus proche (murs qui se
 // touchent, cf. Atlas snapToPoints), sinon à la grille (si step > 0).
