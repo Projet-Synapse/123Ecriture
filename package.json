@@ -31,7 +31,10 @@
       "esbuild",
       "electron",
       "electron-winstaller"
-    ]
+    ],
+    "overrides": {
+      "@lezer/common": "1.5.3"
+    }
   },
   "lint-staged": {
     "*.{ts,tsx}": "eslint --fix"
