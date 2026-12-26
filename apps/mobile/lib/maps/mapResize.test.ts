@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { boxOf, resizeHandlesOf, resizeRoomPoints, snapAxis } from './mapResize';
+import { boxOf, resizeHandlesOf, resizeRoomPoints, snapAxis, resizeCursor } from './mapResize';
 import { roomShapeFromCorners } from './mapPlan';
 
 const rect: [number, number][] = [[0.2, 0.2], [0.6, 0.2], [0.6, 0.5], [0.2, 0.5]];
@@ -56,5 +56,18 @@ describe('poignées de redimensionnement des pièces', () => {
     expect(snapAxis(103, [100, 300], 10, 25)).toBe(100);
     expect(snapAxis(140, [100], 10, 25)).toBe(150);
     expect(snapAxis(141, [], 10, 0)).toBe(141);
+  });
+});
+
+describe('resizeCursor', () => {
+  it('curseur adapté à la direction de chaque poignée', () => {
+    expect(resizeCursor('nw')).toBe('nwse-resize');
+    expect(resizeCursor('se')).toBe('nwse-resize');
+    expect(resizeCursor('ne')).toBe('nesw-resize');
+    expect(resizeCursor('sw')).toBe('nesw-resize');
+    expect(resizeCursor('n')).toBe('ns-resize');
+    expect(resizeCursor('s')).toBe('ns-resize');
+    expect(resizeCursor('e')).toBe('ew-resize');
+    expect(resizeCursor('w')).toBe('ew-resize');
   });
 });
