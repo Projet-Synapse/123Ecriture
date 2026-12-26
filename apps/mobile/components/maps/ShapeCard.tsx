@@ -59,7 +59,7 @@ export function ShapeCard({ theme, kind, shape, color, noteTitle, noteDescriptio
             <Text style={{ color: theme.text, fontSize: 12 }} numberOfLines={3}>{noteDescription}</Text>
           </View>
         ) : (
-          <Text style={{ color: theme.textMuted, fontSize: 11 }}>Écris le nom entre [[crochets]] pour en faire un lien : un appui sur le nom ouvre la note (créée si besoin). Glisse la pièce pour la déplacer.</Text>
+          <Text style={{ color: theme.textMuted, fontSize: 11 }}>Écris le nom entre [[crochets]] pour en faire un lien : un appui sur le nom ouvre la note (créée si besoin). Glisse la pièce pour la déplacer ; glisse les poignées de ses angles et de ses côtés pour la redimensionner.</Text>
         )
       ) : (
         <Text style={{ color: theme.textMuted, fontSize: 12 }}>{noteTitle ? '📝 ' + noteTitle : 'Aucune note liée'}</Text>

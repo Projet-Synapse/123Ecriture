@@ -9,7 +9,8 @@ import { labelWidth, placeLabels, type LabelBox } from '../../lib/maps/mapLabels
 import type { MapPin } from '../../lib/maps/mapsFile';
 import { inkOn, pinSizePx } from '../../lib/maps/mapStyle';
 import type { Theme } from '../../theme';
-import { roomShapeFromCorners, type MapPlan, type RoomShape } from '../../lib/maps/mapPlan';
+import { roomFontSize, roomShapeFromCorners, visualCenter, type MapPlan, type RoomShape } from '../../lib/maps/mapPlan';
+import { resizeHandlesOf, resizeRoomPoints, type ResizeHandle, type ResizeOptions } from '../../lib/maps/mapResize';
 import { PlanBackground } from './PlanBackground';
 
 // ✒️ 123ECRITURE — components/maps/MapView.tsx — l'image de la carte, zoomable, avec ses épingles
@@ -66,6 +67,12 @@ type Props = {
   // Pièces : clic sur un nom « [[Note]] », déplacement de la pièce sélectionnée (delta relatif).
   onRoomLink?: (target: string) => void;
   onRoomMoved?: (id: string, drx: number, dry: number) => void;
+  // Pièces : poignées de redimensionnement (angles et milieux des côtés de la
+  // boîte englobante) de la pièce sélectionnée ; points de départ + poignée +
+  // position visée → nouveaux points (aimantation faite par l'appelant).
+  resizeRoomId?: string | null;
+  resizeOptions?: ResizeOptions;
+  onRoomResized?: (id: string, points: Pt[]) => void;
   // Plan : appui traité en premier (poser/choisir une porte) ; true = consommé.
   onPlanTap?: (rx: number, ry: number) => boolean;
   // Lasso : le geste dessine à main levée ; points relatifs bruts à la fin.
@@ -97,7 +104,7 @@ export function pinGeom(p: Pick<MapPin, 'shape' | 'size'>): { d: number; cy: num
 const LONG_PRESS_MS = 550;
 const DECODE_CAP = Platform.OS === 'web' ? 32768 : 2048;
 
-export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPinPress, onPinMoved, zoomCmd, onHoverPin, focus, highlightId, shapes = NO_SHAPES, selectedShape = null, draft = null, onDrawPoint, editShape = null, onVertexMove, onShapePress, onVertexRemove, plan = null, onRoomLink, onRoomMoved, onPlanTap, openings, selectedOpening = null, lasso = false, onLasso }: Props) {
+export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPinPress, onPinMoved, zoomCmd, onHoverPin, focus, highlightId, shapes = NO_SHAPES, selectedShape = null, draft = null, onDrawPoint, editShape = null, onVertexMove, onShapePress, onVertexRemove, plan = null, onRoomLink, onRoomMoved, onPlanTap, openings, selectedOpening = null, lasso = false, onLasso, resizeRoomId = null, resizeOptions, onRoomResized }: Props) {
   //////// 2. Vue animée ///////////////////////////////////////////////////////
   const size = useRef({ w: 0, h: 0 });
   const view = useRef<View2D>({ tx: 0, ty: 0, s: 1 });
@@ -115,6 +122,7 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
     lassoRef.current = lasso;
   }, [lasso]);
   const [roomDrag, setRoomDrag] = useState<{ id: string; dx: number; dy: number } | null>(null);
+  const [resizeLive, setResizeLive] = useState<{ id: string; points: Pt[] } | null>(null);
 
   const bounds = useCallback(() => scaleBounds(imgW, imgH, size.current.w, size.current.h), [imgW, imgH]);
   const publish = useCallback(() => setFrame({ v: view.current, w: size.current.w, h: size.current.h }), []);
@@ -213,10 +221,32 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
 
   // Zones et chemins : sommets du tracé édité, poignées, test de clic.
   const editPts = useMemo(() => (editShape ? (shapes.find((x) => x.id === editShape.id)?.points ?? null) : null), [shapes, editShape]);
-  const geo = useRef({ shapes, editPts, editKind: editShape?.kind ?? null, draft, selectedShape });
+  const geo = useRef({ shapes, editPts, editKind: editShape?.kind ?? null, draft, selectedShape, resizeRoomId, resizeOptions });
   useEffect(() => {
-    geo.current = { shapes, editPts, editKind: editShape?.kind ?? null, draft, selectedShape };
-  }, [shapes, editPts, editShape, draft, selectedShape]);
+    geo.current = { shapes, editPts, editKind: editShape?.kind ?? null, draft, selectedShape, resizeRoomId, resizeOptions };
+  }, [shapes, editPts, editShape, draft, selectedShape, resizeRoomId, resizeOptions]);
+  // Poignées de redimensionnement : pièce sélectionnée, hors édition des sommets et hors tracé.
+  const resizeRoom = useMemo(() => (resizeRoomId && !editShape && !draft && !lasso ? (shapes.find((x) => x.id === resizeRoomId && x.kind === 'rooms' && !x.dim) ?? null) : null), [resizeRoomId, editShape, draft, lasso, shapes]);
+  const hitResize = useCallback(
+    (x: number, y: number): (ResizeHandle & { id_: string; pts: Pt[] }) | null => {
+      const g = geo.current;
+      if (!g.resizeRoomId || g.editPts || g.draft || lassoRef.current) return null;
+      const room = g.shapes.find((sh) => sh.id === g.resizeRoomId && sh.kind === 'rooms' && !sh.dim);
+      if (!room) return null;
+      let best: (ResizeHandle & { id_: string; pts: Pt[] }) | null = null;
+      let bestD = HANDLE_R ** 2;
+      for (const hd of resizeHandlesOf(room.points)) {
+        const sc = toScreen(view.current, imgW, imgH, hd.x, hd.y);
+        const d = (sc.x - x) ** 2 + (sc.y - y) ** 2;
+        if (d <= bestD) {
+          bestD = d;
+          best = { ...hd, id_: room.id, pts: room.points };
+        }
+      }
+      return best;
+    },
+    [imgW, imgH],
+  );
   const handlesOf = useCallback((pts: Pt[], kind: ShapeKind | null) => {
     const out: { i: number; insert: boolean; x: number; y: number }[] = [];
     pts.forEach((p, i) => out.push({ i, insert: false, x: p[0], y: p[1] }));
@@ -269,7 +299,7 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
   );
 
   //////// 3. Gestes ///////////////////////////////////////////////////////////
-  type G = { x: number; y: number; t: number; moved: number; dist: number; lastDx: number; lastDy: number; pin: PinDisplay | null; handle: { i: number; insert: boolean; x: number; y: number } | null; timer: ReturnType<typeof setTimeout> | null; long: boolean; rect: Pt | null; room: string | null; lasso: Pt[] | null };
+  type G = { x: number; y: number; t: number; moved: number; dist: number; lastDx: number; lastDy: number; pin: PinDisplay | null; handle: { i: number; insert: boolean; x: number; y: number } | null; resize: { id: string; hd: ResizeHandle; pts: Pt[]; srx: number; sry: number } | null; timer: ReturnType<typeof setTimeout> | null; long: boolean; rect: Pt | null; room: string | null; lasso: Pt[] | null };
   const handlers = useRef<{ grant: (e: GestureResponderEvent) => void; move: (e: GestureResponderEvent, g: PanResponderGestureState) => void; release: () => void }>({ grant: () => undefined, move: () => undefined, release: () => undefined });
   useEffect(() => {
     let st: G | null = null;
@@ -282,8 +312,13 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
         const x = e.nativeEvent.locationX;
         const y = e.nativeEvent.locationY;
         target.current = null;
-        const handle = hitHandle(x, y);
-        const cur: G = { x, y, t: Date.now(), moved: 0, dist: touchDist(e), lastDx: 0, lastDy: 0, pin: handle || geo.current.draft ? null : hitPin(x, y), handle, timer: null, long: false, rect: null, room: null, lasso: null };
+        const rz = hitResize(x, y);
+        const handle = rz ? null : hitHandle(x, y);
+        const cur: G = { x, y, t: Date.now(), moved: 0, dist: touchDist(e), lastDx: 0, lastDy: 0, pin: handle || rz || geo.current.draft ? null : hitPin(x, y), handle, resize: null, timer: null, long: false, rect: null, room: null, lasso: null };
+        if (rz) {
+          const rs = toRelative(view.current, imgW, imgH, x, y);
+          cur.resize = { id: rz.id_, hd: rz, pts: rz.pts, srx: rs.rx, sry: rs.ry };
+        }
         const r0 = toRelative(view.current, imgW, imgH, x, y);
         if (lassoRef.current && cur.dist === 0) {
           cur.pin = null;
@@ -295,7 +330,7 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
         const selRoom = !handle && !cur.pin && !geo.current.draft && !geo.current.editPts ? geo.current.shapes.find((s) => s.id === geo.current.selectedShape && s.kind === 'rooms') : undefined;
         if (selRoom && pointInPoly(r0.rx, r0.ry, selRoom.points)) cur.room = selRoom.id;
         // Appui long sur le fond : nouvelle épingle à cet endroit.
-        if (!cur.pin && !cur.handle && !geo.current.draft && !cur.room && !cur.lasso)
+        if (!cur.pin && !cur.handle && !cur.resize && !geo.current.draft && !cur.room && !cur.lasso)
           cur.timer = setTimeout(() => {
             if (st === cur && cur.moved < 8 && cur.dist === 0) {
               cur.long = true;
@@ -323,6 +358,15 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
         st.lastDx = g.dx;
         st.lastDy = g.dy;
         st.moved += Math.abs(ddx) + Math.abs(ddy);
+        if (st.resize && st.moved > 4) {
+          const r = toRelative(view.current, imgW, imgH, st.x + g.dx, st.y + g.dy);
+          // La poignée suit le doigt en gardant l'écart de saisie.
+          const px = st.resize.hd.x + (r.rx - st.resize.srx);
+          const py = st.resize.hd.y + (r.ry - st.resize.sry);
+          setResizeLive({ id: st.resize.id, points: resizeRoomPoints(st.resize.pts, st.resize.hd.id, px, py, geo.current.resizeOptions) });
+          return;
+        }
+        if (st.resize) return;
         if (st.handle && st.moved > 4) {
           const s = toScreen(view.current, imgW, imgH, st.handle.x, st.handle.y);
           const r = toRelative(view.current, imgW, imgH, s.x + g.dx, s.y + g.dy);
@@ -372,6 +416,17 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
               return null;
             });
           return;
+        }
+        if (cur.resize) {
+          if (!tap) {
+            setResizeLive((rl) => {
+              if (rl && rl.id === cur.resize?.id) onRoomResized?.(rl.id, rl.points);
+              return null;
+            });
+            return;
+          }
+          // Simple appui sur une poignée : traité comme un appui ordinaire.
+          setResizeLive(null);
         }
         if (cur.handle) {
           if (tap && !cur.handle.insert) {
@@ -436,7 +491,7 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
         if (sh) onShapePress?.(sh.kind, sh.id);
       },
     };
-  }, [hitPin, hitHandle, hitShape, setNow, bounds, imgW, imgH, onAddAt, onPinPress, onPinMoved, addMode, onDrawPoint, onVertexMove, onShapePress, onVertexRemove, onRoomLink, onRoomMoved, onPlanTap, onLasso]);
+  }, [hitPin, hitHandle, hitShape, setNow, bounds, imgW, imgH, onAddAt, onPinPress, onPinMoved, addMode, onDrawPoint, onVertexMove, onShapePress, onVertexRemove, onRoomLink, onRoomMoved, onPlanTap, onLasso, hitResize, onRoomResized]);
   // Créé une fois ; les refs ne sont lues que dans les gestionnaires.
   // eslint-disable-next-line react-hooks/refs
   const [responder] = useState(() =>
@@ -535,9 +590,20 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
   }, [editPts, vDrag]);
   const shownShapes = useMemo(() => {
     if (editShape && livePts && vDrag) return shapes.map((x) => (x.id === editShape.id ? { ...x, points: livePts } : x));
+    if (resizeLive) {
+      return shapes.map((x) => {
+        if (x.id !== resizeLive.id) return x;
+        if (!x.label) return { ...x, points: resizeLive.points };
+        const units = resizeLive.points.map(([px, py]) => [px * imgW, py * imgH] as Pt);
+        const vc = visualCenter(units);
+        let x0 = Infinity, x1 = -Infinity;
+        for (const q of units) { x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); }
+        return { ...x, points: resizeLive.points, label: { ...x.label, x: vc.x, y: vc.y, size: roomFontSize(x.label.text, vc.r, x1 - x0) } };
+      });
+    }
     if (roomDrag) return shapes.map((x) => (x.id === roomDrag.id ? { ...x, points: x.points.map(([px, py]) => [px + roomDrag.dx, py + roomDrag.dy] as Pt), label: x.label ? { ...x.label, x: x.label.x + roomDrag.dx * imgW, y: x.label.y + roomDrag.dy * imgH } : x.label } : x));
     return shapes;
-  }, [shapes, editShape, livePts, vDrag, roomDrag, imgW, imgH]);
+  }, [shapes, editShape, livePts, vDrag, roomDrag, resizeLive, imgW, imgH]);
   const shownDraft = useMemo(() => (lassoLive ? { kind: 'zones' as const, points: lassoLive } : rectLive && draft ? { ...draft, points: previewShapeCorners(rectLive.a, rectLive.b, draft.roomShape) } : draft), [lassoLive, rectLive, draft]);
   const shapeLabels = useMemo(
     () => shapes.filter((x) => x.name && !x.dim && x.kind !== 'rooms').map((x) => { const c = x.kind === 'zones' ? centroid(x.points) : midpointAlong(x.points); return { id: x.id, rx: c[0], ry: c[1], text: x.name, color: x.color }; }),
@@ -548,6 +614,7 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
       {plan ? w > 0 && <PlanBackground plan={plan} v={v} w={w} h={h} /> : <Image source={{ uri }} style={imageStyle} resizeMode="stretch" resizeMethod="resize" />}
       {w > 0 && <ShapesLayer shapes={shownShapes} v={v} w={w} h={h} imgW={imgW} imgH={imgH} selected={selectedShape} draft={shownDraft} accent={theme.accent} textColor="#2b2a27" openings={openings} background={plan?.background} selectedOpening={selectedOpening} />}
       {w > 0 && draft && draft.points.map((p, i) => { const s = toScreen(v, imgW, imgH, p[0], p[1]); return <View key={'d' + i} pointerEvents="none" style={[styles.abs, styles.handle, { left: s.x - 5, top: s.y - 5, width: 10, height: 10, borderColor: theme.accent, backgroundColor: i === 0 ? theme.accent : '#ffffff' }]} />; })}
+      {w > 0 && resizeRoom && resizeHandlesOf(resizeLive && resizeLive.id === resizeRoom.id ? resizeLive.points : resizeRoom.points).map((hd) => { const sc = toScreen(v, imgW, imgH, hd.x, hd.y); const corner = hd.id.length === 2; const r = corner ? 7 : 6; return <View key={'rz' + hd.id} pointerEvents="none" style={[styles.abs, styles.handle, { left: sc.x - r, top: sc.y - r, width: r * 2, height: r * 2, borderRadius: corner ? 3 : r, borderColor: theme.accent, backgroundColor: corner ? '#ffffff' : theme.accent }]} />; })}
       {w > 0 && livePts && handlesOf(livePts, editShape?.kind ?? null).map((hd) => { const s = toScreen(v, imgW, imgH, hd.x, hd.y); const r = hd.insert ? 5 : 8; return <View key={(hd.insert ? 'm' : 'v') + hd.i} pointerEvents="none" style={[styles.abs, styles.handle, { left: s.x - r, top: s.y - r, width: r * 2, height: r * 2, borderColor: theme.accent, backgroundColor: hd.insert ? theme.accent + '88' : '#ffffff' }]} />; })}
       {w > 0 && <PinsLayer shapeLabels={shapeLabels} theme={theme} pins={pins} v={v} w={w} h={h} imgW={imgW} imgH={imgH} drag={drag} hoverId={hoverId} highlightId={highlightId ?? null} />}
     </View>

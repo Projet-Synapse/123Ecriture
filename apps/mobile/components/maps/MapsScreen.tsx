@@ -24,6 +24,7 @@ import { foldText, searchPins } from '../../lib/maps/mapSearch';
 import { DEFAULT_ROOM_FILL, DEFAULT_WALL_COLOR, DEFAULT_WALL_WIDTH, type MapRoom, centroid, DEFAULT_PATH_COLOR, DEFAULT_PATH_WIDTH, DEFAULT_ZONE_COLOR, DEFAULT_ZONE_OPACITY, minPoints, type MapPath, type MapZone, type Pt, type ShapeKind } from '../../lib/maps/mapShapes';
 import { ShapeCard } from './ShapeCard';
 import { DEFAULT_PIN_COLOR } from '../../lib/maps/mapStyle';
+import { snapAxis, type ResizeOptions } from '../../lib/maps/mapResize';
 
 // ✒️ 123ECRITURE — components/maps/MapsScreen.tsx — la section 🗺️ Cartographie
 //////////////////////////////////////////////////////////////////////////////
@@ -530,6 +531,37 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
     const pts = room.points.map(([x, y]) => [Math.min(1, (x0 + (x * plan.width - x0) * kx) / plan.width), Math.min(1, (y0 + (y * plan.height - y0) * ky) / plan.height)] as Pt);
     changeShape('rooms', id, (f) => updateShape(f, mapId, 'rooms', id, { points: pts }, now()));
   };
+  // Poignées de redimensionnement : le côté déplacé s'aimante aux sommets
+  // des autres pièces (murs alignés), sinon à la grille ; taille minimale
+  // d'une case. Sans plan (carte image), pas d'aimantation.
+  const resizeOptions = useMemo<ResizeOptions>(() => {
+    if (!plan || !active) return {};
+    const sel = selShape?.kind === 'rooms' ? selShape.id : null;
+    const others = onFloor(shapesOf(active, 'rooms'), curFloor, active.floors).filter((r) => r.id !== sel).flatMap((r) => r.points);
+    const g = gridOf(plan);
+    const step = snapOn(plan) ? g : 0;
+    const thresh = Math.max(8, g * 0.5);
+    const xs = others.map(([x]) => x * plan.width);
+    const ys = others.map(([, y]) => y * plan.height);
+    return {
+      minW: g / plan.width,
+      minH: g / plan.height,
+      snapX: (v: number) => Math.min(1, Math.max(0, snapAxis(v * plan.width, xs, thresh, step) / plan.width)),
+      snapY: (v: number) => Math.min(1, Math.max(0, snapAxis(v * plan.height, ys, thresh, step) / plan.height)),
+    };
+  }, [plan, active, selShape, curFloor]);
+  // Fin du glisser d'une poignée : une seule écriture (donc une seule annulation ↶).
+  const onRoomResized = useCallback(
+    (id: string, points: Pt[]) => {
+      if (!active) return;
+      const room = shapesOf(active, 'rooms').find((r) => r.id === id);
+      if (!room || room.points.length !== points.length) return;
+      if (room.points.every(([x, y], i) => Math.abs(x - points[i][0]) < 1e-9 && Math.abs(y - points[i][1]) < 1e-9)) return;
+      changeShape('rooms', id, (f) => updateShape(f, mapId, 'rooms', id, { points }, now()));
+    },
+    [active, changeShape, mapId],
+  );
+  const resizeRoomId = selShape?.kind === 'rooms' && !editVerts && !draft && !lassoMode && !openTool ? selShape.id : null;
   const onPinMovedS = useCallback((p: PinDisplay, rx: number, ry: number) => { const [x, y] = snapRelative(plan, rx, ry); onPinMoved(p, x, y); }, [plan, onPinMoved]);
   const onVertexMoveS = useCallback((i: number, rx: number, ry: number, insert: boolean) => { const [x, y] = selShape?.kind === 'rooms' ? snapRoomPt(rx, ry) : snapRelative(plan, rx, ry); onVertexMove(i, x, y, insert); }, [plan, onVertexMove, selShape?.kind, snapRoomPt]);
   // Portes et fenêtres : géométrie calculée une fois (unités), à partir du
@@ -751,7 +783,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
               <View style={styles.empty}><Text style={{ color: theme.textMuted }}>Chargement de l’image…</Text></View>
             )
           ) : (
-            <MapCanvas theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={floorShapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} onRoomMoved={onRoomMoved} onRoomLink={onOpenWikilink} onPlanTap={plan ? onPlanTap : undefined} openings={openingDisplays} selectedOpening={selOpening} lasso={lassoMode} onLasso={onLasso} />
+            <MapCanvas theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={floorShapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} onRoomMoved={onRoomMoved} resizeRoomId={resizeRoomId} resizeOptions={resizeOptions} onRoomResized={onRoomResized} onRoomLink={onOpenWikilink} onPlanTap={plan ? onPlanTap : undefined} openings={openingDisplays} selectedOpening={selOpening} lasso={lassoMode} onLasso={onLasso} />
           )}
           {active && ready && (
             <MapLegend key={active.id} theme={theme} tags={tagChips} icons={legendIcons} colors={legendColors} hidden={hidden} onToggleTag={toggleTag} startOpen={wide} />
