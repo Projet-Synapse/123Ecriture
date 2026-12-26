@@ -26,6 +26,7 @@ import { DocSync, minimalChange } from '../lib/editor/docSync';
 import { formatMarkdown, normalizeFormattingSettings } from '../lib/editor/formatter';
 import { applyTextCommand, parseEditorCommand } from '../lib/editor/editorCommands';
 import { createLivePreviewExtension } from '../lib/editor/mdxLivePreview';
+import { tableKeymap } from '../lib/editor/tableKeymap';
 import { occurrenceAutoCreate, occurrenceCompletionSource } from '../lib/editor/occurrenceAutocomplete';
 import { occurrencePreviewExtension, resolveOccurrencePreviewSettings, type OccurrencePreviewSettings } from '../lib/editor/occurrencePreview';
 import type { OccurrenceRecord } from '../lib/occurrences/occurrenceModel';
@@ -382,7 +383,7 @@ function EditorApp() {
             { colorize: true },
           ),
         ]
-      : base;
+      : [...base, tableKeymap()];
     return [...withLive, editorTheme,
       // Titres SANS soulignement (voir lib/codemirrorHighlight.ts) — un
       // seul style, pas un override en cascade (l'union des classes

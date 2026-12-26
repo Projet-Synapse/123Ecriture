@@ -3,6 +3,8 @@ import { EditorState, StateField } from '@codemirror/state';
 
 import { isImageEmbedTarget } from '../notes/embedResolution';
 import { ficheCardField, findRenderedFiche } from './ficheWidget';
+import { EditableTableWidget } from './tableWidget';
+import { tableKeymap } from './tableKeymap';
 import { unsupportedImageMessage, withImageMime } from '../files/imageFormats';
 import {
   calloutAccent,
@@ -279,83 +281,8 @@ class EmbedImageWidget extends WidgetType {
   }
 }
 
-// Tableau GFM rendu EN VRAI dans le flux. Comme chez Obsidian : le
-// tableau rendu remplace le texte brut TANT QUE la sélection est hors du
-// bloc — dès qu'on clique dedans, le texte brut revient pour éditer les
-// cellules (voir buildDecorations). C'est un widget BLOC
-// (Decoration.replace({ block: true })) : seule forme autorisée par
-// CodeMirror pour remplacer plusieurs lignes d'un coup.
-class TableWidget extends WidgetType {
-  constructor(
-    private readonly source: string,
-    private readonly colors: LivePreviewColors,
-  ) {
-    super();
-  }
-
-  eq(other: TableWidget): boolean {
-    return other.source === this.source;
-  }
-
-  toDOM(): HTMLElement {
-    const wrap = document.createElement('span');
-    wrap.style.display = 'block';
-    wrap.style.overflowX = 'auto';
-    wrap.style.padding = '2px 0';
-
-    const lines = this.source.split('\n');
-    const splitRow = (line: string): string[] =>
-      line
-        .trim()
-        .replace(/^\|/, '')
-        .replace(/\|$/, '')
-        .split('|')
-        .map((cell) => cell.trim());
-
-    const table = document.createElement('table');
-    table.style.borderCollapse = 'collapse';
-    table.style.margin = '4px 0';
-
-    const cellStyle = (cell: HTMLTableCellElement, isHeader: boolean) => {
-      cell.style.border = `1px solid ${this.colors.border}`;
-      cell.style.padding = '3px 8px';
-      if (isHeader) {
-        cell.style.fontWeight = '700';
-        cell.style.backgroundColor = `${this.colors.accent}14`;
-      }
-    };
-
-    const buildRow = (line: string, tag: 'th' | 'td', isHeader: boolean): HTMLTableRowElement => {
-      const tr = document.createElement('tr');
-      for (const content of splitRow(line)) {
-        const cell = document.createElement(tag);
-        cell.textContent = content;
-        cellStyle(cell, isHeader);
-        tr.appendChild(cell);
-      }
-      return tr;
-    };
-
-    // Lignes 0/1 : en-tête + séparateur (garantis par findTableBlocks) ;
-    // au-delà : les rangées. Le séparateur n'est jamais rendu.
-    if (lines.length >= 2) {
-      table.appendChild(buildRow(lines[0], 'th', true));
-      for (let i = 2; i < lines.length; i += 1) {
-        table.appendChild(buildRow(lines[i], 'td', false));
-      }
-    } else {
-      // Garde défensive (findTableBlocks n'émet jamais ce cas) : texte brut.
-      wrap.textContent = this.source;
-      return wrap;
-    }
-    wrap.appendChild(table);
-    return wrap;
-  }
-
-  ignoreEvent(): boolean {
-    return false;
-  }
-}
+// Tableau GFM ÉDITABLE rendu en vrai dans le flux : voir lib/editor/tableWidget.ts
+// (EditableTableWidget). Le tableau reste affiché pendant son édition.
 
 //////// 3. Révélation et garde-fou /////////////////////////////////////////////
 
@@ -546,14 +473,18 @@ function buildDecorations(view: EditorView, colors: LivePreviewColors, callbacks
 // autorisée. Recalculé quand le document OU la sélection change — c'est
 // la sélection qui décide de la révélation (curseur dans le tableau =
 // texte brut, comme Obsidian).
-function computeTableDecorations(state: EditorState, colors: LivePreviewColors): DecorationSet {
+function computeTableDecorations(
+  state: EditorState,
+  colors: LivePreviewColors,
+  callbacks: LivePreviewCallbacks,
+): DecorationSet {
   // Même garde-fou que buildDecorations : au-delà du seuil, texte brut.
   if (state.doc.length > MAX_LIVE_PREVIEW_CHARS) return Decoration.none;
   const rendered = findRenderedTables(state);
   if (rendered.length === 0) return Decoration.none;
   return Decoration.set(
     rendered.map((block) =>
-      Decoration.replace({ widget: new TableWidget(block.source, colors), block: true }).range(block.from, block.to),
+      Decoration.replace({ widget: new EditableTableWidget(block.source, colors, callbacks), block: true }).range(block.from, block.to),
     ),
     true,
   );
@@ -561,11 +492,12 @@ function computeTableDecorations(state: EditorState, colors: LivePreviewColors):
 
 // Version partagée avec buildDecorations : les blocs rendus par le champ
 // (et seulement eux) voient leurs correspondances inline écartées.
+// Tous les tableaux sont rendus, même quand la sélection CodeMirror est
+// dedans : l'édition se fait directement dans les cellules du widget
+// (tableWidget.ts), le tableau ne repasse plus en texte brut.
 function findRenderedTables(state: EditorState): { from: number; to: number; source: string }[] {
   if (state.doc.length > MAX_LIVE_PREVIEW_CHARS) return [];
-  return findTableBlocks(state.doc.toString()).filter((block) =>
-    state.selection.ranges.every((range) => !(range.from < block.to && range.to > block.from)),
-  );
+  return findTableBlocks(state.doc.toString());
 }
 
 //////// 7. createLivePreviewExtension — assemblage /////////////////////////////
@@ -584,12 +516,13 @@ export function createLivePreviewExtension(
   // Le champ se crée PAR INSTANCE (couleurs du thème en closure) — un
   // StateField est un singleton par jeu d'extensions, pas global au process.
   const tableField = StateField.define<DecorationSet>({
-    create: (state) => computeTableDecorations(state, colors),
+    create: (state) => computeTableDecorations(state, colors, callbacks),
     update: (value, tr) =>
-      tr.docChanged || tr.selection ? computeTableDecorations(tr.state, colors) : value,
+      tr.docChanged || tr.selection ? computeTableDecorations(tr.state, colors, callbacks) : value,
     provide: (field) => EditorView.decorations.from(field),
   });
   return [
+    tableKeymap(),
     tableField,
     // Carte de la fiche 123-fiche (lib/editor/ficheWidget).
     ficheCardField(colors, callbacks.onOpenWikilink),

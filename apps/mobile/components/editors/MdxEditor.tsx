@@ -10,6 +10,7 @@ import { Prec } from '@codemirror/state';
 import { attachmentPasteExtension } from '../../lib/editor/attachmentPaste';
 import { DocSync } from '../../lib/editor/docSync';
 import { createLivePreviewExtension } from '../../lib/editor/mdxLivePreview';
+import { tableKeymap } from '../../lib/editor/tableKeymap';
 import { enableOsEmojiInsertion } from '../../lib/editor/osEmojiInsertion';
 import { occurrenceAutoCreate, occurrenceCompletionSource } from '../../lib/editor/occurrenceAutocomplete';
 import { occurrencePreviewExtension, type OccurrencePreviewSettings } from '../../lib/editor/occurrencePreview';
@@ -430,7 +431,9 @@ export function MdxEditor({
     if (paste) base.push(paste);
     if (occurrencePreviewExt) base.push(occurrencePreviewExt);
     const withShortcuts = shortcutsExtension ? [...base, shortcutsExtension] : base;
-    const withLive = livePreview ? [...withShortcuts, liveExtension] : withShortcuts;
+    // Mode Source : Tab / Entrée dans le texte brut d'un tableau (en
+    // Intermédiaire, le même keymap vient de createLivePreviewExtension).
+    const withLive = livePreview ? [...withShortcuts, liveExtension] : [...withShortcuts, tableKeymap()];
     // Titres SANS soulignement (voir lib/codemirrorHighlight.ts) — un
     // seul style, pas un override en cascade (l'union des classes
     // laissait le soulignement dépendre de l'ordre des feuilles CSS).

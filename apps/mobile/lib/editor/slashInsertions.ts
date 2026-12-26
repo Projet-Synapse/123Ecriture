@@ -102,6 +102,12 @@ export function insertBlock(text: string, selection: Selection, block: string, o
 // Tableau GFM 2 colonnes (même gabarit que la barre d'outils), précédé
 // d'une ligne vide ; « Colonne 1 » sélectionné pour taper tout de suite.
 export function insertTableBlock(text: string, selection: Selection): FormattingResult {
+  // Curseur au milieu d'une ligne de texte : insérer SOUS la ligne entière,
+  // sans couper le mot (même règle que le bouton ▦, insertTable).
+  const selEnd = Math.max(selection.start, selection.end);
+  const breakAfter = text.indexOf('\n', selEnd);
+  const endOfLine = breakAfter === -1 ? text.length : breakAfter;
+  if (text.slice(selEnd, endOfLine).trim() !== '') selection = { start: endOfLine, end: endOfLine };
   const block = '| Colonne 1 | Colonne 2 |\n| --- | --- |\n| Valeur | Valeur |\n';
   return insertBlock(text, selection, block, { caret: { start: 2, end: 11 }, blankBefore: true, blankAfter: true });
 }

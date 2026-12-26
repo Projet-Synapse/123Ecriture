@@ -445,6 +445,10 @@ export function NoteRenderer({
           borderRadius: 8,
           padding: 10,
         },
+        // Tableaux : mêmes bordures (couleur du thème) qu'en mode
+        // Intermédiaire, au lieu des bordures noires par défaut.
+        table: { borderWidth: 1, borderColor: theme.border, borderRadius: 3 },
+        tr: { borderBottomWidth: 1, borderColor: theme.border, flexDirection: 'row' },
         blockquote: {
           backgroundColor: 'transparent',
           borderColor: 'transparent',

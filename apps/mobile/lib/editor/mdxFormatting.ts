@@ -193,20 +193,41 @@ export function insertLink(text: string, selection: Selection): FormattingResult
   return { text: newText, selection: { start: urlStart, end: urlEnd } };
 }
 
-// Insère un gabarit de tableau Markdown (GFM, rendu par NoteRenderer.tsx) —
-// 2 colonnes, 1 ligne de données, prête à être adaptée/étendue à la main
-// (ajouter des colonnes/lignes reste juste taper du texte, comme le reste
-// du Markdown — pas d'éditeur de grille dédié pour ça).
+// Insère un gabarit de tableau Markdown (GFM) — 2 colonnes, 1 ligne de
+// données. Le tableau occupe toujours ses propres lignes : si le curseur est
+// au milieu d'une ligne de texte, il est inséré SOUS cette ligne (sans couper
+// le mot). « Colonne 1 » est sélectionné pour être remplacé en tapant, comme
+// avec la commande /tableau.
 export function insertTable(text: string, selection: Selection): FormattingResult {
-  const { start, end } = selection;
-  const table = '| Colonne 1 | Colonne 2 |\n| --- | --- |\n| Valeur | Valeur |\n';
-  // Un tableau Markdown doit démarrer sur sa propre ligne — ajoute un saut
-  // de ligne devant si on n'est pas déjà en début de ligne/fichier.
-  const needsLeadingBreak = start > 0 && text[start - 1] !== '\n';
-  const prefix = needsLeadingBreak ? '\n' : '';
-  const newText = text.slice(0, start) + prefix + table + text.slice(end);
-  const cursor = start + prefix.length + table.length;
-  return { text: newText, selection: { start: cursor, end: cursor } };
+  const start = Math.min(selection.start, selection.end);
+  const end = Math.max(selection.start, selection.end);
+  const table = '| Colonne 1 | Colonne 2 |\n| --- | --- |\n| Valeur | Valeur |';
+  const lineStart = start <= 0 ? 0 : text.lastIndexOf('\n', start - 1) + 1;
+  const nextBreak = text.indexOf('\n', end);
+  const lineEnd = nextBreak === -1 ? text.length : nextBreak;
+  const before = text.slice(lineStart, start);
+  const after = text.slice(end, lineEnd);
+  let head: string;
+  let tail: string;
+  if (before.trim() === '' && after.trim() === '') {
+    // Ligne vide : le tableau la remplace.
+    head = text.slice(0, lineStart);
+    tail = text.slice(lineEnd);
+  } else if (before.trim() === '') {
+    // Début d'une ligne de texte : le tableau passe au-dessus.
+    head = text.slice(0, lineStart);
+    tail = '\n' + text.slice(lineStart);
+  } else {
+    // Milieu ou fin d'une ligne : le tableau passe sous la ligne entière.
+    head = text.slice(0, lineEnd) + '\n';
+    tail = nextBreak === -1 ? '' : text.slice(lineEnd);
+  }
+  if (head.length > 0 && !head.endsWith('\n\n')) head += '\n';
+  const rest = tail.startsWith('\n') ? tail.slice(1) : tail;
+  const padAfter = rest.length > 0 && rest.trim() !== '' && !rest.startsWith('\n') ? '\n' : '';
+  const newText = head + table + '\n' + padAfter + tail;
+  const col = head.length + 2; // « | »
+  return { text: newText, selection: { start: col, end: col + 'Colonne 1'.length } };
 }
 
 //////// 5. Alignement des paragraphes (applyAlignment) ////////////////////////
