@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { ValueSuggestion } from '../../lib/properties/propertyValueSuggestions';
 import { solidColor } from '../../lib/ui/popover';
+import { SOURCE_HINT } from './suggestionSourceHint';
 import type { Theme } from '../../theme';
 
 // ✒️ 123ECRITURE — components/properties/SuggestionList.tsx — liste de suggestions (Android/iOS)
@@ -26,11 +27,6 @@ export type SuggestionListProps = {
   theme: Theme;
 };
 
-export const SOURCE_HINT: Record<ValueSuggestion['source'], string> = {
-  used: '',
-  option: 'option',
-  note: 'note',
-};
 
 export function SuggestionList({ open, suggestions, highlighted, onPick, theme }: SuggestionListProps) {
   if (!open || suggestions.length === 0) return null;
