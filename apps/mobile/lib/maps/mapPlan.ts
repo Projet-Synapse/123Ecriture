@@ -63,7 +63,11 @@ export function normalizePlan(v: unknown): MapPlan | null {
 
 export const gridOf = (p: MapPlan) => p.grid ?? DEFAULT_GRID;
 export const gridShown = (p: MapPlan) => p.showGrid !== false;
-export const snapOn = (p: MapPlan) => p.snap !== false;
+// Aimantation à la grille : toujours active depuis le 26/12/2026 (le bouton
+// « 🧲 Aimant » a été retiré). Une ancienne valeur enregistrée
+// « snap: false » est conservée dans le fichier mais ignorée, pour qu'aucune
+// carte ne reste sans aimantation à la grille faute de bouton pour la réactiver.
+export const snapOn = (_p: MapPlan) => true;
 
 //////// Aimantation ///////////////////////////////////////////////////////////
 

@@ -3,12 +3,12 @@ import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDim
 
 import { isImageFile } from '../../lib/files/imageFormats';
 import { mapsStore, newMapId, useMaps } from '../../lib/maps';
-import { gridOf, gridShown, lassoPolygon, parseRoomName, PLAN_SIZES, ROOM_SHAPES, roomFontSize, roomShapeFromCorners, snapOn, snapPoint, snapToGrid, snapRelative, snapRoomToNeighbors, visualCenter, roomSnapThreshold, type RoomShape , doorSwingPath, nearestEdge, openingGeom, OPENING_TYPES, remapOpeningsOnInsert, remapOpeningsOnRemove, type OpeningType } from '../../lib/maps/mapPlan';
+import { gridOf, lassoPolygon, parseRoomName, PLAN_SIZES, ROOM_SHAPES, roomFontSize, roomShapeFromCorners, snapOn, snapPoint, snapToGrid, snapRelative, snapRoomToNeighbors, visualCenter, roomSnapThreshold, type RoomShape , doorSwingPath, nearestEdge, openingGeom, OPENING_TYPES, remapOpeningsOnInsert, remapOpeningsOnRemove, type OpeningType } from '../../lib/maps/mapPlan';
 import { addFloor, countOnFloor, floorBelow, floorOf, moveFloor, onFloor, removeFloor, renameFloor } from '../../lib/maps/mapFloors';
 import { addOpening, removeOpening, removeShapeWithOpenings, setOpenings, updateOpening } from '../../lib/maps/mapsFile';
 import type { OpeningDisplay , ShapeDisplay } from './ShapesLayer';
 import { createWikilinkResolver } from '../../lib/notes/wikilinkResolution';
-import { addMap, addPlanMap, addPin, addShape, baseName, removeMap, removePin, removeShape, shapesOf, updateMap, updatePin, updateShape, type VaultMap } from '../../lib/maps/mapsFile';
+import { addMap, addPlanMap, addPin, addShape, baseName, removeMap, removePin, removeShape, shapesOf, updatePin, updateShape, type VaultMap } from '../../lib/maps/mapsFile';
 import { useVaultLinkIndex } from '../../lib/linkIndex';
 import { cartoSpecs, cartoTagOf, unplacedNotes } from '../../lib/maps/mapTags';
 import { useSupertags } from '../../lib/supertags';
@@ -47,6 +47,28 @@ import { snapAxis, type ResizeOptions } from '../../lib/maps/mapResize';
 type Props = { theme: Theme; onOpenNote: (relPath: string) => void; onOpenWikilink?: (target: string) => void };
 
 const now = () => new Date().toISOString();
+
+// Barre des épingles masquée : préférence d'affichage locale (localStorage
+// desktop/web ; en mémoire seulement si indisponible, ex. Android).
+const PINS_PANEL_KEY = '123ecriture.carto.pinsPanelHidden';
+let pinsPanelHiddenMemory = false;
+function readPinsPanelHidden(): boolean {
+  try {
+    const ls = (globalThis as { localStorage?: Storage }).localStorage;
+    if (ls) return ls.getItem(PINS_PANEL_KEY) === '1';
+  } catch {
+    // stockage indisponible
+  }
+  return pinsPanelHiddenMemory;
+}
+function writePinsPanelHidden(h: boolean) {
+  pinsPanelHiddenMemory = h;
+  try {
+    (globalThis as { localStorage?: Storage }).localStorage?.setItem(PINS_PANEL_KEY, h ? '1' : '0');
+  } catch {
+    // stockage indisponible
+  }
+}
 const PIN_COLOR = DEFAULT_PIN_COLOR;
 
 // Extraits de notes déjà lus (aperçu au survol, fiche) : une lecture par note.
@@ -148,6 +170,13 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   const [floorName, setFloorName] = useState<string | null>(null);
   const [confirmDel, setConfirmDel] = useState(false);
   const [selOpening, setSelOpening] = useState<string | null>(null);
+  // Barre des épingles : masquable pour voir la carte en entier (état retenu sur l'appareil).
+  const [pinsPanelHidden, setPinsPanelHidden] = useState(readPinsPanelHidden);
+  const togglePinsPanel = () =>
+    setPinsPanelHidden((h) => {
+      writePinsPanelHidden(!h);
+      return !h;
+    });
   const [undo, setUndo] = useState<{ mapId: string; kind: ShapeKind; id: string; before: MapZone | MapPath | MapRoom | null }[]>([]);
   // Rôle « 🗺️ Cartographique » : couleur du supertag, filtre, « À placer ».
   const { file: stFile } = useSupertags();
@@ -648,11 +677,6 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
     setActiveId(id);
     setDialog(null);
   };
-  const setPlanOpt = (patch: { showGrid?: boolean; snap?: boolean }) => {
-    if (!active?.plan) return;
-    const next = { ...active.plan, ...patch };
-    run((f) => updateMap(f, active.id, { plan: next }, now()));
-  };
 
   //////// 3. Rendu ////////////////////////////////////////////////////////////
   const btn = [styles.btn, { borderColor: theme.border }];
@@ -694,7 +718,6 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
                   {OPENING_TYPES.map((o) => (
                     <Pressable key={o.id} onPress={() => { setRoomMenuOpen(false); setAddMode(false); setSelShape(null); setOpenTool((t) => (t === o.id ? null : o.id)); }} style={[styles.btn, { borderColor: openTool === o.id ? theme.accent : theme.border, backgroundColor: openTool === o.id ? theme.accent + '33' : 'transparent' }]} accessibilityLabel={o.label}><Text style={{ color: openTool === o.id ? theme.accent : theme.text, fontSize: 12 }}>{openTool === o.id ? o.icon + ' Touche un mur…' : o.icon + ' ' + o.label}</Text></Pressable>
                   ))}
-                  <Pressable onPress={() => setPlanOpt({ showGrid: !gridShown(active.plan!) })} style={[styles.btn, { borderColor: gridShown(active.plan) ? theme.accent : theme.border }]} accessibilityLabel="Afficher la grille" accessibilityState={{ selected: gridShown(active.plan) }}><Text style={{ color: theme.text, fontSize: 12 }}>▦ Grille</Text></Pressable>
                 </>
               )}
               {undo.length > 0 && <Pressable onPress={undoLast} style={btn} accessibilityLabel="Annuler la dernière modification"><Text style={{ color: theme.text, fontSize: 12 }}>↶</Text></Pressable>}
@@ -825,9 +848,19 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
             </Text>
           )}
         </View>
-        {active && (
+        {active && pinsPanelHidden && (
+          <Pressable onPress={togglePinsPanel} accessibilityRole="button" accessibilityLabel="Afficher la barre des épingles" style={[styles.pinsReveal, wide ? styles.pinsRevealWide : styles.pinsRevealNarrow, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <Text style={{ color: theme.textMuted, fontSize: 12 }}>{wide ? '‹' : '⌃'} 📍 {pins.length}</Text>
+          </Pressable>
+        )}
+        {active && !pinsPanelHidden && (
           <ScrollView style={[wide ? styles.sideWide : styles.sideNarrow, { borderColor: theme.border }]} contentContainerStyle={{ padding: 8, gap: 4 }}>
-            <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13 }}>Épingles ({pins.length})</Text>
+            <View style={styles.pinsHeader}>
+              <Text style={{ color: theme.text, fontWeight: '700', fontSize: 13, flex: 1 }}>Épingles ({pins.length})</Text>
+              <Pressable onPress={togglePinsPanel} accessibilityRole="button" accessibilityLabel="Cacher la barre des épingles" hitSlop={8} style={styles.pinsHide}>
+                <Text style={{ color: theme.textMuted, fontSize: 13 }}>{wide ? '›' : '⌄'}</Text>
+              </Pressable>
+            </View>
             {pins.length === 0 && <Text style={{ color: theme.textMuted, fontSize: 12 }}>Aucune épingle sur cette carte.</Text>}
             {pins.map((p) => (
               <View key={p.id} style={styles.pinRow}>
@@ -1087,6 +1120,11 @@ const styles = StyleSheet.create({
   hint: { position: 'absolute', left: 8, bottom: 8, fontSize: 11, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
   sideWide: { width: 220, flexGrow: 0, borderLeftWidth: 1 },
   sideNarrow: { maxHeight: 130, flexGrow: 0, borderTopWidth: 1 },
+  pinsHeader: { flexDirection: 'row', alignItems: 'center' },
+  pinsHide: { paddingHorizontal: 6, paddingVertical: 2 },
+  pinsReveal: { position: 'absolute', borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 3, opacity: 0.9 },
+  pinsRevealWide: { right: 6, top: 6 },
+  pinsRevealNarrow: { right: 6, bottom: 6 },
   pinRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 3 },
   search: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4, fontSize: 12, width: 150, minWidth: 90, flexShrink: 1 },
   results: { position: 'absolute', top: 4, left: 120, width: 240, borderWidth: 1, borderRadius: 8, padding: 6, gap: 2, elevation: 6 },

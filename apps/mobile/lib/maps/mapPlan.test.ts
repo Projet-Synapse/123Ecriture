@@ -19,7 +19,7 @@ describe('plan vierge', () => {
     const [x, y] = snapRelative(plan, 0.123, 0.61);
     expect(x * 1000).toBeCloseTo(100);
     expect(y * 500).toBeCloseTo(300);
-    expect(snapRelative({ ...plan, snap: false }, 0.123, 0.61)).toEqual([0.123, 0.61]);
+    expect(snapRelative({ ...plan, snap: false }, 0.123, 0.61)).toEqual(snapRelative(plan, 0.123, 0.61)); // ancien « snap: false » ignoré
     expect(snapRelative(null, 0.3, 0.4)).toEqual([0.3, 0.4]);
     // jamais hors du plan
     expect(snapRelative(plan, 1.2, -0.3)).toEqual([1, 0]);
