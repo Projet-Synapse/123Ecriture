@@ -13,6 +13,10 @@ import { effectiveKeywords } from '../lib/occurrences/occurrenceModel';
 import type { RewriteNote } from '../lib/mentions/applyLinks';
 import { OccurrenceMentions } from './mentions/OccurrenceMentions';
 import { NoteRenderer } from './vault/NoteRenderer';
+import { WikilinkSuggestTextInput } from './editors/WikilinkSuggestTextInput';
+import { flattenNotes } from '../lib/notes/vaultTree';
+import { useVaultTreeEntry } from '../lib/notes/useVaultTree';
+import { useVaults } from '../lib/sync/VaultsContext';
 
 // ✒️ 123ECRITURE — components/OccurrencesPanel.tsx — la section « Occurrences » : petit dictionnaire
 //////////////////////////////////////////////////////////////////////////////
@@ -160,6 +164,11 @@ export function OccurrencesPanel({ theme, focusedWord, onFocusWord, onOpenNote, 
     if (!focused || descriptionDraft === focused.description) return;
     await update({ description: descriptionDraft });
   }, [focused, descriptionDraft, update]);
+
+  // Noms des notes pour les suggestions `[[` de la définition.
+  const { activeVaultPath } = useVaults();
+  const { tree } = useVaultTreeEntry(activeVaultPath);
+  const noteNames = useMemo(() => flattenNotes(tree).map((n) => n.name), [tree]);
 
   const keywords = focused ? effectiveKeywords(focused) : [];
 
@@ -321,10 +330,15 @@ export function OccurrencesPanel({ theme, focusedWord, onFocusWord, onOpenNote, 
             )}
           </View>
         ) : (
-          <TextInput
+          <WikilinkSuggestTextInput
             value={descriptionDraft}
             onChangeText={setDescriptionDraft}
             onBlur={() => void submitDescription()}
+            noteNames={noteNames}
+            theme={theme}
+            onPicked={(text) => {
+              if (focused && text !== focused.description) void update({ description: text });
+            }}
             multiline
             placeholder="Définition… (**gras**, *italique*, listes, [[liens]])"
             placeholderTextColor={theme.textMuted}

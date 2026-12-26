@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { placePopover, solidColor, type Rect } from '../../lib/ui/popover';
-import { SOURCE_HINT, type SuggestionListProps } from './SuggestionList';
+import { type SuggestionListProps } from './SuggestionList';
+import { SOURCE_HINT } from './suggestionSourceHint';
 
 // ✒️ 123ECRITURE — components/properties/SuggestionList.web.tsx — liste de suggestions (desktop/web)
 //////////////////////////////////////////////////////////////////////////////

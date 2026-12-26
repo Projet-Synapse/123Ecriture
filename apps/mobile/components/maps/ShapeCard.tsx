@@ -1,5 +1,10 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+
+import { flattenNotes } from '../../lib/notes/vaultTree';
+import { useVaultTreeEntry } from '../../lib/notes/useVaultTree';
+import { useVaults } from '../../lib/sync/VaultsContext';
+import { WikilinkSuggestTextInput } from '../editors/WikilinkSuggestTextInput';
 
 import { DEFAULT_PATH_WIDTH, DEFAULT_WALL_WIDTH, DEFAULT_ZONE_OPACITY, PATH_DASHES, PATH_WIDTHS, ROOM_FILLS, WALL_WIDTHS, ZONE_OPACITIES, type MapPath, type MapRoom, type MapZone, type ShapeKind } from '../../lib/maps/mapShapes';
 import { MAP_PALETTE } from '../../lib/maps/mapStyle';
@@ -39,10 +44,14 @@ export function ShapeCard({ theme, kind, shape, color, noteTitle, noteDescriptio
   const btn = [styles.btn, { borderColor: theme.border }];
   const opt = (sel: boolean) => [styles.btn, { borderColor: sel ? theme.accent : theme.border, backgroundColor: sel ? theme.accent + '33' : 'transparent' }];
   const txt = { color: theme.text, fontSize: 12 };
-  const commitName = () => {
-    const t = name.trim();
+  const commitName = (value = name) => {
+    const t = value.trim();
     if (t !== (shape.name ?? '')) onPatch({ name: t || undefined });
   };
+  // Pièces : le nom peut être un [[lien interne]] — suggestions des notes du coffre.
+  const { activeVaultPath } = useVaults();
+  const { tree } = useVaultTreeEntry(activeVaultPath);
+  const noteNames = useMemo(() => flattenNotes(tree).map((n) => n.name), [tree]);
   const zone = kind === 'zones' ? (shape as MapZone) : null;
   const path = kind === 'paths' ? (shape as MapPath) : null;
   const room = kind === 'rooms' ? (shape as MapRoom) : null;
@@ -51,7 +60,11 @@ export function ShapeCard({ theme, kind, shape, color, noteTitle, noteDescriptio
     <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
       <View style={styles.row}>
         <Text style={{ color: room ? theme.text : color, fontSize: 16 }}>{room ? '⬡' : kind === 'zones' ? '⬠' : '〰'}</Text>
-        <TextInput value={name} onChangeText={setName} onBlur={commitName} onSubmitEditing={commitName} placeholder={room ? 'Nom (ou [[Note]])' : 'Nom ' + what} placeholderTextColor={theme.textMuted} accessibilityLabel={'Nom ' + what} style={[styles.input, { color: theme.text, borderColor: theme.border }]} />
+        {room ? (
+          <WikilinkSuggestTextInput value={name} onChangeText={setName} onBlur={() => commitName()} onSubmitEditing={() => commitName()} onPicked={(t) => commitName(t)} noteNames={noteNames} theme={theme} placeholder="Nom (ou [[Note]])" placeholderTextColor={theme.textMuted} accessibilityLabel={'Nom ' + what} wrapStyle={styles.inputWrap} style={[styles.input, styles.inputInWrap, { color: theme.text, borderColor: theme.border }]} />
+        ) : (
+        <TextInput value={name} onChangeText={setName} onBlur={() => commitName()} onSubmitEditing={() => commitName()} placeholder={'Nom ' + what} placeholderTextColor={theme.textMuted} accessibilityLabel={'Nom ' + what} style={[styles.input, { color: theme.text, borderColor: theme.border }]} />
+        )}
       </View>
       {room ? (
         noteDescription ? (
@@ -135,6 +148,8 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, alignItems: 'center' },
   btn: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4 },
   swatch: { width: 22, height: 22, borderRadius: 11, borderWidth: 2 },
+  inputWrap: { flex: 1 },
+  inputInWrap: { flex: undefined },
   input: { flex: 1, borderWidth: 1, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4, fontSize: 13 },
   descBox: { borderLeftWidth: 2, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 5 },
 });
