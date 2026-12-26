@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 
 import { isImageFile } from '../../lib/files/imageFormats';
 import { mapsStore, newMapId, useMaps } from '../../lib/maps';
@@ -16,7 +16,7 @@ import { loadVaultTree, useVaultTreeEntry } from '../../lib/notes/useVaultTree';
 import { notify } from '../../lib/notify/notify';
 import { useVaults } from '../../lib/sync/VaultsContext';
 import type { Theme } from '../../theme';
-import { MapCanvas, type PinDisplay } from './MapView';
+import { MapCanvas, type MapCanvasApi, type PinDisplay, type ResizeHandleScreen } from './MapView';
 import { MapLegend } from './MapLegend';
 import { PinStyleEditor, type PinStylePatch } from './PinStyleEditor';
 import { descriptionExcerptOf, excerptOf } from '../../lib/maps/noteExcerpt';
@@ -24,7 +24,7 @@ import { foldText, searchPins } from '../../lib/maps/mapSearch';
 import { DEFAULT_ROOM_FILL, DEFAULT_WALL_COLOR, DEFAULT_WALL_WIDTH, type MapRoom, centroid, DEFAULT_PATH_COLOR, DEFAULT_PATH_WIDTH, DEFAULT_ZONE_COLOR, DEFAULT_ZONE_OPACITY, minPoints, type MapPath, type MapZone, type Pt, type ShapeKind } from '../../lib/maps/mapShapes';
 import { ShapeCard } from './ShapeCard';
 import { DEFAULT_PIN_COLOR } from '../../lib/maps/mapStyle';
-import { snapAxis, type ResizeOptions } from '../../lib/maps/mapResize';
+import { resizeCursor, snapAxis, type ResizeOptions } from '../../lib/maps/mapResize';
 
 // ✒️ 123ECRITURE — components/maps/MapsScreen.tsx — la section 🗺️ Cartographie
 //////////////////////////////////////////////////////////////////////////////
@@ -150,6 +150,27 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   const [styling, setStyling] = useState(false);
   const [hover, setHover] = useState<{ pin: PinDisplay; x: number; y: number } | null>(null);
   const [mapBox, setMapBox] = useState({ w: 0, h: 0 });
+  // Poignées de redimensionnement dessinées au-dessus de la fiche du bas (qui
+  // sinon recouvre celles du bas de la pièce) : positions dans la carte +
+  // décalage de la carte dans l'écran.
+  const screenRef = useRef<View>(null);
+  const mapAreaRef = useRef<View>(null);
+  const canvasApi = useRef<MapCanvasApi>(null);
+  const [rzHandles, setRzHandles] = useState<ResizeHandleScreen[] | null>(null);
+  const [mapOffset, setMapOffset] = useState({ x: 0, y: 0 });
+  const measureMapOffset = useCallback(() => {
+    const screen = screenRef.current;
+    const area = mapAreaRef.current;
+    if (!screen || !area) return;
+    screen.measureInWindow((sx, sy) => {
+      area.measureInWindow((ax, ay) => {
+        setMapOffset((o) => (o.x === ax - sx && o.y === ay - sy ? o : { x: ax - sx, y: ay - sy }));
+      });
+    });
+  }, []);
+  useEffect(() => {
+    if (rzHandles) measureMapOffset();
+  }, [rzHandles, measureMapOffset]);
   const [query, setQuery] = useState('');
   const [showResults, setShowResults] = useState(false);
   const [focus, setFocus] = useState<{ n: number; x: number; y: number } | null>(null);
@@ -683,7 +704,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   //////// 3. Rendu ////////////////////////////////////////////////////////////
   const btn = [styles.btn, { borderColor: theme.border }];
   return (
-    <View style={[styles.screen, { backgroundColor: theme.background }]}>
+    <View ref={screenRef} style={[styles.screen, { backgroundColor: theme.background }]}>
       <View style={[styles.toolbar, { borderBottomColor: theme.border }]}>
         <Text style={[styles.title, { color: theme.text }]}>🗺️ Cartographie</Text>
         <ScrollView horizontal style={styles.chipsBar} contentContainerStyle={styles.chips} showsHorizontalScrollIndicator={false}>
@@ -811,7 +832,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
         </ScrollView>
       )}
       <View style={[styles.body, { flexDirection: wide ? 'row' : 'column' }]}>
-        <View style={styles.flex1} onLayout={(e) => setMapBox({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
+        <View ref={mapAreaRef} style={styles.flex1} onLayout={(e) => { setMapBox({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height }); measureMapOffset(); }}>
           {!active ? (
             <View style={styles.empty}>
               <Text style={{ color: theme.textMuted, textAlign: 'center' }}>
@@ -825,7 +846,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
               <View style={styles.empty}><Text style={{ color: theme.textMuted }}>Chargement de l’image…</Text></View>
             )
           ) : (
-            <MapCanvas theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={floorShapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} onRoomMoved={onRoomMoved} resizeRoomId={resizeRoomId} resizeOptions={resizeOptions} onRoomResized={onRoomResized} onRoomLink={onOpenWikilink} onPlanTap={plan ? onPlanTap : undefined} openings={openingDisplays} selectedOpening={selOpening} lasso={lassoMode} onLasso={onLasso} />
+            <MapCanvas ref={canvasApi} externalResizeHandles onResizeHandles={setRzHandles} theme={theme} plan={plan} uri={ready.uri} imgW={ready.w} imgH={ready.h} pins={visiblePins} addMode={addMode} onAddAt={onAddAtS} onPinPress={onPinPress} onPinMoved={onPinMovedS} zoomCmd={zoomCmd} onHoverPin={wide ? onHoverPin : undefined} focus={focus} highlightId={highlightId} shapes={floorShapes} selectedShape={selShape?.id ?? null} draft={draft} onDrawPoint={onDrawPointS} editShape={editVerts ? selShape : null} onVertexMove={onVertexMoveS} onVertexRemove={onVertexRemove} onShapePress={onShapePress} onRoomMoved={onRoomMoved} resizeRoomId={resizeRoomId} resizeOptions={resizeOptions} onRoomResized={onRoomResized} onRoomLink={onOpenWikilink} onPlanTap={plan ? onPlanTap : undefined} openings={openingDisplays} selectedOpening={selOpening} lasso={lassoMode} onLasso={onLasso} />
           )}
           {active && ready && (
             <MapLegend key={active.id} theme={theme} tags={tagChips} icons={legendIcons} colors={legendColors} hidden={hidden} onToggleTag={toggleTag} startOpen={wide} />
@@ -962,6 +983,29 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
             <Pressable onPress={() => { run((f) => removeOpening(f, mapId, openingSel.id, now())); setSelOpening(null); }} style={btn} accessibilityLabel="Supprimer l’ouverture"><Text style={{ color: theme.danger, fontSize: 12 }}>Supprimer</Text></Pressable>
             <Pressable onPress={() => setSelOpening(null)} style={btn} accessibilityLabel="Fermer la fiche de l’ouverture"><Text style={{ color: theme.textMuted, fontSize: 12 }}>Fermer</Text></Pressable>
           </View>
+        </View>
+      )}
+      {rzHandles && rzHandles.length > 0 && (
+        <View pointerEvents="box-none" style={[styles.rzClip, { left: mapOffset.x, top: mapOffset.y, width: mapBox.w, height: mapBox.h }]}>
+          {rzHandles.map((hd) => {
+            const r = hd.corner ? 7 : 6;
+            return (
+              <View
+                key={'rzx' + hd.id}
+                testID={'poignee-' + hd.id}
+                onStartShouldSetResponder={() => true}
+                onMoveShouldSetResponder={() => true}
+                onResponderTerminationRequest={() => false}
+                onResponderGrant={(e) => canvasApi.current?.beginResize(hd.id, e.nativeEvent.pageX, e.nativeEvent.pageY)}
+                onResponderMove={(e) => canvasApi.current?.moveResize(e.nativeEvent.pageX, e.nativeEvent.pageY)}
+                onResponderRelease={() => canvasApi.current?.endResize()}
+                onResponderTerminate={() => canvasApi.current?.endResize()}
+                style={[styles.rzHit, { left: hd.x - RZ_HIT / 2, top: hd.y - RZ_HIT / 2 }, Platform.OS === 'web' ? ({ cursor: resizeCursor(hd.id) } as object) : null]}
+              >
+                <View pointerEvents="none" style={[styles.rzDot, { width: r * 2, height: r * 2, borderRadius: hd.corner ? 3 : r, borderColor: theme.accent, backgroundColor: hd.corner ? '#ffffff' : theme.accent }]} />
+              </View>
+            );
+          })}
         </View>
       )}
       {dialog?.kind === 'new' && <NewMapChooser theme={theme} onImage={() => setDialog({ kind: 'map' })} onPlan={() => setDialog({ kind: 'plan' })} onClose={() => setDialog(null)} />}
@@ -1116,8 +1160,14 @@ function NotePicker({ theme, notes, onPick, onClose }: { theme: Theme; notes: { 
   );
 }
 
+// Zone de saisie d'une poignée (diamètre), comme HANDLE_R × 2 dans MapView.
+const RZ_HIT = 28;
+
 const styles = StyleSheet.create({
   screen: { flex: 1 },
+  rzClip: { position: 'absolute', overflow: 'hidden' },
+  rzHit: { position: 'absolute', width: RZ_HIT, height: RZ_HIT, alignItems: 'center', justifyContent: 'center' },
+  rzDot: { borderWidth: 2 },
   flex1: { flex: 1 },
   body: { flex: 1 },
   toolbar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1 },

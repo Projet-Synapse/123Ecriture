@@ -106,3 +106,11 @@ export function snapAxis(v: number, candidates: readonly number[], thresh: numbe
   if (best !== null) return best;
   return step > 0 ? Math.round(v / step) * step : v;
 }
+
+// Curseur (web/desktop) au survol d'une poignée : selon la direction qu'elle déplace.
+export function resizeCursor(id: ResizeHandleId): 'nwse-resize' | 'nesw-resize' | 'ns-resize' | 'ew-resize' {
+  if (id === 'nw' || id === 'se') return 'nwse-resize';
+  if (id === 'ne' || id === 'sw') return 'nesw-resize';
+  if (id === 'n' || id === 's') return 'ns-resize';
+  return 'ew-resize';
+}

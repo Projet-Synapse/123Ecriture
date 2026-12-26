@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Image, PanResponder, Platform, StyleSheet, Text, View, type GestureResponderEvent, type LayoutChangeEvent, type PanResponderGestureState } from 'react-native';
 
 import { clampView, fitView, panView, scaleBounds, stepView, toRelative, toScreen, zoomViewAt, type MapView as View2D } from '../../lib/maps/mapViewport';
@@ -10,7 +10,7 @@ import type { MapPin } from '../../lib/maps/mapsFile';
 import { inkOn, pinSizePx } from '../../lib/maps/mapStyle';
 import type { Theme } from '../../theme';
 import { roomFontSize, roomShapeFromCorners, visualCenter, type MapPlan, type RoomShape } from '../../lib/maps/mapPlan';
-import { resizeHandlesOf, resizeRoomPoints, type ResizeHandle, type ResizeOptions } from '../../lib/maps/mapResize';
+import { resizeCursor, resizeHandlesOf, resizeRoomPoints, type ResizeHandle, type ResizeHandleId, type ResizeOptions } from '../../lib/maps/mapResize';
 import { PlanBackground, PLAN_CANVAS_BG } from './PlanBackground';
 
 // ✒️ 123ECRITURE — components/maps/MapView.tsx — l'image de la carte, zoomable, avec ses épingles
@@ -78,6 +78,10 @@ type Props = {
   // Lasso : le geste dessine à main levée ; points relatifs bruts à la fin.
   lasso?: boolean;
   onLasso?: (pts: Pt[]) => void;
+  // Poignées dessinées par le parent (au-dessus de la fiche) : positions à
+  // l'écran signalées à chaque changement, poignées internes masquées.
+  externalResizeHandles?: boolean;
+  onResizeHandles?: (handles: ResizeHandleScreen[] | null) => void;
   openings?: OpeningDisplay[];
   selectedOpening?: string | null;
   onDrawPoint?: (rx: number, ry: number) => void;
@@ -87,6 +91,16 @@ type Props = {
   onVertexRemove?: (index: number) => void;
   // Plan vierge : fond neutre et grille à la place de l'image (uri ignorée).
   plan?: MapPlan | null;
+};
+
+// Poignée de redimensionnement à l'écran (pixels du conteneur de la carte).
+export type ResizeHandleScreen = { id: ResizeHandleId; x: number; y: number; corner: boolean };
+// Commandes pour les poignées dessinées HORS de la carte (au-dessus de la fiche
+// du bas, qui sinon les recouvre) : mêmes calculs que le geste interne.
+export type MapCanvasApi = {
+  beginResize: (id: ResizeHandleId, pageX: number, pageY: number) => void;
+  moveResize: (pageX: number, pageY: number) => void;
+  endResize: () => void;
 };
 
 const NO_SHAPES: ShapeDisplay[] = [];
@@ -104,7 +118,7 @@ export function pinGeom(p: Pick<MapPin, 'shape' | 'size'>): { d: number; cy: num
 const LONG_PRESS_MS = 550;
 const DECODE_CAP = Platform.OS === 'web' ? 32768 : 2048;
 
-export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPinPress, onPinMoved, zoomCmd, onHoverPin, focus, highlightId, shapes = NO_SHAPES, selectedShape = null, draft = null, onDrawPoint, editShape = null, onVertexMove, onShapePress, onVertexRemove, plan = null, onRoomLink, onRoomMoved, onPlanTap, openings, selectedOpening = null, lasso = false, onLasso, resizeRoomId = null, resizeOptions, onRoomResized }: Props) {
+export const MapCanvas = forwardRef<MapCanvasApi, Props>(function MapCanvasView({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPinPress, onPinMoved, zoomCmd, onHoverPin, focus, highlightId, shapes = NO_SHAPES, selectedShape = null, draft = null, onDrawPoint, editShape = null, onVertexMove, onShapePress, onVertexRemove, plan = null, onRoomLink, onRoomMoved, onPlanTap, openings, selectedOpening = null, lasso = false, onLasso, resizeRoomId = null, resizeOptions, onRoomResized, externalResizeHandles = false, onResizeHandles }: Props, ref) {
   //////// 2. Vue animée ///////////////////////////////////////////////////////
   const size = useRef({ w: 0, h: 0 });
   const view = useRef<View2D>({ tx: 0, ty: 0, s: 1 });
@@ -552,7 +566,9 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
       const x = e.clientX - r.left;
       const y = e.clientY - r.top;
       const p = e.buttons ? null : hitPin(x, y);
-      el.style.cursor = p ? 'pointer' : addMode ? 'crosshair' : 'grab';
+      // Survol d'une poignée de redimensionnement : curseur selon sa direction.
+      const rz = e.buttons ? null : hitResize(x, y);
+      el.style.cursor = rz ? resizeCursor(rz.id) : p ? 'pointer' : addMode ? 'crosshair' : 'grab';
       if ((p?.id ?? null) === lastHover) return;
       lastHover = p?.id ?? null;
       setHoverId(lastHover);
@@ -573,7 +589,7 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
       el.removeEventListener('pointermove', onMove);
       el.removeEventListener('pointerleave', onLeave);
     };
-  }, [setNow, animateTo, bounds, addMode, hitPin]);
+  }, [setNow, animateTo, bounds, addMode, hitPin, hitResize]);
 
   const onLayout = (e: LayoutChangeEvent) => {
     const { width, height } = e.nativeEvent.layout;
@@ -620,6 +636,68 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
     if (roomDrag) return shapes.map((x) => (x.id === roomDrag.id ? { ...x, points: x.points.map(([px, py]) => [px + roomDrag.dx, py + roomDrag.dy] as Pt), label: x.label ? { ...x.label, x: x.label.x + roomDrag.dx * imgW, y: x.label.y + roomDrag.dy * imgH } : x.label } : x));
     return shapes;
   }, [shapes, editShape, livePts, vDrag, roomDrag, resizeLive, imgW, imgH]);
+  // Points portant les poignées : ceux de l'aperçu en cours (redimensionnement,
+  // ou déplacement de la pièce — sinon les poignées restent en arrière).
+  const resizeHandlePts = useMemo(() => {
+    if (!resizeRoom) return null;
+    if (resizeLive && resizeLive.id === resizeRoom.id) return resizeLive.points;
+    const dragged = shownShapes.find((x) => x.id === resizeRoom.id);
+    return dragged && roomDrag && roomDrag.id === resizeRoom.id ? dragged.points : resizeRoom.points;
+  }, [resizeRoom, resizeLive, roomDrag, shownShapes]);
+  const resizeHandlesScreen = useMemo<ResizeHandleScreen[] | null>(() => {
+    if (!resizeHandlePts || w <= 0) return null;
+    return resizeHandlesOf(resizeHandlePts).map((hd) => {
+      const sc = toScreen(v, imgW, imgH, hd.x, hd.y);
+      return { id: hd.id, x: sc.x, y: sc.y, corner: hd.id.length === 2 };
+    });
+  }, [resizeHandlePts, w, v, imgW, imgH]);
+  const handlesCb = useRef(onResizeHandles);
+  useEffect(() => {
+    handlesCb.current = onResizeHandles;
+  }, [onResizeHandles]);
+  useEffect(() => {
+    if (externalResizeHandles) handlesCb.current?.(resizeHandlesScreen);
+  }, [externalResizeHandles, resizeHandlesScreen]);
+  useEffect(() => () => handlesCb.current?.(null), []);
+
+  // Poignées externes : même geste que le geste interne (écart de saisie gardé,
+  // seuil de 4 px, enregistrement au relâchement).
+  const extResize = useRef<{ id: string; hd: ResizeHandle; pts: Pt[]; px: number; py: number; moved: number; lx: number; ly: number } | null>(null);
+  useImperativeHandle(
+    ref,
+    () => ({
+      beginResize: (id, pageX, pageY) => {
+        const g = geo.current;
+        if (!g.resizeRoomId || g.editPts || g.draft || lassoRef.current) return;
+        const room = g.shapes.find((sh) => sh.id === g.resizeRoomId && sh.kind === 'rooms' && !sh.dim);
+        const hd = room ? resizeHandlesOf(room.points).find((q) => q.id === id) : undefined;
+        if (!room || !hd) return;
+        extResize.current = { id: room.id, hd, pts: room.points, px: pageX, py: pageY, moved: 0, lx: pageX, ly: pageY };
+      },
+      moveResize: (pageX, pageY) => {
+        const st = extResize.current;
+        if (!st) return;
+        st.moved += Math.abs(pageX - st.lx) + Math.abs(pageY - st.ly);
+        st.lx = pageX;
+        st.ly = pageY;
+        if (st.moved <= 4) return;
+        const sc = view.current.s;
+        const px = st.hd.x + (pageX - st.px) / (imgW * sc);
+        const py = st.hd.y + (pageY - st.py) / (imgH * sc);
+        setResizeLive({ id: st.id, points: resizeRoomPoints(st.pts, st.hd.id, px, py, geo.current.resizeOptions) });
+      },
+      endResize: () => {
+        const st = extResize.current;
+        extResize.current = null;
+        if (!st) return;
+        setResizeLive((rl) => {
+          if (st.moved > 4 && rl && rl.id === st.id) onRoomResized?.(rl.id, rl.points);
+          return null;
+        });
+      },
+    }),
+    [imgW, imgH, onRoomResized],
+  );
   const shownDraft = useMemo(() => (lassoLive ? { kind: 'zones' as const, points: lassoLive } : rectLive && draft ? { ...draft, points: previewShapeCorners(rectLive.a, rectLive.b, draft.roomShape) } : draft), [lassoLive, rectLive, draft]);
   const shapeLabels = useMemo(
     () => shapes.filter((x) => x.name && !x.dim && x.kind !== 'rooms').map((x) => { const c = x.kind === 'zones' ? centroid(x.points) : midpointAlong(x.points); return { id: x.id, rx: c[0], ry: c[1], text: x.name, color: x.color }; }),
@@ -630,12 +708,12 @@ export function MapCanvas({ theme, uri, imgW, imgH, pins, addMode, onAddAt, onPi
       {plan ? <PlanBackground plan={plan} v={v} w={w} h={h} /> : <Image source={{ uri }} style={imageStyle} resizeMode="stretch" resizeMethod="resize" />}
       {w > 0 && <ShapesLayer shapes={shownShapes} v={v} w={w} h={h} imgW={imgW} imgH={imgH} selected={selectedShape} draft={shownDraft} accent={theme.accent} textColor="#2b2a27" openings={openings} background={plan ? PLAN_CANVAS_BG : undefined} selectedOpening={selectedOpening} />}
       {w > 0 && draft && draft.points.map((p, i) => { const s = toScreen(v, imgW, imgH, p[0], p[1]); return <View key={'d' + i} pointerEvents="none" style={[styles.abs, styles.handle, { left: s.x - 5, top: s.y - 5, width: 10, height: 10, borderColor: theme.accent, backgroundColor: i === 0 ? theme.accent : '#ffffff' }]} />; })}
-      {w > 0 && resizeRoom && resizeHandlesOf(resizeLive && resizeLive.id === resizeRoom.id ? resizeLive.points : resizeRoom.points).map((hd) => { const sc = toScreen(v, imgW, imgH, hd.x, hd.y); const corner = hd.id.length === 2; const r = corner ? 7 : 6; return <View key={'rz' + hd.id} pointerEvents="none" style={[styles.abs, styles.handle, { left: sc.x - r, top: sc.y - r, width: r * 2, height: r * 2, borderRadius: corner ? 3 : r, borderColor: theme.accent, backgroundColor: corner ? '#ffffff' : theme.accent }]} />; })}
+      {w > 0 && !externalResizeHandles && resizeHandlesScreen && resizeHandlesScreen.map((hd) => { const sc = hd; const corner = hd.corner; const r = corner ? 7 : 6; return <View key={'rz' + hd.id} pointerEvents="none" style={[styles.abs, styles.handle, { left: sc.x - r, top: sc.y - r, width: r * 2, height: r * 2, borderRadius: corner ? 3 : r, borderColor: theme.accent, backgroundColor: corner ? '#ffffff' : theme.accent }]} />; })}
       {w > 0 && livePts && handlesOf(livePts, editShape?.kind ?? null).map((hd) => { const s = toScreen(v, imgW, imgH, hd.x, hd.y); const r = hd.insert ? 5 : 8; return <View key={(hd.insert ? 'm' : 'v') + hd.i} pointerEvents="none" style={[styles.abs, styles.handle, { left: s.x - r, top: s.y - r, width: r * 2, height: r * 2, borderColor: theme.accent, backgroundColor: hd.insert ? theme.accent + '88' : '#ffffff' }]} />; })}
       {w > 0 && <PinsLayer shapeLabels={shapeLabels} theme={theme} pins={pins} v={v} w={w} h={h} imgW={imgW} imgH={imgH} drag={drag} hoverId={hoverId} highlightId={highlightId ?? null} />}
     </View>
   );
-}
+});
 
 //////// 5. Épingles et étiquettes /////////////////////////////////////////////
 // Seules les épingles visibles à l'écran sont dessinées ; les étiquettes
