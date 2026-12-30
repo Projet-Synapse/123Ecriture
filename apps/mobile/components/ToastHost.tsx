@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Animated, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
-import { dismissToast, notify, runToastAction, useToasts, type Toast } from '../lib/notify/notify';
+import { dismissToast, runToastAction, useToasts, type Toast } from '../lib/notify/notify';
 import { solidColor } from '../lib/ui/popover';
 import { usePreferences } from '../preferences/PreferencesContext';
 import type { Theme } from '../theme';
@@ -92,27 +92,8 @@ export function ToastHost() {
   const { width } = useWindowDimensions();
   const wide = width >= WIDE_BREAKPOINT;
 
-  // Mise à jour du desktop (electron-updater) : annoncée une fois par version.
-  useEffect(() => {
-    const updater = typeof window !== 'undefined' ? window.updater : undefined;
-    if (!updater?.onStatusChange) return;
-    const announced = new Set<string>();
-    return updater.onStatusChange((status) => {
-      if (status.state !== 'available' && status.state !== 'ready') return;
-      const tag = `${status.state}:${status.version}`;
-      if (announced.has(tag)) return;
-      announced.add(tag);
-      notify({
-        type: 'info',
-        key: 'app-update',
-        duration: 10_000,
-        message:
-          status.state === 'ready'
-            ? `Version ${status.version} prête : elle s’installera au redémarrage.`
-            : `Version ${status.version} disponible (Paramètres → À propos).`,
-      });
-    });
-  }, []);
+  // Mise à jour disponible : notification persistante dédiée (UpdatePrompt.tsx),
+  // qui ne disparaît plus seule et propose « Oui » / « Pas maintenant ».
 
   if (toasts.length === 0) return null;
   return (
