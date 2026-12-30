@@ -6,6 +6,7 @@ import type { Theme } from './theme';
 import { AppShell, type NotesActions } from './components/AppShell';
 import { CalendarScreen } from './components/screens/CalendarScreen';
 import { AiScreen } from './components/screens/AiScreen';
+import { GuideScreen } from './components/screens/GuideScreen';
 import { GraphView } from './components/editors/GraphView';
 import { TimelineScreen } from './components/timeline/TimelineScreen';
 import { MapsScreen } from './components/maps/MapsScreen';
@@ -336,6 +337,8 @@ function Root() {
     );
   } else if (activeId === 'assistant') {
     content = <AiScreen onRequestOpenNote={requestOpenNote} onRequestOpenFolder={requestOpenFolder} onOpenSettings={() => setActiveId('settings')} />;
+  } else if (activeId === 'guide') {
+    content = <GuideScreen theme={theme} />;
   } else if (activeId === 'settings') {
     content = <SettingsScreen />;
   }

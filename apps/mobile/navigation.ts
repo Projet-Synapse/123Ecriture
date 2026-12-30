@@ -36,6 +36,7 @@ export const SECTIONS: Section[] = [
   // sectionIndexFromKey).
   { id: 'supertags', label: 'Supertags', icon: '＃' },
   { id: 'assistant', label: 'Assistant', icon: '💬' },
+  { id: 'guide', label: 'Guide', icon: '📖' },
   { id: 'settings', label: 'Paramètres', icon: '⚙️' },
 ];
 
