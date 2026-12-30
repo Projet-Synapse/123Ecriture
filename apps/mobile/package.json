@@ -14,6 +14,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build:editor-web": "node scripts/build-editor-web.mjs",
+    "build:model-viewer": "node scripts/build-model-viewer.mjs",
     "dev:android": "expo run:android --variant dev",
     "dev:metro": "expo start --dev-client"
   },
@@ -55,12 +56,14 @@
     "react-native-markdown-display": "^7.0.2",
     "react-native-svg": "^15.15.5",
     "react-native-web": "^0.21.2",
-    "react-native-webview": "13.16.1"
+    "react-native-webview": "13.16.1",
+    "three": "^0.188.0"
   },
   "devDependencies": {
     "@types/diff-match-patch": "^1.0.36",
     "@types/markdown-it": "^14.1.2",
     "@types/react": "~19.2.2",
+    "@types/three": "^0.188.0",
     "esbuild": "0.28.2",
     "jsdom": "^26.1.0",
     "typescript": "~6.0.3",

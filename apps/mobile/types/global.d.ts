@@ -12,7 +12,7 @@ declare global {
   // et l'icône affichée par VaultTreeView.tsx. 'code' = fichiers de
   // programmation (.py/.ts/.js/…, voir lib/codeLanguages.ts — éditeur
   // CodeEditor.tsx avec coloration + soulignements d'erreurs).
-  type VaultEntryKind = 'markdown' | 'canvas' | 'chart' | 'excalidraw' | 'code';
+  type VaultEntryKind = 'markdown' | 'canvas' | 'chart' | 'excalidraw' | 'code' | 'model';
 
   interface VaultEntry {
     relPath: string;

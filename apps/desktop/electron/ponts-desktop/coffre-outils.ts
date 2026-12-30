@@ -91,6 +91,13 @@ export const EXTENSION_TO_KIND: Record<string, VaultEntryKind> = {
   '.canvas': 'canvas',
   '.chart': 'chart',
   '.excalidraw': 'excalidraw',
+  '.dae': 'model',
+  '.fbx': 'model',
+  '.obj': 'model',
+  '.glb': 'model',
+  '.gltf': 'model',
+  '.stl': 'model',
+  '.dxf': 'model',
   // Obsidian Bases (vues de bases de données, YAML/texte) : traités comme
   // du texte markdown — sans cette entrée, les fichiers `.base` sont
   // invisibles pour l'arborescence ET pour la synchro, en silence (règle
@@ -108,6 +115,7 @@ export const KIND_TO_EXTENSION: Record<VaultEntryKind, string> = {
   // nom — le flux normal (voir NotesScreen) fournit toujours le nom AVEC
   // l'extension choisie (`Sans titre.py`), extraite par create-note.
   code: '.js',
+  model: '.glb',
 };
 
 // Contenu initial d'un fichier fraîchement créé, selon son `kind` — gabarit

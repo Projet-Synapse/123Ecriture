@@ -43,6 +43,7 @@ export const SEARCH_RESULT_ICON: Record<SearchResultKind, string> = {
   chart: '📊',
   excalidraw: '🖍️',
   code: '💻',
+  model: '🧊',
   folder: '📁',
   attachment: '📎',
   task: '✅',
@@ -155,6 +156,7 @@ export function openSearchResult(result: SearchResult, handlers: SearchResultOpe
     case 'chart':
     case 'excalidraw':
     case 'code':
+    case 'model':
       handlers.openNote(result.relPath, result.offset);
       return;
     case 'task':

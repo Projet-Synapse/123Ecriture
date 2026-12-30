@@ -76,6 +76,8 @@ import { findNodeByPath, flattenNotes } from '../../lib/notes/vaultTree';
 import { useVaults } from '../../lib/sync/VaultsContext';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { EditorToolbar } from './EditorToolbar';
+import { ModelViewer } from '../models/ModelViewer';
+import { isModelFile } from '../../lib/models/modelFormats';
 
 // ✒️ 123ECRITURE — components/editors/CanvasEditor.tsx — éditeur de canvas façon Obsidian Canvas
 //////////////////////////////////////////////////////////////////////////////
@@ -1414,7 +1416,14 @@ export function CanvasEditor({ relPath, onOpenNote }: Props) {
                       </Pressable>
                     )
                   ) : node.type === 'file' ? (
-                    isImg && imgUri ? (
+                    node.file && isModelFile(node.file) ? (
+                      <View style={styles.mediaWrap}>
+                        <ModelViewer relPath={node.file} />
+                        <Text style={[styles.mediaCaption, { color: theme.textMuted }]} numberOfLines={1}>
+                          {fileNodeLabel(node)}
+                        </Text>
+                      </View>
+                    ) : isImg && imgUri ? (
                       <View style={styles.mediaWrap}>
                         <Image source={{ uri: imgUri }} style={styles.mediaImg} resizeMode="contain" />
                         <Text style={[styles.mediaCaption, { color: theme.textMuted }]} numberOfLines={1}>

@@ -54,6 +54,8 @@ export const SYNC_ATTACHMENT_EXTENSIONS = [
   ...IMAGE_EXTENSIONS,
   '.pdf', '.txt', '.csv',
   '.mp3', '.wav', '.ogg', '.m4a', '.mp4', '.webm',
+  // Modèles 3D (aperçu cartographie) : synchronisés comme pièces jointes binaires.
+  '.dae', '.fbx', '.obj', '.glb', '.gltf', '.stl', '.dxf',
 ];
 
 // Les extensions de contenu partagent la même source CODE_FILE_EXTENSIONS
