@@ -121,6 +121,8 @@ import { ChartEditor } from '../editors/ChartEditor';
 import { EditorToolbar } from '../editors/EditorToolbar';
 import { EditPathDialog } from '../dialogs/EditPathDialog';
 import { ActionMenu } from '../dialogs/ActionMenu';
+import { ExplorerCreateMenu } from '../vault/ExplorerCreateMenu';
+import { CODE_LANGUAGE_CHOICES, type ExplorerCreateActionId, type MenuAnchor } from '../../lib/explorer/createMenu';
 import { ExcalidrawEditor } from '../editors/ExcalidrawEditor';
 import { MdxEditor } from '../editors/MdxEditor';
 import { MdxEditorWeb } from '../editors/MdxEditorWeb';
@@ -359,6 +361,9 @@ export function NotesScreen({
   // Menu contextuel unifié : pont Electron desktop (`contextMenuBridge.show`,
   // menu natif du clic droit) OU carte tactile `ActionMenu` sur natif —
   // mêmes items, mêmes handlers, un seul point de branchement (presentMenu).
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [createMenuAnchor, setCreateMenuAnchor] = useState<MenuAnchor | null>(null);
+  const createButtonRef = useRef<View | null>(null);
   const [nativeMenu, setNativeMenu] = useState<{ title?: string; items: { id: string; label: string }[] } | null>(null);
   const nativeMenuResolver = useRef<((choice: string | null) => void) | null>(null);
   const presentMenu = useCallback(
@@ -2473,25 +2478,7 @@ export function NotesScreen({
       // lib/codeLanguages.ts). Le nom devient `Sans titre.<ext>`, modifiable
       // ensuite par renommage inline comme pour toutes les notes.
       const createCodeFile = (parentRelPath: string | undefined) => {
-        const languageChoices: { id: string; label: string }[] = [
-          { id: '.py', label: 'Python (.py)' },
-          { id: '.js', label: 'JavaScript (.js)' },
-          { id: '.ts', label: 'TypeScript (.ts)' },
-          { id: '.tsx', label: 'React/TypeScript (.tsx)' },
-          { id: '.html', label: 'HTML (.html)' },
-          { id: '.css', label: 'CSS (.css)' },
-          { id: '.json', label: 'JSON (.json)' },
-          { id: '.sql', label: 'SQL (.sql)' },
-          { id: '.sh', label: 'Script shell (.sh)' },
-          { id: '.java', label: 'Java (.java)' },
-          { id: '.cs', label: 'C# (.cs)' },
-          { id: '.cpp', label: 'C++ (.cpp)' },
-          { id: '.go', label: 'Go (.go)' },
-          { id: '.rs', label: 'Rust (.rs)' },
-          { id: '.php', label: 'PHP (.php)' },
-          { id: '.rb', label: 'Ruby (.rb)' },
-          { id: '.yaml', label: 'YAML (.yaml)' },
-        ];
+        const languageChoices = CODE_LANGUAGE_CHOICES.map((c) => ({ id: c.id, label: c.label }));
         void presentMenu('Quel langage ?', languageChoices).then((choice) => {
           if (choice) void handleCreateNote(parentRelPath, 'code', `Sans titre${choice}`);
         });
@@ -4113,11 +4100,32 @@ export function NotesScreen({
           <View style={styles.listHeaderActions}>
             <View style={styles.listHeaderIcons}>
               <Pressable
-                onPress={() => showContextMenuFor(null)}
+                ref={createButtonRef as never}
+                onPress={() => {
+                  if (createMenuOpen) {
+                    setCreateMenuOpen(false);
+                    return;
+                  }
+                  const node = createButtonRef.current as unknown as {
+                    getBoundingClientRect?: () => { left: number; top: number; width: number; height: number };
+                  } | null;
+                  if (Platform.OS === 'web' && node && typeof node.getBoundingClientRect === 'function') {
+                    const rect = node.getBoundingClientRect();
+                    setCreateMenuAnchor({ x: rect.left, y: rect.top, width: rect.width, height: rect.height });
+                  } else {
+                    setCreateMenuAnchor(null);
+                  }
+                  setCreateMenuOpen(true);
+                }}
                 accessibilityLabel="Créer (note, dossier, canvas…)"
-                style={[styles.searchButton, explorerHeaderStacked && styles.searchButtonFlex, { borderColor: theme.border }]}
+                style={[
+                  styles.searchButton,
+                  explorerHeaderStacked && styles.searchButtonFlex,
+                  { borderColor: theme.border },
+                  createMenuOpen && { backgroundColor: theme.accent, borderColor: theme.accent },
+                ]}
               >
-                <Text style={{ color: theme.text }}>+</Text>
+                <Text style={{ color: createMenuOpen ? '#fff' : theme.text, fontWeight: '700', fontSize: 15 }}>+</Text>
               </Pressable>
               <Pressable
                 onPress={() => {
@@ -5053,7 +5061,33 @@ export function NotesScreen({
           montés. */}
       {/* Menu d'actions natif (tactile) — voit les items posés par
           presentMenu ; sur web c'est le pont Electron qui tient ce rôle. */}
-      <ActionMenu
+      <ExplorerCreateMenu
+        visible={createMenuOpen}
+        anchor={createMenuAnchor}
+        theme={theme}
+        pasteLabel={
+          createMenuOpen
+            ? (() => {
+                const map = buildNodeMap(tree);
+                return formatPasteMenuLabel(evaluatePaste(cutClipboard, null, map), map);
+              })()
+            : null
+        }
+        onSelectAction={(action: ExplorerCreateActionId | 'paste') => {
+          if (action === 'new-note') void handleCreateNote();
+          if (action === 'new-canvas') void handleCreateNote(undefined, 'canvas');
+          if (action === 'new-chart') void handleCreateNote(undefined, 'chart');
+          if (action === 'new-excalidraw') void handleCreateNote(undefined, 'excalidraw');
+          if (action === 'new-folder') void handleCreateFolder();
+          if (action === 'paste') void handlePasteAt(null);
+        }}
+        onSelectCodeLanguage={(ext) => {
+          void handleCreateNote(undefined, 'code', `Sans titre${ext}`);
+        }}
+        onClose={() => setCreateMenuOpen(false)}
+      />
+
+            <ActionMenu
         visible={nativeMenu !== null}
         title={nativeMenu?.title}
         items={nativeMenu?.items ?? []}
