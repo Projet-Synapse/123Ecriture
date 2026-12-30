@@ -38,6 +38,12 @@ import {
   undoCanvasHistory,
   updateEdge,
   updateNodesColor,
+  hiddenByCollapsedGroups,
+  isGroupCollapsed,
+  nodesInsideGroup,
+  normalizeHexColor,
+  toggleGroupCollapsed,
+  withGroupContents,
   type CanvasHistory,
   type EdgeDirection,
   type WorldRect,
@@ -57,6 +63,13 @@ import {
   zoomAt,
   type CanvasViewport,
 } from '../../lib/editor/canvasView';
+import {
+  parseCardMarkdown,
+  readCollapsedSections,
+  toggleCollapsedSection,
+  toggleTaskLine,
+  visibleCardLines,
+} from '../../lib/editor/canvasMarkdown';
 import { CANVAS_TOOLBAR_ACTIONS, type CanvasToolbarActionId } from '../../lib/editor/canvasToolbarActions';
 import { ensureVaultTreeReady } from '../../lib/notes/useVaultTree';
 import { findNodeByPath, flattenNotes } from '../../lib/notes/vaultTree';
@@ -157,7 +170,41 @@ function makeId(): string {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 }
 
-function renderSimpleMarkdown(text: string, textColor: string, mutedColor: string, accentColor: string) {
+function InlineText({ parts }: { parts: { text: string; bold: boolean }[] }) {
+  return (
+    <>
+      {parts.map((part, i) =>
+        part.bold ? (
+          <Text key={i} style={{ fontWeight: '700' }}>
+            {part.text}
+          </Text>
+        ) : (
+          part.text
+        ),
+      )}
+    </>
+  );
+}
+
+// Rendu Markdown d'une carte texte : titres (sections repliables), listes à
+// puces, listes numérotées, cases à cocher cliquables, blocs <details>.
+function CardMarkdown({
+  text,
+  collapsed,
+  textColor,
+  mutedColor,
+  accentColor,
+  onToggleSection,
+  onToggleTask,
+}: {
+  text: string;
+  collapsed: ReadonlySet<string>;
+  textColor: string;
+  mutedColor: string;
+  accentColor: string;
+  onToggleSection: (section: string) => void;
+  onToggleTask: (line: number) => void;
+}) {
   if (!text.trim()) {
     return (
       <Text style={{ color: mutedColor, fontSize: 13, fontStyle: 'italic' }}>
@@ -165,61 +212,77 @@ function renderSimpleMarkdown(text: string, textColor: string, mutedColor: strin
       </Text>
     );
   }
-  const lines = text.split('\n');
+  const visible = visibleCardLines(parseCardMarkdown(text), collapsed);
   return (
     <View style={{ gap: 3 }}>
-      {lines.map((line, i) => {
-        if (line.startsWith('### ')) {
+      {visible.map(({ line, collapsed: isCollapsed, foldable }) => {
+        const i = line.line;
+        if (line.kind === 'blank') return <View key={i} style={{ height: 6 }} />;
+        if (line.kind === 'heading' || line.kind === 'summary') {
+          const size = line.kind === 'summary' ? 13.5 : line.level === 1 ? 17 : line.level === 2 ? 15.5 : 14;
           return (
-            <Text key={i} style={{ color: textColor, fontSize: 14, fontWeight: '700' }}>
-              {line.slice(4)}
-            </Text>
+            <Pressable
+              key={i}
+              onPress={(e) => {
+                e.stopPropagation();
+                if (foldable) onToggleSection(line.section);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={isCollapsed ? 'Déplier la section' : 'Replier la section'}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+            >
+              <Text style={{ color: accentColor, fontSize: 11, width: 12 }}>{isCollapsed ? '▸' : '▾'}</Text>
+              <Text style={{ color: textColor, fontSize: size, fontWeight: '700', flex: 1 }}>
+                <InlineText parts={line.parts} />
+              </Text>
+            </Pressable>
           );
         }
-        if (line.startsWith('## ')) {
+        if (line.kind === 'task') {
           return (
-            <Text key={i} style={{ color: textColor, fontSize: 15.5, fontWeight: '700' }}>
-              {line.slice(3)}
-            </Text>
+            <Pressable
+              key={i}
+              onPress={(e) => {
+                e.stopPropagation();
+                onToggleTask(line.line);
+              }}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: line.checked }}
+              style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6, paddingLeft: line.depth * 14 }}
+            >
+              <Text style={{ color: line.checked ? accentColor : mutedColor, fontSize: 14, lineHeight: 18 }}>
+                {line.checked ? '☑' : '☐'}
+              </Text>
+              <Text
+                style={{
+                  color: line.checked ? mutedColor : textColor,
+                  fontSize: 13,
+                  lineHeight: 18,
+                  flex: 1,
+                  textDecorationLine: line.checked ? 'line-through' : 'none',
+                }}
+              >
+                <InlineText parts={line.parts} />
+              </Text>
+            </Pressable>
           );
         }
-        if (line.startsWith('# ')) {
+        if (line.kind === 'bullet' || line.kind === 'number') {
           return (
-            <Text key={i} style={{ color: textColor, fontSize: 17, fontWeight: '700' }}>
-              {line.slice(2)}
-            </Text>
+            <View key={i} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6, paddingLeft: line.depth * 14 }}>
+              <Text style={{ color: accentColor, fontSize: 13, lineHeight: 18, fontWeight: '700', minWidth: line.kind === 'number' ? 16 : 8 }}>
+                {line.kind === 'number' ? line.index + '.' : line.depth > 0 ? '◦' : '•'}
+              </Text>
+              <Text style={{ color: textColor, fontSize: 13, lineHeight: 18, flex: 1 }}>
+                <InlineText parts={line.parts} />
+              </Text>
+            </View>
           );
         }
-        if (/^[-*]\s+/.test(line)) {
-          const content = line.replace(/^[-*]\s+/, '');
-          const bParts = content.split(/(\*\*[^*]+\*\*)/g);
-          return (
-            <Text key={i} style={{ color: textColor, fontSize: 13, lineHeight: 18 }}>
-              <Text style={{ color: accentColor, fontWeight: '700' }}>• </Text>
-              {bParts.map((part, pIdx) =>
-                part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
-                  <Text key={pIdx} style={{ fontWeight: '700' }}>
-                    {part.slice(2, -2)}
-                  </Text>
-                ) : (
-                  part
-                ),
-              )}
-            </Text>
-          );
-        }
-        const parts = line.split(/(\*\*[^*]+\*\*)/g);
+        if (line.kind === 'details-end' || line.kind === 'details-start') return null;
         return (
           <Text key={i} style={{ color: textColor, fontSize: 13, lineHeight: 18 }}>
-            {parts.map((part, pIdx) =>
-              part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
-                <Text key={pIdx} style={{ fontWeight: '700' }}>
-                  {part.slice(2, -2)}
-                </Text>
-              ) : (
-                part
-              ),
-            )}
+            <InlineText parts={line.parts} />
           </Text>
         );
       })}
@@ -853,9 +916,11 @@ export function CanvasEditor({ relPath, onOpenNote }: Props) {
     }
     setSelectedNodeIds(nextSelection);
 
+    // Déplacer un groupe déplace aussi les cartes qu'il contient (comme Obsidian).
+    const movingIds = withGroupContents(dataRef.current, nextSelection);
     const initialPositions = new Map<string, { x: number; y: number }>();
     for (const n of dataRef.current.nodes) {
-      if (nextSelection.includes(n.id)) initialPositions.set(n.id, { x: n.x, y: n.y });
+      if (movingIds.includes(n.id)) initialPositions.set(n.id, { x: n.x, y: n.y });
     }
     interactionRef.current = {
       kind: 'nodes',
@@ -911,14 +976,21 @@ export function CanvasEditor({ relPath, onOpenNote }: Props) {
 
   //////// 6. Données dérivées pour le rendu /////////////////////////////////
 
-  const ordered = useMemo(() => paintOrder(data.nodes), [data.nodes]);
+  const hiddenIds = useMemo(() => hiddenByCollapsedGroups(data), [data]);
+  const ordered = useMemo(() => paintOrder(data.nodes).filter((n) => !hiddenIds.has(n.id)), [data.nodes, hiddenIds]);
   const groups = useMemo(() => ordered.filter((n) => n.type === 'group'), [ordered]);
   const cards = useMemo(() => ordered.filter((n) => n.type !== 'group'), [ordered]);
   const byId = useMemo(() => new Map(data.nodes.map((n) => [n.id, n])), [data.nodes]);
   const edges = useMemo(
-    () => data.edges.map((e) => edgeGeometry(e, byId)).filter((g): g is NonNullable<typeof g> => g !== null),
-    [data.edges, byId],
+    () =>
+      data.edges
+        .filter((e) => !hiddenIds.has(e.fromNode) && !hiddenIds.has(e.toNode))
+        .map((e) => edgeGeometry(e, byId))
+        .filter((g): g is NonNullable<typeof g> => g !== null),
+    [data.edges, byId, hiddenIds],
   );
+  const [customHex, setCustomHex] = useState('');
+  const customHexValue = normalizeHexColor(customHex);
   const selectedEdge = useMemo(
     () => (selectedEdgeId ? data.edges.find((e) => e.id === selectedEdgeId) ?? null : null),
     [data.edges, selectedEdgeId],
@@ -1082,15 +1154,29 @@ export function CanvasEditor({ relPath, onOpenNote }: Props) {
                       style={[styles.groupLabelInput, { color: theme.text }]}
                     />
                   ) : (
-                    <Text style={[styles.groupLabel, { color: c ?? theme.text }]} numberOfLines={1}>
-                      🗂️ {node.label || 'Groupe'}
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Pressable
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          commitChange((prev) => toggleGroupCollapsed(prev, node.id));
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={isGroupCollapsed(node) ? 'Déplier le groupe' : 'Replier le groupe'}
+                        hitSlop={6}
+                      >
+                        <Text style={{ color: c ?? theme.text, fontSize: 12 }}>{isGroupCollapsed(node) ? '▸' : '▾'}</Text>
+                      </Pressable>
+                      <Text style={[styles.groupLabel, { color: c ?? theme.text, flex: 1 }]} numberOfLines={1}>
+                        🗂️ {node.label || 'Groupe'}
+                        {isGroupCollapsed(node) ? '  (' + nodesInsideGroup(data, node.id).length + ')' : ''}
+                      </Text>
+                    </View>
                   )}
                 </Pressable>
 
                 {renderEdgeHandles(node, selected || hovered)}
 
-                {IS_WEB && (selected || hovered) ? (
+                {IS_WEB && (selected || hovered) && !isGroupCollapsed(node) ? (
                   <View
                     // @ts-expect-error react-native-web mouse event
                     onMouseDown={(e) => startResizeDrag(node, e)}
@@ -1299,7 +1385,32 @@ export function CanvasEditor({ relPath, onOpenNote }: Props) {
                         }}
                         style={styles.cardTextScroll}
                       >
-                        {renderSimpleMarkdown(node.text ?? '', theme.text, theme.textMuted, theme.accent)}
+                        <CardMarkdown
+                          text={node.text ?? ''}
+                          collapsed={readCollapsedSections(node as { collapsedSections?: unknown })}
+                          textColor={theme.text}
+                          mutedColor={theme.textMuted}
+                          accentColor={theme.accent}
+                          onToggleSection={(section) =>
+                            commitChange((prev) => ({
+                              ...prev,
+                              nodes: prev.nodes.map((n) => {
+                                if (n.id !== node.id) return n;
+                                const next = toggleCollapsedSection(readCollapsedSections(n as { collapsedSections?: unknown }), section);
+                                const copy = { ...n } as CanvasNode & { collapsedSections?: string[] };
+                                if (next) copy.collapsedSections = next;
+                                else delete copy.collapsedSections;
+                                return copy;
+                              }),
+                            }))
+                          }
+                          onToggleTask={(line) =>
+                            commitChange((prev) => ({
+                              ...prev,
+                              nodes: prev.nodes.map((n) => (n.id === node.id ? { ...n, text: toggleTaskLine(n.text ?? '', line) } : n)),
+                            }))
+                          }
+                        />
                       </Pressable>
                     )
                   ) : node.type === 'file' ? (
@@ -1423,6 +1534,44 @@ export function CanvasEditor({ relPath, onOpenNote }: Props) {
                 />
               ))}
             </View>
+            <View style={styles.customColorRow}>
+              {IS_WEB ? (
+                <input
+                  type="color"
+                  aria-label="Couleur personnalisée"
+                  value={customHexValue ?? '#4f46e5'}
+                  onChange={(e: { target: { value: string } }) => {
+                    const hex = normalizeHexColor(e.target.value);
+                    if (!hex) return;
+                    setCustomHex(hex);
+                    commitChange((prev) => updateNodesColor(prev, selectedNodeIds, hex));
+                  }}
+                  style={{ width: 24, height: 22, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
+                />
+              ) : null}
+              <TextInput
+                value={customHex}
+                onChangeText={setCustomHex}
+                placeholder="#hex"
+                placeholderTextColor={theme.textMuted}
+                accessibilityLabel="Couleur personnalisée (hex)"
+                autoCapitalize="none"
+                onSubmitEditing={() => {
+                  if (customHexValue) commitChange((prev) => updateNodesColor(prev, selectedNodeIds, customHexValue));
+                }}
+                style={[styles.hexInput, { color: theme.text, borderColor: customHex && !customHexValue ? theme.danger : theme.border }]}
+              />
+              <Pressable
+                disabled={!customHexValue}
+                onPress={() => {
+                  if (customHexValue) commitChange((prev) => updateNodesColor(prev, selectedNodeIds, customHexValue));
+                }}
+                accessibilityLabel="Appliquer la couleur personnalisée"
+                style={[styles.colorDot, { backgroundColor: customHexValue ?? theme.surface, borderColor: theme.border, opacity: customHexValue ? 1 : 0.5 }]}
+              >
+                <Text style={{ fontSize: 10, color: '#fff' }}>✓</Text>
+              </Pressable>
+            </View>
             <Pressable
               onPress={() => handleDuplicateSelected()}
               style={[styles.floatingBtn, { borderColor: theme.border }]}
@@ -1492,6 +1641,44 @@ export function CanvasEditor({ relPath, onOpenNote }: Props) {
                   style={[styles.colorDot, { backgroundColor: CANVAS_PRESET_COLORS[key], borderColor: theme.background }]}
                 />
               ))}
+            </View>
+            <View style={styles.customColorRow}>
+              {IS_WEB ? (
+                <input
+                  type="color"
+                  aria-label="Couleur personnalisée"
+                  value={customHexValue ?? '#4f46e5'}
+                  onChange={(e: { target: { value: string } }) => {
+                    const hex = normalizeHexColor(e.target.value);
+                    if (!hex) return;
+                    setCustomHex(hex);
+                    commitChange((prev) => updateEdge(prev, selectedEdge.id, { color: hex }));
+                  }}
+                  style={{ width: 24, height: 22, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
+                />
+              ) : null}
+              <TextInput
+                value={customHex}
+                onChangeText={setCustomHex}
+                placeholder="#hex"
+                placeholderTextColor={theme.textMuted}
+                accessibilityLabel="Couleur personnalisée (hex)"
+                autoCapitalize="none"
+                onSubmitEditing={() => {
+                  if (customHexValue) commitChange((prev) => updateEdge(prev, selectedEdge.id, { color: customHexValue }));
+                }}
+                style={[styles.hexInput, { color: theme.text, borderColor: customHex && !customHexValue ? theme.danger : theme.border }]}
+              />
+              <Pressable
+                disabled={!customHexValue}
+                onPress={() => {
+                  if (customHexValue) commitChange((prev) => updateEdge(prev, selectedEdge.id, { color: customHexValue }));
+                }}
+                accessibilityLabel="Appliquer la couleur personnalisée"
+                style={[styles.colorDot, { backgroundColor: customHexValue ?? theme.surface, borderColor: theme.border, opacity: customHexValue ? 1 : 0.5 }]}
+              >
+                <Text style={{ fontSize: 10, color: '#fff' }}>✓</Text>
+              </Pressable>
             </View>
             <Pressable
               onPress={handleDeleteSelected}
@@ -1642,7 +1829,46 @@ export function CanvasEditor({ relPath, onOpenNote }: Props) {
                       />
                     ))}
                   </View>
+                  <View style={[styles.colorRow, { paddingHorizontal: 10, paddingBottom: 6 }]}>
+                    <TextInput
+                      value={customHex}
+                      onChangeText={setCustomHex}
+                      placeholder="#couleur libre"
+                      placeholderTextColor={theme.textMuted}
+                      accessibilityLabel="Couleur personnalisée (hex)"
+                      autoCapitalize="none"
+                      onSubmitEditing={() => {
+                        if (customHexValue) commitChange((prev) => updateNodesColor(prev, selectedNodeIds, customHexValue));
+                        setContextMenu(null);
+                      }}
+                      style={[styles.hexInput, { flex: 1, color: theme.text, borderColor: theme.border }]}
+                    />
+                    <Pressable
+                      disabled={!customHexValue}
+                      onPress={() => {
+                        if (customHexValue) commitChange((prev) => updateNodesColor(prev, selectedNodeIds, customHexValue));
+                        setContextMenu(null);
+                      }}
+                      style={[styles.colorDot, { backgroundColor: customHexValue ?? theme.background, borderColor: theme.border }]}
+                    >
+                      <Text style={{ fontSize: 10, color: '#fff' }}>✓</Text>
+                    </Pressable>
+                  </View>
                   <View style={[styles.ctxDivider, { backgroundColor: theme.border }]} />
+                  {data.nodes.find((n) => n.id === contextMenu.nodeId)?.type === 'group' ? (
+                    <Pressable
+                      onPress={() => {
+                        const gid = contextMenu.nodeId;
+                        commitChange((prev) => toggleGroupCollapsed(prev, gid));
+                        setContextMenu(null);
+                      }}
+                      style={styles.ctxItem}
+                    >
+                      <Text style={{ color: theme.text, fontSize: 13 }}>
+                        {isGroupCollapsed(data.nodes.find((n) => n.id === contextMenu.nodeId)!) ? '▸ Déplier le groupe' : '▾ Replier le groupe'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
                   <Pressable
                     onPress={() => {
                       handleDuplicateSelected();
@@ -2045,6 +2271,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
+  },
+  customColorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  hexInput: {
+    width: 72,
+    fontSize: 12,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1,
   },
   colorDot: {
     width: 18,
