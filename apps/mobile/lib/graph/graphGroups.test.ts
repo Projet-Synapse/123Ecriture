@@ -389,7 +389,7 @@ describe('évaluateur de groupes — tags et propriétés du frontmatter', () =>
     expect(run('tag:héros')).toEqual(['Personnages/Kyani.md']);
     expect(run('tag:HEROS')).toEqual(['Personnages/Kyani.md']);
     // « perso » ne reconnaît pas « personnage » (frontmatter de Prénom.md)…
-    expect(run('tag:perso -path:Kyani')).toEqual(['Personnages/Prénom.md']); // …mais #perso/secondaire (texte)
+    expect(run('tag:perso -file:Kyani')).toEqual(['Personnages/Prénom.md']); // …mais #perso/secondaire (texte)
     expect(run('tag:personnage')).toEqual(['Personnages/Prénom.md']);
     expect(run('tag:perso/secondaire')).toEqual(['Personnages/Prénom.md']);
     expect(run('tag:perso/sec')).toEqual([]);

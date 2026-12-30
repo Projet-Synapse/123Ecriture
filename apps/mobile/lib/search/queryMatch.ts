@@ -379,6 +379,10 @@ function termMatches(ctx: Ctx, value: string, field: QueryField): boolean {
   }
   switch (field) {
     case 'path':
+      // Groupes du graphe (mode strict) : `path:` désigne un DOSSIER. On ne
+      // compare qu'aux segments de dossier du chemin, jamais au nom du
+      // fichier (« path:Biomes » n'attrape plus « Architecture des biomes.md »).
+      if (ctx.options.strict) return pathMatchesFolders(doc.relPath, value, ctx.options);
       return findFolded(doc.relPath, folded, ctx.options) !== null;
     case 'file':
       return (
@@ -435,4 +439,34 @@ function nodeMatches(ctx: Ctx, node: QueryNode): boolean {
 
 export function documentMatches(doc: SearchDoc, ast: QueryNode, options?: MatchOptions): boolean {
   return nodeMatches({ doc, options: options ?? {} }, ast);
+}
+
+/**
+ * Mode strict : `path:` correspond à un ou plusieurs segments de DOSSIER
+ * consécutifs du chemin (accents, casse et apostrophes ignorés). Chaque
+ * segment de la requête peut n'être qu'un morceau du segment de dossier
+ * (`path:enchanteresse` trouve encore « L'ENCHANTERESSE », `path:Pers`
+ * « Personnages »), pour garder les groupes existants. Le nom du fichier
+ * n'est jamais comparé : `path:Biomes` ne prend plus « Architecture des biomes.md ».
+ */
+export function pathMatchesFolders(relPath: string, value: string, options?: FoldOptions): boolean {
+  const wanted = value
+    .split(/[\\/]+/)
+    .map((seg) => foldForSearch(seg.trim(), options))
+    .filter(Boolean);
+  if (wanted.length === 0) return false;
+  const parts = relPath.split('/');
+  const folders = parts.slice(0, -1).map((seg) => foldForSearch(seg, options));
+  for (let i = 0; i + wanted.length <= folders.length; i += 1) {
+    let ok = true;
+    for (let j = 0; j < wanted.length; j += 1) {
+      const seg = folders[i + j] ?? '';
+      if (!seg.includes(wanted[j])) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
 }

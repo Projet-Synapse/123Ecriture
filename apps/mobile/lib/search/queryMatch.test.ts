@@ -148,3 +148,25 @@ describe('mode strict (groupes du graphe) — la recherche de fichiers est incha
     }
   });
 });
+
+describe('path: en mode strict (groupes du graphe) : segments de dossier', () => {
+  const m = (relPath: string, q: string, strict = true) => documentMatches(doc({ relPath }), parseSearchQuery(q).ast!, { strict });
+
+  it('ne compare pas le nom du fichier', () => {
+    expect(m('Architecture des biomes.md', 'path:Biomes')).toBe(false);
+    expect(m('Essences par biome.md', 'path:Biomes')).toBe(false);
+    expect(m('Biomes/ALPIN.md', 'path:Biomes')).toBe(true);
+  });
+
+  it('accepte un dossier imbriqué, un chemin à plusieurs segments et un début de nom de dossier', () => {
+    expect(m('Monde/Biomes/Sud/X.md', 'path:biomes')).toBe(true);
+    expect(m('Monde/Biomes/Sud/X.md', 'path:Biomes/Sud')).toBe(true);
+    expect(m('Monde/Sud/Biomes/X.md', 'path:Biomes/Sud')).toBe(false);
+    expect(m("L'ENCHANTERESSE/Personnages/Kyani.md", 'path:Pers')).toBe(true);
+    expect(m('Journal/2026.md', 'path:Journaux')).toBe(false);
+  });
+
+  it('la recherche de fichiers garde la correspondance partielle sur tout le chemin', () => {
+    expect(m('Architecture des biomes.md', 'path:biome', false)).toBe(true);
+  });
+});

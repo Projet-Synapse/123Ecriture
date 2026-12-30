@@ -127,7 +127,9 @@ function GroupRow({
   };
 
   // Suggestions de chemins : visibles tant que la requête finit par path:.
-  const [pathClosed, setPathClosed] = useState<string | null>(null);
+  // Requête déjà enregistrée : ses suggestions restent fermées tant qu'on ne
+  // la modifie pas (sinon chaque groupe `path:` rouvrait la liste des dossiers).
+  const [pathClosed, setPathClosed] = useState<string | null>(group.query);
   const [pathSel, setPathSel] = useState(0);
   const pathAt = pathQueryAt(draft);
   const pathPartial = pathAt ? pathAt.partial : null;

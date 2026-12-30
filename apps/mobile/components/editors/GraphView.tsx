@@ -423,6 +423,9 @@ export function GraphView({ theme, onOpenNote }: Props) {
   // alors en cours de route au lieu de tout colorer à la toute fin (plusieurs
   // minutes sur un coffre Android lu note à note).
   const groupsNeedContentRef = useRef(false);
+  // Contenu des notes déjà lu (ou en cours de lecture) pour le chargement courant.
+  const groupContentLoadedRef = useRef(false);
+  const [groupContentRequest, setGroupContentRequest] = useState(0);
   useEffect(() => {
     groupsNeedContentRef.current = (JSON.parse(queriesKey) as string[]).some((q) => compileGroupQuery(q)?.needsContent);
   }, [queriesKey]);
@@ -783,6 +786,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
         vaultKeyRef.current = (await vault.getCurrentPath().catch(() => null)) ?? '';
         const tree = await getSharedVaultTree(vaultKeyRef.current || null);
         if (signal.aborted) return;
+        groupContentLoadedRef.current = false;
 
         // 1. LES NŒUDS TOUT DE SUITE : une note = un nœud, sans lire un seul
         //    fichier. La simulation démarre aussitôt.
@@ -852,6 +856,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
         // 3. Groupes de couleur qui interrogent le TEXTE des notes : lecture
         //    en arrière-plan comme avant (le graphe est déjà affiché).
         if (!groupsNeedContentRef.current) return;
+        groupContentLoadedRef.current = true;
         const contents: Record<string, string> = {};
         let lastGroupPublish = Date.now();
         await loadGraphLinks(createGraphModel([]), plan, {
@@ -893,6 +898,59 @@ export function GraphView({ theme, onOpenNote }: Props) {
     // restartSimulation/kick ne lisent que des refs et des setters stables.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadKey]);
+
+  // Un groupe `tag:` / `[propriété]` / texte ajouté APRÈS l'ouverture, alors
+  // que le contenu n'avait pas été lu (aucun groupe n'en avait besoin), restait
+  // à « 0 fichier » jusqu'au rechargement : on lit alors le contenu une fois.
+  useEffect(() => {
+    const needs = (JSON.parse(queriesKey) as string[]).some((q) => compileGroupQuery(q)?.needsContent);
+    if (needs && phase === 'ready' && !groupContentLoadedRef.current) setGroupContentRequest((k) => k + 1);
+  }, [queriesKey, phase]);
+
+  useEffect(() => {
+    if (groupContentRequest === 0 || groupContentLoadedRef.current || phase !== 'ready') return;
+    const vault = typeof window === 'undefined' ? undefined : window.vault;
+    const model = modelRef.current;
+    if (!vault || !model) return;
+    groupContentLoadedRef.current = true;
+    const control = new AbortController();
+    const { signal } = control;
+    const nodeEntries = model.nodes.map((n) => ({
+      relPath: n.id,
+      name: n.name,
+      fileName: n.id.slice(n.id.lastIndexOf('/') + 1),
+      kind: n.kind,
+    }));
+    void (async () => {
+      const contents: Record<string, string> = {};
+      let lastGroupPublish = Date.now();
+      try {
+        const tree = await getSharedVaultTree(vaultKeyRef.current || null);
+        if (signal.aborted) return;
+        await loadGraphLinks(createGraphModel([]), planGraphReads(tree), {
+          readNote: (relPath) => vault.readNote(relPath),
+          onContent: (relPath, content) => {
+            contents[relPath] = content;
+          },
+          signal,
+          onFlush: ({ final: isFinal }) => {
+            if (signal.aborted || isFinal || Date.now() - lastGroupPublish < GROUP_REFRESH_MS) return;
+            lastGroupPublish = Date.now();
+            setGroupSource({ docOf: createGraphDocResolver({ ...contents }), entries: nodeEntries });
+          },
+        });
+        if (signal.aborted) return;
+        setGroupSource({ docOf: createGraphDocResolver(contents), entries: nodeEntries });
+      } catch (error) {
+        if (!signal.aborted) {
+          groupContentLoadedRef.current = false;
+          console.error('[graphe] lecture du contenu pour les groupes impossible :', error);
+        }
+      }
+    })();
+    return () => control.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupContentRequest]);
 
 //////// 2. Dérivés, zoom/pan et rendu (svg, poignée, panneau) /////////////
 
@@ -1975,7 +2033,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
           </View>
         )}
         <Text style={{ color: theme.textMuted, fontSize: 11, paddingHorizontal: 14, paddingVertical: 6 }}>
-          {visibles.length} fichiers · {edgesVisibles.length} liens{q ? (searchHighlight ? ` · « ${recherche} » surligné (${searchHits})` : ` · filtré « ${recherche} »`) : ''}{filterOn ? ' · filtre tags/propriétés actif' : ''}
+          {visibles.length} fichiers · {edgesVisibles.length} lien{edgesVisibles.length > 1 ? 's' : ''}{q ? (searchHighlight ? ` · « ${recherche} » surligné (${searchHits})` : ` · filtré « ${recherche} »`) : ''}{filterOn ? ' · filtre tags/propriétés actif' : ''}
           {progress && !progress.finished ? ` · liens lus : ${progress.done}/${progress.total}…` : ''}
           {progress?.finished && progress.truncated ? ` · liens lus sur les ${progress.total} premières notes` : ''}
           {progress?.finished && progress.failed > 0
