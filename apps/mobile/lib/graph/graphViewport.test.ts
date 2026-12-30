@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  nodeZoomFactor,
+  scaleNodeLook,
   BUTTON_ZOOM_STEP,
   MAX_ZOOM,
   MIN_ZOOM,
@@ -128,5 +130,34 @@ describe('worldToScreen / screenToWorld', () => {
   it('échelle invalide : pas de valeur non finie', () => {
     const r = screenToWorld({ x: 10, y: 20 }, { minX: 0, minY: 0, scale: 0, pan: { x: 0, y: 0 } });
     expect(r).toEqual({ x: 10, y: 20 });
+  });
+});
+
+describe('nodeZoomFactor — nœuds et noms suivent le zoom', () => {
+  it('vaut 1 à 100 % (apparence inchangée)', () => {
+    expect(nodeZoomFactor(1)).toBe(1);
+  });
+  it('grossit avec le zoom et rétrécit en dézoomant', () => {
+    expect(nodeZoomFactor(2)).toBe(2);
+    expect(nodeZoomFactor(0.8)).toBeCloseTo(0.8);
+    expect(nodeZoomFactor(3)).toBeGreaterThan(nodeZoomFactor(1.5));
+  });
+  it('est borné et tolère les valeurs invalides', () => {
+    expect(nodeZoomFactor(MIN_ZOOM)).toBe(0.5);
+    expect(nodeZoomFactor(MAX_ZOOM)).toBe(4);
+    expect(nodeZoomFactor(Number.NaN)).toBe(1);
+  });
+  it('la transformation provisoire de la molette donne la taille finale', () => {
+    // Pendant le geste, le calque est mis à l’échelle k = zoom1/zoom0 :
+    // taille provisoire = facteur(zoom0) × k ; taille finale = facteur(zoom1).
+    for (const [z0, z1] of [[1, 1.25], [1.25, 2], [2, 1.6], [0.8, 1]]) {
+      expect(nodeZoomFactor(z0) * (z1 / z0)).toBeCloseTo(nodeZoomFactor(z1));
+    }
+  });
+  it('scaleNodeLook met à l’échelle rayon et contour, sans toucher au reste', () => {
+    const look = { r: 6, strokeWidth: 2, fill: '#fff' };
+    expect(scaleNodeLook(look, 1)).toBe(look);
+    expect(scaleNodeLook(look, 2)).toEqual({ r: 12, strokeWidth: 4, fill: '#fff' });
+    expect(scaleNodeLook({ r: 6 }, 0.5)).toEqual({ r: 3 });
   });
 });
