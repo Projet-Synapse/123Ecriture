@@ -40,7 +40,10 @@ describe('SECTIONS', () => {
   it('garde les 6 premiers raccourcis stables, Alt+0 = Paramètres, Assistant sans chiffre', () => {
     const ids = SECTIONS.map((x) => x.id);
     expect(ids.slice(0, 7)).toEqual(['notes', 'graph', 'tables', 'tasks', 'calendar', 'timeline', 'maps']);
-    expect(ids).toHaveLength(11);
+    expect(ids).toHaveLength(12);
+    expect(SECTIONS.find((x) => x.id === 'guide')).toEqual({ id: 'guide', label: 'Guide', icon: '📖' });
+    expect(ids.indexOf('guide')).toBe(ids.indexOf('assistant') + 1);
+    expect(sectionShortcutKey(ids.indexOf('guide'))).toBeNull();
     const settingsIndex = ids.indexOf('settings');
     expect(sectionShortcutKey(settingsIndex)).toBe('0');
     expect(sectionIndexFromKey('0')).toBe(settingsIndex);
