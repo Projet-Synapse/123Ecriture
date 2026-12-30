@@ -286,3 +286,87 @@ export function redoCanvasHistory(
     },
   };
 }
+
+//////// 5. Groupes repliables et couleurs libres /////////////////////////////
+
+// Hauteur d'un groupe replié (bandeau du titre seulement).
+export const COLLAPSED_GROUP_HEIGHT = 40;
+
+type GroupLike = CanvasNode & { collapsed?: unknown; expandedHeight?: unknown };
+
+export function isGroupCollapsed(node: CanvasNode): boolean {
+  return node.type === 'group' && (node as GroupLike).collapsed === true;
+}
+
+// Cartes dont le centre est dans le groupe (appartenance spatiale, comme Obsidian).
+export function nodesInsideGroup(data: CanvasData, groupId: string): string[] {
+  const g = data.nodes.find((n) => n.id === groupId);
+  if (!g || g.type !== 'group') return [];
+  const full = expandedGroupRect(g);
+  return data.nodes
+    .filter((n) => n.id !== groupId)
+    .filter((n) => {
+      const cx = n.x + n.width / 2;
+      const cy = n.y + n.height / 2;
+      return cx >= full.x && cx <= full.x + full.width && cy >= full.y && cy <= full.y + full.height;
+    })
+    .map((n) => n.id);
+}
+
+export function expandedGroupRect(g: CanvasNode): { x: number; y: number; width: number; height: number } {
+  const h = (g as GroupLike).expandedHeight;
+  const height = isGroupCollapsed(g) && typeof h === 'number' && h > 0 ? h : g.height;
+  return { x: g.x, y: g.y, width: g.width, height };
+}
+
+// Replie / déplie un groupe. L'état est rangé dans les champs supplémentaires
+// « collapsed » et « expandedHeight » (ignorés par Obsidian).
+export function toggleGroupCollapsed(data: CanvasData, groupId: string): CanvasData {
+  return {
+    ...data,
+    nodes: data.nodes.map((n) => {
+      if (n.id !== groupId || n.type !== 'group') return n;
+      const g = { ...n } as GroupLike;
+      if (isGroupCollapsed(n)) {
+        const h = g.expandedHeight;
+        if (typeof h === 'number' && h > 0) g.height = h;
+        delete g.collapsed;
+        delete g.expandedHeight;
+      } else {
+        g.expandedHeight = n.height;
+        g.height = Math.min(n.height, COLLAPSED_GROUP_HEIGHT);
+        g.collapsed = true;
+      }
+      return g;
+    }),
+  };
+}
+
+// Nœuds masqués : ceux contenus dans un groupe replié (groupes imbriqués compris).
+export function hiddenByCollapsedGroups(data: CanvasData): Set<string> {
+  const hidden = new Set<string>();
+  for (const g of data.nodes) {
+    if (!isGroupCollapsed(g)) continue;
+    for (const id of nodesInsideGroup(data, g.id)) hidden.add(id);
+  }
+  return hidden;
+}
+
+// Déplace aussi le contenu des groupes déplacés (repliés ou non : comme Obsidian).
+export function withGroupContents(data: CanvasData, nodeIds: readonly string[]): string[] {
+  const set = new Set(nodeIds);
+  for (const id of nodeIds) {
+    const n = data.nodes.find((x) => x.id === id);
+    if (n?.type === 'group') for (const inner of nodesInsideGroup(data, id)) set.add(inner);
+  }
+  return [...set];
+}
+
+// Couleur libre : « #rgb » ou « #rrggbb » normalisé en minuscules, sinon null.
+export function normalizeHexColor(input: string): string | null {
+  const t = input.trim().toLowerCase();
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/.exec(t);
+  if (!m) return null;
+  const hex = m[1].length === 3 ? m[1].split('').map((c) => c + c).join('') : m[1];
+  return `#${hex}`;
+}

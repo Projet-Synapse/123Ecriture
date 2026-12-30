@@ -497,6 +497,9 @@ declare global {
     subpath?: string; // type 'file' — ancre (#Titre) dans la note
     url?: string; // type 'link'
     label?: string; // type 'group'
+    collapsed?: boolean; // type 'group' — groupe replié (champ 123Écriture, ignoré par Obsidian)
+    expandedHeight?: number; // type 'group' — hauteur avant repli
+    collapsedSections?: string[]; // type 'text' — sections repliées de la carte
     // Couleur JSON Canvas : préréglage '1'…'6' ou hex '#rrggbb'.
     color?: string;
   }
