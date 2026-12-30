@@ -7,6 +7,7 @@ import {
   loadSyncSettings,
   resumeSyncAfterUpdate,
   saveSyncSettings,
+  setSkipPauseAfterUpdate,
   subscribeSyncSettings,
   type SyncFileCategory,
   type SyncSettings,
@@ -76,6 +77,17 @@ export function SyncSettingsSection() {
           </View>
         )}
         <SettingsToggle label="Synchronisation activée" value={settings.enabled} onChange={(v) => update({ enabled: v })} theme={theme} />
+        <View style={{ gap: 2 }}>
+          <SettingsToggle
+            label="Ne pas mettre en pause la synchronisation après une mise à jour"
+            value={settings.skipPauseAfterUpdate}
+            onChange={setSkipPauseAfterUpdate}
+            theme={theme}
+          />
+          <Text style={[s.hint, { color: theme.textMuted, paddingLeft: 28 }]}>
+            Décochée (par défaut), la synchro attend votre confirmation après chaque mise à jour. Cochée, elle reprend seule : une nouvelle version qui lirait mal vos fichiers pourrait alors les synchroniser avant que vous l’ayez vérifié.
+          </Text>
+        </View>
         <SettingsToggle label="Uniquement en Wi-Fi (Android)" value={settings.wifiOnly} onChange={(v) => update({ wifiOnly: v })} theme={theme} />
         <SettingsToggle label="Synchroniser les dossiers vides" value={settings.emptyFolders} onChange={(v) => update({ emptyFolders: v })} theme={theme} />
         <ConflictResolutionPicker

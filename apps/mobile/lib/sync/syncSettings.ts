@@ -42,6 +42,9 @@ export type SyncSettings = {
   // relié un coffre (dialogue de fusion) ou confirmé la reprise.
   lastSeenVersion: string | null;
   pausedAfterUpdate: boolean;
+  // Option (30/12/2026) : NE PAS mettre la synchro en pause quand une mise
+  // à jour de l'app est détectée. false par défaut = comportement historique.
+  skipPauseAfterUpdate: boolean;
   // « Résolution des conflits » (conflictResolution.ts) : fusion automatique
   // (défaut) ou fichier de conflit visible à côté de la note.
   conflictResolution: ConflictResolution;
@@ -65,6 +68,7 @@ export const DEFAULT_SYNC_SETTINGS: SyncSettings = {
   linkPreference: {},
   lastSeenVersion: null,
   pausedAfterUpdate: false,
+  skipPauseAfterUpdate: false,
   conflictResolution: 'merge',
 };
 
@@ -119,6 +123,7 @@ export function normalizeSyncSettings(raw: unknown): SyncSettings {
     linkPreference: { ...(r.linkPreference ?? {}) },
     lastSeenVersion: typeof r.lastSeenVersion === 'string' ? r.lastSeenVersion : null,
     pausedAfterUpdate: r.pausedAfterUpdate === true,
+    skipPauseAfterUpdate: r.skipPauseAfterUpdate === true,
     conflictResolution: normalizeConflictResolution(r.conflictResolution),
   };
 }
@@ -211,10 +216,22 @@ export async function checkAppUpdate(installedVersion: string | null, priorInsta
   const next: SyncSettings = {
     ...current,
     lastSeenVersion: installedVersion,
-    pausedAfterUpdate: current.pausedAfterUpdate || updated,
+    pausedAfterUpdate: current.skipPauseAfterUpdate ? false : current.pausedAfterUpdate || updated,
   };
   saveSyncSettings(next);
   return next;
+}
+
+// Coche « Ne pas mettre en pause… » : enregistrée avec les autres réglages
+// de synchro (préférence de l'appareil). L'activer lève aussi une pause
+// « mise à jour » déjà en cours, sinon la case semblerait sans effet.
+export function setSkipPauseAfterUpdate(skip: boolean): void {
+  const current = loadSyncSettings();
+  saveSyncSettings({
+    ...current,
+    skipPauseAfterUpdate: skip,
+    pausedAfterUpdate: skip ? false : current.pausedAfterUpdate,
+  });
 }
 
 export function resumeSyncAfterUpdate(): void {

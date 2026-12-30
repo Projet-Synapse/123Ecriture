@@ -31,12 +31,15 @@ export function GraphViewsEditor({
   onUpdateSettings,
   onSetGroups,
   theme,
+  hideTitle = false,
 }: {
   settings: GraphSettings;
   groups: readonly GraphGroup[];
   onUpdateSettings: (update: (current: GraphSettings) => GraphSettings) => void;
   onSetGroups: (groups: GraphGroup[]) => void;
   theme: Theme;
+  // Titre masqué quand un en-tête de section le porte déjà.
+  hideTitle?: boolean;
 }) {
   const [name, setName] = useState('');
   const views = Object.entries(settings.views ?? {});
@@ -68,7 +71,7 @@ export function GraphViewsEditor({
 
   return (
     <View style={{ gap: 6 }}>
-      <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Vues</Text>
+      {!hideTitle && <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Vues</Text>}
       {views.length > 0 && (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
           {views.map(([id, view]) => {
