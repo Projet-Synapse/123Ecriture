@@ -17,6 +17,7 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { shapeVertices, verticesToPoints, type NodeShape } from './graphShapes';
+import { arrowHeadsOf } from './graphArrows';
 import {
   BUBBLE_LABEL_OPACITY,
   BUBBLE_STROKE_WIDTH,
@@ -49,6 +50,11 @@ export type ExportEdge = {
   opacity: number;
   color: string;
   label?: string;
+  // Pointes de flèche : rayons des nœuds aux extrémités et sens (voir graphArrows.ts).
+  r1?: number;
+  r2?: number;
+  arrowAtEnd?: boolean;
+  arrowAtStart?: boolean;
 };
 
 export type ExportBubble = {
@@ -170,6 +176,34 @@ export function buildGraphSvg(input: {
     );
   }
   out.push(`</g>`);
+  const arrowEdges = edges.filter((e) => e.arrowAtEnd || e.arrowAtStart);
+  if (arrowEdges.length > 0) {
+    const byStyle = new Map<string, { color: string; opacity: number; d: string[] }>();
+    for (const e of arrowEdges) {
+      const heads = arrowHeadsOf({
+        x1: e.x1 + ox,
+        y1: e.y1 + oy,
+        x2: e.x2 + ox,
+        y2: e.y2 + oy,
+        width: e.width,
+        opacity: e.opacity,
+        r1: e.r1 ?? 5,
+        r2: e.r2 ?? 5,
+        arrowAtEnd: e.arrowAtEnd,
+        arrowAtStart: e.arrowAtStart,
+      });
+      if (heads.length === 0) continue;
+      const key = `${e.color}|${e.opacity}`;
+      const batch = byStyle.get(key) ?? { color: e.color, opacity: e.opacity, d: [] };
+      for (const h of heads) {
+        batch.d.push(`M${n2(h.tipX)} ${n2(h.tipY)}L${n2(h.leftX)} ${n2(h.leftY)}L${n2(h.rightX)} ${n2(h.rightY)}Z`);
+      }
+      byStyle.set(key, batch);
+    }
+    for (const b of byStyle.values()) {
+      out.push(`<path d="${b.d.join('')}" fill="${escapeXml(b.color)}" opacity="${n2(b.opacity)}"/>`);
+    }
+  }
   const labelledEdges = edges.filter((e) => Boolean(e.label));
   if (labelledEdges.length > 0) {
     out.push(`<g>`);

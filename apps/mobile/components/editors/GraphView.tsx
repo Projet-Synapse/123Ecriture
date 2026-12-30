@@ -36,6 +36,7 @@ import {
   type EdgeLabelSegment,
   type EdgeSegment,
 } from '../../lib/graph/graphRender';
+import { batchArrowPaths, linkDirection, type ArrowSegment } from '../../lib/graph/graphArrows';
 import type { LinkIndexSnapshot } from '../../lib/linkIndex/vaultLinkIndex';
 import {
   BUTTON_ZOOM_STEP,
@@ -911,6 +912,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
   // Images des nœuds : lues seulement quand l'option est active, après la
   // lecture des liens (imageRefs n'est publié qu'à la fin), 3 par 3.
   const imagesOn = graphSettings.images === true;
+  // Flèches de sens des liens : activées par défaut.
+  const arrowsOn = graphSettings.arrows !== false;
   useEffect(() => {
     if (!imagesOn || imageRefs.size === 0) return;
     let cancelled = false;
@@ -1285,6 +1288,12 @@ export function GraphView({ theme, onOpenNote }: Props) {
           width: linkWidth * linkFactor(linkSizeFn, pairCount(linkStats.directed, e.source, e.target)),
           opacity: edgeDimmed ? 0.08 : 0.55,
           ...(edgeLabel ? { label: edgeLabel } : {}),
+          ...(arrowsOn
+            ? (() => {
+                const dir = linkDirection(linkStats.directed, e.source, e.target);
+                return { r1: lookOf(a).r, r2: lookOf(b).r, arrowAtEnd: dir.toTarget, arrowAtStart: dir.toSource };
+              })()
+            : {}),
         }];
       }),
       nodes: visibles.map((n) => {
@@ -1343,6 +1352,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
   const labelled = pickLabels(drawNodes.filter((d) => d.eligible).map((d) => ({ id: d.n.id, links: d.n.links })));
   const activeEdgeKey = selectedEdge?.key ?? hoveredEdgeKey;
   const edgeSegments: EdgeSegment[] = [];
+  const arrowSegments: ArrowSegment[] = [];
   const hitEdges: HitEdge[] = [];
   const edgeLabelSegments: EdgeLabelSegment[] = [];
   let highlightedEdgeSegment: EdgeSegment | null = null;
@@ -1380,6 +1390,21 @@ export function GraphView({ theme, onOpenNote }: Props) {
         r2: radiusOf(b),
       });
     }
+    if (arrowsOn) {
+      // Sens lu dans `directed` (jamais dans source/target de l'arête, qui
+      // dépend de l'ordre de lecture) : pointe côté cible, ou aux deux bouts
+      // si les deux notes se citent.
+      const dir = linkDirection(linkStats.directed, e.source, e.target);
+      if (dir.toTarget || dir.toSource) {
+        arrowSegments.push({
+          ...seg,
+          r1: lookOf(a).r,
+          r2: lookOf(b).r,
+          arrowAtEnd: dir.toTarget,
+          arrowAtStart: dir.toSource,
+        });
+      }
+    }
     const label = getEdgeLabel(graphSettings, e.source, e.target);
     if (label) {
       edgeLabelSegments.push({
@@ -1399,6 +1424,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
     : screenBubbles.filter((b) => !viewRect || bubbleInRect(b, viewRect));
   // Web : arêtes et bulles sur canvas (GraphEdgesCanvas) — pas de chaîne SVG à bâtir.
   const edgeBatches = EDGES_ON_CANVAS ? [] : batchEdges(edgeSegments, viewRect);
+  const arrowBatches = EDGES_ON_CANVAS ? [] : batchArrowPaths(arrowSegments, viewRect);
   const visibleSvgEdgeLabels = EDGES_ON_CANVAS
     ? []
     : edgeLabelSegments.filter(
@@ -1616,6 +1642,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
             {EDGES_ON_CANVAS && (
               <GraphEdgesCanvas
                 segments={edgeSegments}
+                arrowSegments={arrowSegments}
                 bubbles={screenBubbles}
                 highlightedSegment={highlightedEdgeSegment}
                 highlightColor={theme.accent}
@@ -1672,6 +1699,9 @@ export function GraphView({ theme, onOpenNote }: Props) {
                   opacity={0.95}
                 />
               )}
+              {arrowBatches.map((batch) => (
+                <Path key={batch.key} d={batch.d} fill={EDGE_COLOR} opacity={batch.opacity} />
+              ))}
               {visibleSvgEdgeLabels.map((item) => {
                 const pillW = Math.max(24, item.label.length * 6.2 + 12);
                 const pillH = 16;
@@ -2156,6 +2186,22 @@ export function GraphView({ theme, onOpenNote }: Props) {
               }
               trackColor={{ false: theme.border, true: theme.accent }}
               accessibilityLabel="Mettre en évidence les notes ouvertes"
+            />
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Flèches de sens des liens</Text>
+            <Switch
+              value={arrowsOn}
+              onValueChange={(on) =>
+                void updateGraphSettings((cur) => {
+                  const next = { ...cur };
+                  if (on) delete next.arrows;
+                  else next.arrows = false;
+                  return next;
+                })
+              }
+              trackColor={{ false: theme.border, true: theme.accent }}
+              accessibilityLabel="Flèches de sens des liens"
             />
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>

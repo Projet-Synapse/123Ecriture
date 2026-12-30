@@ -56,6 +56,9 @@ export type GraphSettings = {
   focus?: GraphFocus;
   // Images sur les nœuds (lib/graph/graphImages.ts) — désactivé par défaut.
   images?: boolean;
+  // Pointes de flèche indiquant le sens des liens — activées par défaut,
+  // enregistrées seulement désactivées (false).
+  arrows?: false;
   // Types de liens masqués (lib/graph/graphLinkTypes.ts) : nom de propriété
   // en minuscules, ou « texte » pour les liens du corps.
   hiddenLinkTypes?: string[];
@@ -145,6 +148,7 @@ export function normalizeGraphSettings(raw: unknown): GraphSettings {
   const focus = normalizeGraphFocus(rec.focus);
   if (focus) out.focus = focus;
   if (rec.images === true) out.images = true;
+  if (rec.arrows === false) out.arrows = false;
   if (rec.highlightActive === false) out.highlightActive = false;
   if (rec.highlightOpen === false) out.highlightOpen = false;
   if (rec.searchMode === 'highlight') out.searchMode = 'highlight';

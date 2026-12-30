@@ -8,6 +8,7 @@ import {
   type EdgeSegment,
   type ScreenRect,
 } from '../../../lib/graph/graphRender';
+import { drawEdgeArrows, type ArrowCanvasContext, type ArrowSegment } from '../../../lib/graph/graphArrows';
 import { drawGroupBubbles, type ScreenGroupBubble } from '../../../lib/graph/groupBubbles';
 
 // ✒️ 123ECRITURE — components/editors/graph/GraphEdgesCanvas.tsx — arêtes, bulles imbriquées et noms de liens sur canvas (web / Electron)
@@ -34,6 +35,7 @@ export function GraphEdgesCanvas({
   highlightedSegment = null,
   highlightColor,
   edgeLabels = [],
+  arrowSegments = [],
   labelColors,
   zoom = 1,
   rect,
@@ -47,6 +49,8 @@ export function GraphEdgesCanvas({
   highlightedSegment?: EdgeSegment | null;
   highlightColor?: string;
   edgeLabels?: readonly EdgeLabelSegment[];
+  // Pointes de flèche (sens des liens), dessinées après les arêtes.
+  arrowSegments?: readonly ArrowSegment[];
   labelColors?: { background: string; border: string; text: string; accent: string };
   zoom?: number;
   rect: ScreenRect | null;
@@ -75,6 +79,9 @@ export function GraphEdgesCanvas({
     if (highlightedSegment && highlightColor) {
       ctx.lineCap = 'round';
       drawHighlightedEdge(ctx, highlightedSegment, highlightColor);
+    }
+    if (arrowSegments.length > 0) {
+      drawEdgeArrows(ctx as unknown as ArrowCanvasContext, arrowSegments, rect, color);
     }
     if (edgeLabels.length > 0 && labelColors) {
       drawEdgeLabels(ctx, edgeLabels, rect, labelColors, zoom);
