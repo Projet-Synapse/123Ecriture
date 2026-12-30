@@ -4,6 +4,8 @@ import { Platform } from 'react-native';
 import { loadVaultTree } from '../../lib/notes/useVaultTree';
 import { syncMayHaveChangedLocalFiles } from '../../lib/notes/vaultTreeStore';
 import { onVaultTreeRefreshed } from '../../lib/storage/vaultTreeEvents';
+import { useSafeMode } from '../../lib/startup/SafeModeContext';
+import { markStartup } from '../../lib/startup/startupTrace';
 import { useVaults } from '../../lib/sync/VaultsContext';
 import { useSyncStatus } from '../../lib/sync/SyncStatusContext';
 
@@ -31,6 +33,7 @@ import { useSyncStatus } from '../../lib/sync/SyncStatusContext';
 //////////////////////////////////////////////////////////////////////////////
 
 export function VaultTreeLoader(): null {
+  const { safeMode } = useSafeMode();
   const { activeVaultPath } = useVaults();
   const { lastSummary } = useSyncStatus();
 
@@ -49,11 +52,16 @@ export function VaultTreeLoader(): null {
   // arbre est déjà connu pour ce coffre : c'est la RÉCONCILIATION en arrière-
   // plan (l'arbre connu reste affiché pendant ce temps).
   useEffect(() => {
-    if (!activeVaultPath) return;
-    loadVaultTree(activeVaultPath).catch((error) => {
-      console.error('[vault] échec du chargement de l’arborescence :', error);
-    });
-  }, [activeVaultPath]);
+    if (safeMode || !activeVaultPath) return;
+    const t0 = Date.now();
+    loadVaultTree(activeVaultPath)
+      .then(() => {
+        markStartup('vault-tree:loaded', undefined, Date.now() - t0);
+      })
+      .catch((error) => {
+        console.error('[vault] échec du chargement de l’arborescence :', error);
+      });
+  }, [safeMode, activeVaultPath]);
 
   useEffect(() => {
     if (Platform.OS !== 'web') return;

@@ -1,5 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 
+import { useSafeMode } from '../startup/SafeModeContext';
+import { markStartup } from '../startup/startupTrace';
+
 // Registre des coffres (vaults) multiples — voir
 // docs/ARCHITECTURE.md §5/§6 et apps/desktop/electron/vaults.js. Même schéma
 // que preferences/PreferencesContext.tsx : lit/persiste via un pont optionnel
@@ -17,6 +20,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 type VaultsContextValue = {
   vaults: VaultRegistryEntry[];
   activeVaultId: string | null;
+  lastKnownVaultId: string | null;
   activeVault: VaultRegistryEntry | null;
   activeVaultPath: string | null;
   loading: boolean;
@@ -49,9 +53,11 @@ type VaultsContextValue = {
 const VaultsReactContext = createContext<VaultsContextValue | null>(null);
 
 export function VaultsProvider({ children }: { children: ReactNode }) {
+  const { safeMode, ready: safeModeReady } = useSafeMode();
   const bridge = typeof window !== 'undefined' ? window.vaults : undefined;
   const [vaultList, setVaultList] = useState<VaultRegistryEntry[]>([]);
   const [activeVaultId, setActiveVaultId] = useState<string | null>(null);
+  const [lastKnownVaultId, setLastKnownVaultId] = useState<string | null>(null);
   // Emplacements suspects, recalculés à chaque changement de liste (les
   // bridges sans checkVaultFolders — web/natif — restent vides : rien à
   // surveiller de ce genre là-bas pour l'instant).
@@ -76,14 +82,19 @@ export function VaultsProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(() => Boolean(bridge));
 
   useEffect(() => {
-    if (!bridge) return;
+    if (!bridge || !safeModeReady) return;
     let cancelled = false;
+    const t0 = Date.now();
     void (async () => {
       try {
         const [list, active] = await Promise.all([bridge.list(), bridge.getActive()]);
         if (cancelled) return;
         setVaultList(list);
-        setActiveVaultId(active);
+        setLastKnownVaultId(active);
+        // Mode sûr Android : on n'ouvre aucun coffre automatiquement au lancement,
+        // tout en gardant le registre intact pour permettre la réouverture en un appui.
+        setActiveVaultId(safeMode ? null : active);
+        markStartup('vaults:loaded', `${list.length} coffre(s)${safeMode ? ' (mode sûr : aucun ouvert)' : ''}`, Date.now() - t0);
       } catch (error) {
         console.error('[vaults] échec du chargement initial :', error);
       } finally {
@@ -96,13 +107,16 @@ export function VaultsProvider({ children }: { children: ReactNode }) {
       // Le process principal ne renvoie pas l'id actif avec l'évènement
       // "changed" (juste la liste) — on le retrouve dans la liste elle-même
       // plutôt que de refaire un aller-retour IPC à chaque mutation.
-      void bridge.getActive().then(setActiveVaultId);
+      void bridge.getActive().then((id) => {
+        setLastKnownVaultId(id);
+        if (!safeMode) setActiveVaultId(id);
+      });
     });
     return () => {
       cancelled = true;
       unsubscribe();
     };
-  }, [bridge, refreshFolderIssues]);
+  }, [bridge, refreshFolderIssues, safeModeReady, safeMode]);
 
   const switchVault = useCallback(
     async (id: string) => {
@@ -247,6 +261,7 @@ export function VaultsProvider({ children }: { children: ReactNode }) {
     () => ({
       vaults: vaultList,
       activeVaultId,
+      lastKnownVaultId,
       activeVault,
       activeVaultPath: activeVault?.path ?? null,
       loading,
@@ -264,6 +279,7 @@ export function VaultsProvider({ children }: { children: ReactNode }) {
     [
       vaultList,
       activeVaultId,
+      lastKnownVaultId,
       activeVault,
       loading,
       switchVault,

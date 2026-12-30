@@ -19,6 +19,7 @@ declare global {
     name: string;
     modifiedAt: number;
     kind: VaultEntryKind;
+    size?: number;
   }
 
   interface VaultFolderEntry {

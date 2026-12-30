@@ -17,6 +17,8 @@ import type { SyncSummary } from './syncTypes';
 import { notify } from '../notify/notify';
 import { receivedFilesMessage } from '../notify/notifyCore';
 import { supabase } from './supabaseClient';
+import { useSafeMode } from '../startup/SafeModeContext';
+import { markStartup } from '../startup/startupTrace';
 import { useVaults } from './VaultsContext';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { errorMessage } from '../errorMessage';
@@ -112,6 +114,9 @@ const SyncStatusReactContext = createContext<SyncStatusContextValue | null>(null
 // sollicitation externe au lancement, plus de lenteur ou d'erreur de sync
 // perçue à l'ouverture.
 const AUTO_SYNC_STARTUP_DELAY_MS = 60_000;
+// Conforme au libellé « périodique (2 min) » : aucun cycle périodique lourd
+// pendant la première minute ni toutes les 30 s.
+const AUTO_SYNC_PERIODIC_INTERVAL_MS = 120_000;
 
 // v0.4.57 — WATCHDOG ANTI-BLOCAGE : un cycle suspendu (connexion morte sans
 // timeout, vécu) ne rendait jamais la main — statut « Synchronisation… »
@@ -139,6 +144,7 @@ function summarizeSuccess(summary: SyncSummary): string {
 }
 
 export function SyncStatusProvider({ children }: { children: ReactNode }) {
+  const { safeMode } = useSafeMode();
   const auth = useAuth();
   const { activeVault } = useVaults();
   const { preferences, reloadVaultAppearance, reloadVaultPreferences } = usePreferences();
@@ -441,23 +447,26 @@ export function SyncStatusProvider({ children }: { children: ReactNode }) {
   // Le cycle de démarrage rattrape de toute façon tout ce qui aurait pu
   // être manqué pendant que l'app était fermée.
   useEffect(() => {
-    if (!preferences.autoSyncEnabled || !cloudSyncConfigured) return;
-    const startupTimeout = setTimeout(() => void runSync('démarrage'), AUTO_SYNC_STARTUP_DELAY_MS);
+    if (safeMode || !preferences.autoSyncEnabled || !cloudSyncConfigured) return;
+    const startupTimeout = setTimeout(() => {
+      markStartup('sync:startup-trigger', 'après 60s');
+      void runSync('démarrage');
+    }, AUTO_SYNC_STARTUP_DELAY_MS);
     return () => clearTimeout(startupTimeout);
-  }, [preferences.autoSyncEnabled, cloudSyncConfigured, runSync]);
+  }, [safeMode, preferences.autoSyncEnabled, cloudSyncConfigured, runSync]);
 
   // Un cycle au retour du premier plan : après une période d'inactivité
   // (app en arrière-plan, le watcher s'exécute quand même — mais un
   // événement perdu n'aurait personne pour le rattraper ici), le retour de
   // l'utilisatrice est le moment le plus sûr pour rattraper.
   useEffect(() => {
-    if (!preferences.autoSyncEnabled || !cloudSyncConfigured) return;
+    if (safeMode || !preferences.autoSyncEnabled || !cloudSyncConfigured) return;
     const onFocus = () => void runSync('retour au premier plan');
     if (typeof window !== 'undefined') {
       window.addEventListener('focus', onFocus);
       return () => window.removeEventListener('focus', onFocus);
     }
-  }, [preferences.autoSyncEnabled, cloudSyncConfigured, runSync]);
+  }, [safeMode, preferences.autoSyncEnabled, cloudSyncConfigured, runSync]);
 
   // Synchro continue (v0.4.20) : le dossier du coffre actif est surveillé —
   // chaque modification de contenu déclenche une synchro ~2 s après la
@@ -465,7 +474,7 @@ export function SyncStatusProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const sync = typeof window !== 'undefined' ? window.sync : undefined;
 
-    if (!preferences.autoSyncEnabled || !cloudSyncConfigured || !sync?.onLocalChanged) return;
+    if (safeMode || !preferences.autoSyncEnabled || !cloudSyncConfigured || !sync?.onLocalChanged) return;
     void sync.watchRestart?.().catch(() => undefined);
     let debounce: ReturnType<typeof setTimeout> | null = null;
     let afterEdit: ReturnType<typeof setTimeout> | null = null;
@@ -496,7 +505,7 @@ export function SyncStatusProvider({ children }: { children: ReactNode }) {
       if (afterEdit) clearTimeout(afterEdit);
       unsubscribe();
     };
-  }, [preferences.autoSyncEnabled, cloudSyncConfigured, runSync]);
+  }, [safeMode, preferences.autoSyncEnabled, cloudSyncConfigured, runSync]);
 
   // Relance la surveillance quand le coffre actif change (le watcher est
   // lié au chemin du dossier côté processus principal).
@@ -518,7 +527,7 @@ export function SyncStatusProvider({ children }: { children: ReactNode }) {
   // L'émission se fait dans runSync (après un cycle qui a changé le cloud) ;
   // sessionTag identifie cette session pour ignorer ses propres annonces.
   useEffect(() => {
-    if (!preferences.autoSyncEnabled || !userId || !supabase) return;
+    if (safeMode || !preferences.autoSyncEnabled || !userId || !supabase) return;
     let debounce: ReturnType<typeof setTimeout> | null = null;
     const scheduleSync = () => {
       if (debounce) clearTimeout(debounce);
@@ -544,7 +553,7 @@ export function SyncStatusProvider({ children }: { children: ReactNode }) {
       activeBroadcastChannel = null;
       if (supabase) void supabase.removeChannel(channel);
     };
-  }, [preferences.autoSyncEnabled, userId, runSync]);
+  }, [safeMode, preferences.autoSyncEnabled, userId, runSync]);
 
 
     // v0.4.84 — CYCLE DE FOND PÉRIODIQUE : le filet qui rattrape TOUT ce
@@ -554,14 +563,14 @@ export function SyncStatusProvider({ children }: { children: ReactNode }) {
     // Toutes les 2 minutes : relancer la surveillance (idempotent) puis
     // lancer un cycle. Les cycles à vide ne laissent rien au journal.
     useEffect(() => {
-      if (!preferences.autoSyncEnabled || !cloudSyncConfigured) return;
+      if (safeMode || !preferences.autoSyncEnabled || !cloudSyncConfigured) return;
       const t = setInterval(() => {
         if (syncingRef.current || syncPausedRef.current) return;
         void window.sync?.watchRestart?.().catch(() => undefined);
         void runSync('périodique (2 min)');
-      }, 30_000);
+      }, AUTO_SYNC_PERIODIC_INTERVAL_MS);
       return () => clearInterval(t);
-    }, [preferences.autoSyncEnabled, cloudSyncConfigured, runSync]);
+    }, [safeMode, preferences.autoSyncEnabled, cloudSyncConfigured, runSync]);
 
   const pause = useMemo(
     () =>

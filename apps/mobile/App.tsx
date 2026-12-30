@@ -18,10 +18,12 @@ import { TablesScreen } from './components/screens/TablesScreen';
 import { SettingsScreen } from './components/SettingsScreen';
 import { TasksScreen } from './components/screens/TasksScreen';
 import { toIsoDate } from './lib/calendar/calendarDates';
+import { SafeModeBanner } from './components/SafeModeBanner';
 import { ToastHost } from './components/ToastHost';
 import { UpdateGate } from './components/UpdateGate';
 import { VaultLinkIndexLoader } from './components/vault/VaultLinkIndexLoader';
 import { VaultTreeLoader } from './components/vault/VaultTreeLoader';
+import { SafeModeProvider } from './lib/startup/SafeModeContext';
 import { AuthProvider } from './lib/sync/AuthContext';
 import { SyncStatusProvider } from './lib/sync/SyncStatusContext';
 import { VaultsProvider } from './lib/sync/VaultsContext';
@@ -339,7 +341,8 @@ function Root() {
   }
 
   return (
-    <>
+    <View style={{ flex: 1 }}>
+      <SafeModeBanner theme={theme} onOpenSettings={() => setActiveId('settings')} />
       <AppShell
         sections={SECTIONS}
         activeId={activeId}
@@ -356,7 +359,7 @@ function Root() {
       {/* Bulles de notification, par-dessus toute l'app (lib/notify). */}
       <ToastHost />
       <StatusBar style="auto" />
-    </>
+    </View>
   );
 }
 
@@ -371,6 +374,7 @@ export default function App() {
     // `.123ecriture/appearance.json` du coffre. VaultsContext ne consomme
     // aucune préférence (vérifié) — l'inversion est sûre.
     <UpdateGate>
+    <SafeModeProvider>
     <VaultsProvider>
       <AuthProvider>
         <PreferencesProvider>
@@ -392,6 +396,7 @@ export default function App() {
         </PreferencesProvider>
       </AuthProvider>
     </VaultsProvider>
+    </SafeModeProvider>
     </UpdateGate>
   );
 }

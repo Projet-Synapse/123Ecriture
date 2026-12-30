@@ -40,6 +40,7 @@ class FakeVaultFs implements VaultFsNativeModule {
   unreadable = new Set<string>();
   failWrites = false;
   calls: string[] = [];
+  hashFile?: VaultFsNativeModule["hashFile"];
   private id = 0;
 
   async hasPermission() {
@@ -531,5 +532,59 @@ describe("conversion .md ⇄ .mdx et index après renommage", () => {
     expect(fs.files.has("Dossier/note.mdx")).toBe(true);
     expect(fs.files.has("Dossier/note.md")).toBe(false);
     expect(getIndexKeys()).toContain("Dossier/note.mdx");
+  });
+});
+
+describe("nativeVaultFsAdapter — hashFile natif sans base64 et taille dans listTree", () => {
+  it("utilise mockFs.hashFile sans appeler readFile et produit le même SHA-256", async () => {
+    const { createHash } = await import("node:crypto");
+    const mockFs = new FakeVaultFs();
+    const content = "Contenu de test avec accents éàü et [[lien]]";
+    mockFs.files.set("Note.md", content);
+    const expectedHash = createHash("sha256").update(Buffer.from(content, "utf8")).digest("hex");
+    const expectedSize = Buffer.byteLength(content, "utf8");
+
+    mockFs.hashFile = async (_t: string, relPath: string) => {
+      mockFs.calls.push(`hashFile:${relPath}`);
+      const raw = mockFs.files.get(relPath) ?? "";
+      const buf = Buffer.from(raw, "utf8");
+      return {
+        sha256: createHash("sha256").update(buf).digest("hex"),
+        size: buf.length,
+        mtime: 2,
+        docId: `f:${relPath}`,
+      };
+    };
+
+    const adapter = createVaultFsAdapter({
+      fs: mockFs,
+      getRootUri: async () => ROOT,
+      markDirty: () => undefined,
+      confirm: async () => true,
+    });
+
+    const hashed = await adapter.hashFile("Note.md");
+    expect(hashed).toEqual({ hash: expectedHash, size: expectedSize });
+    expect(mockFs.calls).toContain("hashFile:Note.md");
+    expect(mockFs.calls.some((c) => c.startsWith("readFile"))).toBe(false);
+
+    const tree = await adapter.adapter.listTree();
+    const noteNode = tree.find((n) => n.type === "note" && n.relPath === "Note.md");
+    expect(noteNode && noteNode.type === "note" ? noteNode.size : undefined).toBe(content.length);
+  });
+
+  it("se replie sur mockFs.readFile quand mockFs.hashFile est absent (ancien APK)", async () => {
+    const mockFs = new FakeVaultFs();
+    mockFs.files.set("Ancien.md", "bonjour");
+    const adapter = createVaultFsAdapter({
+      fs: mockFs,
+      getRootUri: async () => ROOT,
+      markDirty: () => undefined,
+      confirm: async () => true,
+    });
+    const hashed = await adapter.hashFile("Ancien.md");
+    expect(hashed.size).toBe(7);
+    expect(typeof hashed.hash).toBe("string");
+    expect(hashed.hash.length).toBeGreaterThan(0);
   });
 });

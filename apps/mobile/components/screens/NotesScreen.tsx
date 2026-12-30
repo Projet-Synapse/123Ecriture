@@ -109,6 +109,7 @@ import { formatDragPreviewTarget } from '../../lib/explorer/dragPreview';
 import { createExplorerDragPreview } from '../vault/explorerDragPreview';
 import { countCharacters, countWords } from '../../lib/editor/wordCount';
 import { useSyncStatus } from '../../lib/sync/SyncStatusContext';
+import { markStartup } from '../../lib/startup/startupTrace';
 import { useVaults } from '../../lib/sync/VaultsContext';
 import { editorCanvasColor, type Theme } from '../../theme';
 import type { AppearanceTokens } from '../../lib/theme/appearance';
@@ -1677,9 +1678,17 @@ export function NotesScreen({
 
         const freshTree = await ensureVaultTreeReady(vaultPath);
 
+        const canAutoOpen = (node: VaultNoteNode): boolean => {
+          if (Platform.OS === 'android' && typeof node.size === 'number' && node.size > 2_000_000) {
+            markStartup('notes:auto-open-skipped', `${node.relPath} (${Math.round(node.size / 1024)} Ko)`);
+            return false;
+          }
+          return true;
+        };
+
         if (preferences.defaultOpenMode === 'specific' && preferences.defaultOpenSpecificPath) {
           const found = findNodeByPath(freshTree, preferences.defaultOpenSpecificPath);
-          if (found && found.type === 'note') {
+          if (found && found.type === 'note' && canAutoOpen(found)) {
             await openNote(found);
             return;
           }
@@ -1694,7 +1703,7 @@ export function NotesScreen({
         const lastRelPath = await vault.getLastOpened();
         if (lastRelPath) {
           const found = findNodeByPath(freshTree, lastRelPath);
-          if (found && found.type === 'note') await openNote(found);
+          if (found && found.type === 'note' && canAutoOpen(found)) await openNote(found);
         }
       } catch (error) {
         console.error('[vault] échec de l’ouverture par défaut :', error);
