@@ -33,6 +33,7 @@ data class Child(val docId: String, val name: String, val mime: String, val mtim
 data class TreeEntry(val relPath: String, val docId: String, val isDir: Boolean, val mtime: Long, val size: Long)
 data class TreeError(val relPath: String, val message: String)
 data class WriteResult(val relPath: String, val docId: String, val size: Long, val sha256: String, val method: String)
+data class HashResult(val size: Long, val sha256: String, val mtime: Long, val docId: String)
 
 class VaultFsCore(private val resolver: ContentResolver) {
 
@@ -60,6 +61,20 @@ class VaultFsCore(private val resolver: ContentResolver) {
 
     fun sha256Hex(bytes: ByteArray): String =
       MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    fun sha256HexStream(input: java.io.InputStream): Pair<Long, String> {
+      val digest = MessageDigest.getInstance("SHA-256")
+      val buffer = ByteArray(64 * 1024)
+      var total = 0L
+      while (true) {
+        val n = input.read(buffer)
+        if (n <= 0) break
+        digest.update(buffer, 0, n)
+        total += n
+      }
+      val hex = digest.digest().joinToString("") { "%02x".format(it) }
+      return total to hex
+    }
 
     // MIME demandé à la création = celui que résout l'extension (sinon Android 11+
     // AJOUTE une extension : « .md » → « .md.txt »). Même règle que mimeForName (TS).
@@ -181,6 +196,17 @@ class VaultFsCore(private val resolver: ContentResolver) {
     val child = resolve(treeUri, relPath) ?: throw VaultFsException("E_NOT_FOUND", "Introuvable : $relPath")
     if (child.isDir) throw VaultFsException("E_IS_DIR", "« $relPath » est un dossier")
     return child to readBytes(treeUri, child.docId)
+  }
+
+  // Hachage natif en flux (tampon 64 Ko) : aucun tableau d'octets géant en RAM,
+  // aucun transfert base64 jusqu'au JS, empreinte SHA-256 strictement identique.
+  fun hashFile(treeUri: Uri, relPath: String): HashResult {
+    val child = resolve(treeUri, relPath) ?: throw VaultFsException("E_NOT_FOUND", "Introuvable : $relPath")
+    if (child.isDir) throw VaultFsException("E_IS_DIR", "« $relPath » est un dossier")
+    val stream = resolver.openInputStream(docUri(treeUri, child.docId))
+      ?: throw VaultFsException("E_READ", "Impossible d'ouvrir le document en lecture")
+    val (size, hash) = stream.use { sha256HexStream(it) }
+    return HashResult(size, hash, child.mtime, child.docId)
   }
 
   // ---------- dossiers ----------

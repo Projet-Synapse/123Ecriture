@@ -9,12 +9,22 @@
 //////////////////////////////////////////////////////////////////////////////
 
 import { useSyncExternalStore } from 'react';
+import { Platform } from 'react-native';
 
 import { createLinkIndexStorage } from './linkIndexStorage';
-import { createVaultLinkIndex, type LinkIndexSnapshot } from './vaultLinkIndex';
+import {
+  ANDROID_LINK_INDEX_CONCURRENCY,
+  ANDROID_LINK_INDEX_MAX_FILE_BYTES,
+  ANDROID_LINK_INDEX_PAUSE_MS,
+  ANDROID_LINK_INDEX_SLICE_MS,
+  createVaultLinkIndex,
+  type LinkIndexSnapshot,
+} from './vaultLinkIndex';
 import { noteTagsKey } from './noteTagsKey';
 
 export { NOTE_TAGS_SEPARATOR, noteTagsKey } from './noteTagsKey';
+
+const isAndroid = Platform.OS === 'android';
 
 export const vaultLinkIndex = createVaultLinkIndex({
   readNote: (relPath) => {
@@ -23,6 +33,14 @@ export const vaultLinkIndex = createVaultLinkIndex({
     return vault.readNote(relPath);
   },
   storage: createLinkIndexStorage(),
+  ...(isAndroid
+    ? {
+        concurrency: ANDROID_LINK_INDEX_CONCURRENCY,
+        sliceMs: ANDROID_LINK_INDEX_SLICE_MS,
+        pauseMs: ANDROID_LINK_INDEX_PAUSE_MS,
+        maxFileBytes: ANDROID_LINK_INDEX_MAX_FILE_BYTES,
+      }
+    : {}),
 });
 
 export function useVaultLinkIndex(): LinkIndexSnapshot {

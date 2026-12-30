@@ -90,6 +90,18 @@ class VaultFsModule : Module() {
       }
     }
 
+    AsyncFunction("hashFile") { treeUri: String, relPath: String ->
+      guard {
+        val r = core().hashFile(tree(treeUri), relPath)
+        mapOf(
+          "size" to r.size.toDouble(),
+          "sha256" to r.sha256,
+          "mtime" to r.mtime.toDouble(),
+          "docId" to r.docId,
+        )
+      }
+    }
+
     AsyncFunction("writeFileAtomic") { treeUri: String, relPath: String, content: String, encoding: String ->
       guard {
         val r = core().writeFileAtomic(tree(treeUri), relPath, decode(content, encoding))

@@ -44,6 +44,13 @@ import { parseNote, type ParsedNote } from './noteLinks';
 
 export const LINK_INDEX_VERSION = 1;
 export const LINK_INDEX_CONCURRENCY = 4;
+export const ANDROID_LINK_INDEX_CONCURRENCY = 1;
+export const ANDROID_LINK_INDEX_SLICE_MS = 4;
+export const ANDROID_LINK_INDEX_PAUSE_MS = 25;
+// Plafond sur Android : évite de rapatrier des fiches Markdown géantes (ex.
+// 12–36 Mo avec images embarquées) à travers le pont natif au démarrage.
+export const ANDROID_LINK_INDEX_MAX_FILE_BYTES = 1_500_000;
+export const ANDROID_LINK_INDEX_DEFER_MS = 5_000;
 export const LINK_INDEX_PUBLISH_MS = 250;
 // Cache enregistré au plus toutes les 5 s (aussi PENDANT une longue
 // indexation : un arrêt de l'app ne fait pas tout recommencer).
@@ -58,7 +65,7 @@ export type IndexEntry = ParsedNote & {
   modifiedAt: number;
 };
 
-export type IndexNote = { relPath: string; name: string; kind: VaultEntryKind; modifiedAt: number };
+export type IndexNote = { relPath: string; name: string; kind: VaultEntryKind; modifiedAt: number; size?: number };
 
 export type LinkIndexProgress = { done: number; total: number; running: boolean };
 
@@ -85,7 +92,7 @@ export function collectFiles(tree: readonly VaultTreeNode[]): IndexNote[] {
   const walk = (nodes: readonly VaultTreeNode[]) => {
     for (const node of nodes) {
       if (node.type === 'folder') walk(node.children ?? []);
-      else out.push({ relPath: node.relPath, name: node.name, kind: node.kind, modifiedAt: node.modifiedAt });
+      else out.push({ relPath: node.relPath, name: node.name, kind: node.kind, modifiedAt: node.modifiedAt, ...(typeof node.size === 'number' ? { size: node.size } : {}) });
     }
   };
   walk(tree);
@@ -102,6 +109,8 @@ export function createVaultLinkIndex(deps: {
   storage?: LinkIndexStorage;
   now?: () => number;
   sliceMs?: number;
+  pauseMs?: number;
+  maxFileBytes?: number;
   concurrency?: number;
   saveDelayMs?: number;
 }) {
@@ -226,8 +235,10 @@ export function createVaultLinkIndex(deps: {
       const filesChanged = all.length !== files.length || all.some((f, i) => files[i]?.relPath !== f.relPath);
       files = all;
       fromCache = false;
+      const maxBytes = deps.maxFileBytes;
       const toRead = all.filter((f) => {
         if (f.kind !== 'markdown') return false;
+        if (typeof maxBytes === 'number' && typeof f.size === 'number' && f.size > maxBytes) return false;
         const hit = entries.get(f.relPath);
         if (!hit) return true;
         // Entrée d'un ancien cache (sans l'ensemble des mots, voir
@@ -260,7 +271,11 @@ export function createVaultLinkIndex(deps: {
           progress = { ...progress, done: progress.done + 1 };
           publishSoon();
           scheduleSave();
-          await tick();
+          if (typeof deps.pauseMs === 'number' && deps.pauseMs > 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, deps.pauseMs));
+          } else {
+            await tick();
+          }
         }
       };
       await Promise.all(Array.from({ length: Math.min(deps.concurrency ?? LINK_INDEX_CONCURRENCY, toRead.length) }, worker));
@@ -276,6 +291,7 @@ export function createVaultLinkIndex(deps: {
     updateFromContent(relPath: string, content: string): boolean {
       const file = files.find((f) => f.relPath === relPath);
       if (!file || file.kind !== 'markdown') return false;
+      if (typeof deps.maxFileBytes === 'number' && content.length > deps.maxFileBytes) return false;
       const next = parseNote(content, true);
       const previous = entries.get(relPath);
       const same =

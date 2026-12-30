@@ -1,4 +1,5 @@
 import { Alert } from "react-native";
+import { markStartup } from '../startup/startupTrace';
 import { emitVaultTreeRefreshed } from './vaultTreeEvents';
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
@@ -246,7 +247,9 @@ export function createVaultFsAdapter(deps: VaultFsAdapterDeps) {
       throw new VaultPermissionLostError();
     }
     permissionLost = false;
+    const tList = Date.now();
     const { entries, errors } = await fs.listTree(treeUri);
+    markStartup("vaultfs:listTree", `${entries.length} entrées`, Date.now() - tList);
     const listed = new Map<string, VaultFsIndexEntry>();
     for (const e of entries as VaultFsTreeEntry[]) {
       const relPath = normalizeRelPath(e.relPath);
@@ -434,10 +437,12 @@ export function createVaultFsAdapter(deps: VaultFsAdapterDeps) {
       if (cachedTree) return cachedTree;
       if (!fullyIndexed && !cacheTried) {
         cacheTried = true;
+        const tCache = Date.now();
         const cached = await deps.loadIndexCache?.(uri).catch(() => null);
         if (cached && cached.length > 0) {
           index = new Map([...cached, ...index]);
           cachedTree = buildTreeFromIndex(index);
+          markStartup("vaultfs:indexCache", `${cached.length} entrées`, Date.now() - tCache);
           void refresh().then(() => deps.onIndexRefreshed?.(), () => undefined);
           return cachedTree;
         }
@@ -800,11 +805,17 @@ export function createVaultFsAdapter(deps: VaultFsAdapterDeps) {
     },
     isPermissionLost: () => permissionLost,
     isFullyIndexed: () => fullyIndexed,
-    // Hachage CÔTÉ NATIF (Kotlin) : le JS ne construit plus de tableau
-    // d'octets (une note de 36 Mo = des centaines de Mo en Hermes).
+    // Hachage CÔTÉ NATIF EN FLUX (Kotlin) : renvoie uniquement l'empreinte
+    // SHA-256 et la taille, sans aucun transfert base64 jusqu'au JS (repli
+    // sur readFile pour les anciens APK sans hashFile).
     hashFile: async (relPathRaw: string): Promise<{ hash: string; size: number }> => {
       const relPath = normalizeRelPath(relPathRaw);
-      const res = await fs.readFile(await root(), relPath, "base64");
+      const uri = await root();
+      if (typeof fs.hashFile === "function") {
+        const res = await fs.hashFile(uri, relPath);
+        return { hash: res.sha256, size: res.size };
+      }
+      const res = await fs.readFile(uri, relPath, "base64");
       return { hash: res.sha256, size: res.size };
     },
     getIndexKeys: () => [...index.keys()],

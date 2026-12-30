@@ -33,6 +33,12 @@ export type VaultFsReadResult = {
   mtime: number;
   docId: string;
 };
+export type VaultFsHashResult = {
+  size: number;
+  sha256: string;
+  mtime: number;
+  docId: string;
+};
 export type VaultFsWriteResult = {
   relPath: string;
   docId: string;
@@ -51,6 +57,7 @@ export interface VaultFsNativeModule {
     relPath: string,
     encoding: VaultFsEncoding,
   ): Promise<VaultFsReadResult>;
+  hashFile?(treeUri: string, relPath: string): Promise<VaultFsHashResult>;
   writeFileAtomic(
     treeUri: string,
     relPath: string,

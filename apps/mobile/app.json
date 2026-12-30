@@ -37,7 +37,8 @@
     },
     "plugins": [
       "expo-notifications",
-      "./plugins/withLocalNetworkCleartext"
+      "./plugins/withLocalNetworkCleartext",
+      "./plugins/withAndroidLargeHeap"
     ]
   }
 }

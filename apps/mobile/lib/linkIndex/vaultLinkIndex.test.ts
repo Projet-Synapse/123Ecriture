@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createVaultLinkIndex, type LinkIndexStorage } from './vaultLinkIndex';
 
@@ -136,5 +136,30 @@ describe('vaultLinkIndex', () => {
     expect(texts).toBe(1);
     expect(publishes).toBe(0);
     expect(index.textRevision()).toBe(1);
+  });
+});
+
+describe('vaultLinkIndex — plafonnement taille et pauses Android', () => {
+  it('ignore les notes au-dessus de maxFileBytes sans appeler readNote', async () => {
+    const readNote = vi.fn(async (relPath: string) => `Lien vers [[Cible]] depuis ${relPath}`);
+    const index = createVaultLinkIndex({
+      readNote,
+      maxFileBytes: 1_500_000,
+      concurrency: 1,
+      pauseMs: 1,
+    });
+    const tree: VaultTreeNode[] = [
+      { type: 'note', relPath: 'Petite.md', name: 'Petite', kind: 'markdown', modifiedAt: 1000, size: 500 },
+      { type: 'note', relPath: 'Geante.md', name: 'Geante', kind: 'markdown', modifiedAt: 1000, size: 36_288_103 },
+    ];
+    await index.syncTree(tree);
+    expect(readNote).toHaveBeenCalledTimes(1);
+    expect(readNote).toHaveBeenCalledWith('Petite.md');
+    expect(index.getSnapshot().entries.has('Petite.md')).toBe(true);
+    expect(index.getSnapshot().entries.has('Geante.md')).toBe(false);
+
+    // updateFromContent ignore aussi un contenu géant
+    const changed = index.updateFromContent('Petite.md', 'x'.repeat(1_600_000));
+    expect(changed).toBe(false);
   });
 });
