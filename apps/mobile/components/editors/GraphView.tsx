@@ -45,6 +45,8 @@ import {
   touchCenter,
   touchDistance,
   wheelZoomFactor,
+  nodeZoomFactor,
+  scaleNodeLook,
   zoomAtPoint,
   type PinchStart,
   type Point,
@@ -98,6 +100,7 @@ import { GraphNodeShape } from './graph/GraphNodeShape';
 import { buildGraphSvg, exportFileName } from '../../lib/graph/graphExport';
 import { baseLook, nodeLook, nodeOpacity, type NodeLook } from '../../lib/graph/graphHighlight';
 import { GraphViewsEditor } from './graph/GraphViewsEditor';
+import { GraphPanelSection } from './graph/GraphPanelSection';
 import { ShapePicker } from './graph/ShapePicker';
 import { GraphGroupsEditor } from './GraphGroupsEditor';
 import { collectFolders } from '../../lib/graph/pathSuggestions';
@@ -997,6 +1000,26 @@ export function GraphView({ theme, onOpenNote }: Props) {
 
   const hiddenTypes = useMemo(() => new Set(graphSettings.hiddenLinkTypes ?? []), [graphSettings.hiddenLinkTypes]);
   const graphFilter = graphSettings.filter;
+  // PANNEAU SIMPLIFIÉ (30/12/2026) : résumés des sections repliables et
+  // réinitialisation de la recherche et des filtres. Ne touche ni aux vues
+  // enregistrées, ni aux groupes, ni aux épingles, ni à l'apparence.
+  const selectedTagCount = (graphFilter?.tags?.length ?? 0) + (graphFilter?.props?.length ?? 0);
+  const tagSummary = selectedTagCount > 0 ? `${selectedTagCount} actif${selectedTagCount > 1 ? 's' : ''}` : undefined;
+  const displayActive = (showOrphans ? 0 : 1) + hiddenTypes.size;
+  const displaySummary = displayActive > 0 ? `${displayActive} masqué${displayActive > 1 ? 's' : ''}` : undefined;
+  const savedViewCount = Object.keys(graphSettings.views ?? {}).length;
+  const viewSummary = savedViewCount > 0 ? String(savedViewCount) : undefined;
+  const resetGraphPanel = () => {
+    setRecherche('');
+    setShowOrphans(true);
+    void updateGraphSettings((cur) => {
+      const next = { ...cur };
+      delete next.searchMode;
+      delete next.filter;
+      delete next.hiddenLinkTypes;
+      return next;
+    });
+  };
   const focus = graphSettings.focus;
   const focusDist = useMemo(() => (focus ? focusNeighborhood(focus.ids, edges, focus.depth) : null), [focus, edges]);
   const hideOutOfFocus = Boolean(focusDist && focus?.mode === 'hide');
@@ -1277,6 +1300,9 @@ export function GraphView({ theme, onOpenNote }: Props) {
   const mapMinX = frozen?.minX ?? bounds.minX;
   const mapMinY = frozen?.minY ?? bounds.minY;
   const scale = (frozen?.fit ?? fitScale) * zoom;
+  // Nœuds et noms suivent le zoom (voir nodeZoomFactor, graphViewport.ts).
+  const nodeZoom = nodeZoomFactor(zoom);
+  const lookAtZoom = (n: GraphNode): NodeLook => scaleNodeLook(lookOf(n), nodeZoom);
   const toScreenX = (x: number) => (x - mapMinX) * scale + 30 + pan.x;
   const toScreenY = (y: number) => (y - mapMinY) * scale + 40 + pan.y;
   const radiusOf = (n: GraphNode) =>
@@ -1444,8 +1470,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
         y1,
         x2,
         y2,
-        r1: radiusOf(a),
-        r2: radiusOf(b),
+        r1: radiusOf(a) * nodeZoom,
+        r2: radiusOf(b) * nodeZoom,
       });
     }
     if (arrowsOn) {
@@ -1456,8 +1482,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
       if (dir.toTarget || dir.toSource) {
         arrowSegments.push({
           ...seg,
-          r1: lookOf(a).r,
-          r2: lookOf(b).r,
+          r1: lookAtZoom(a).r,
+          r2: lookAtZoom(b).r,
           arrowAtEnd: dir.toTarget,
           arrowAtStart: dir.toSource,
         });
@@ -1490,7 +1516,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
       );
 
   useEffect(() => {
-    hitNodesRef.current = drawNodes.map((d) => ({ id: d.n.id, x: d.sx, y: d.sy, r: d.look.r }));
+    hitNodesRef.current = drawNodes.map((d) => ({ id: d.n.id, x: d.sx, y: d.sy, r: d.look.r * nodeZoom }));
     hitEdgesRef.current = hitEdges;
   });
 
@@ -1792,7 +1818,8 @@ export function GraphView({ theme, onOpenNote }: Props) {
                   </Fragment>
                 );
               })}
-              {drawNodes.map(({ n, sx, sy, look, dimmed, inFocus, forced }, index) => {
+              {drawNodes.map(({ n, sx, sy, look: baseNodeLook, dimmed, inFocus, forced }, index) => {
+                const look = scaleNodeLook(baseNodeLook, nodeZoom);
                 const r = look.r;
                 const showLabel = forced || labelled.has(n.id);
                 return (
@@ -1803,15 +1830,15 @@ export function GraphView({ theme, onOpenNote }: Props) {
                       <>
                         <Defs>
                           <ClipPath id={`gimg-${index}`}>
-                            <Circle cx={sx} cy={sy} r={Math.max(r, 8)} />
+                            <Circle cx={sx} cy={sy} r={Math.max(r, 8 * nodeZoom)} />
                           </ClipPath>
                         </Defs>
                         <SvgImage
                           href={imageUrls.get(n.id) ?? ''}
-                          x={sx - Math.max(r, 8)}
-                          y={sy - Math.max(r, 8)}
-                          width={Math.max(r, 8) * 2}
-                          height={Math.max(r, 8) * 2}
+                          x={sx - Math.max(r, 8 * nodeZoom)}
+                          y={sy - Math.max(r, 8 * nodeZoom)}
+                          width={Math.max(r, 8 * nodeZoom) * 2}
+                          height={Math.max(r, 8 * nodeZoom) * 2}
                           preserveAspectRatio="xMidYMid slice"
                           clipPath={`url(#gimg-${index})`}
                           opacity={nodeOpacity(dimmed, look)}
@@ -1819,7 +1846,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
                         <Circle
                           cx={sx}
                           cy={sy}
-                          r={Math.max(r, 8)}
+                          r={Math.max(r, 8 * nodeZoom)}
                           fill="none"
                           stroke={look.stroke ?? colorByPath.get(n.id) ?? folderColor(n.folder)}
                           strokeWidth={look.strokeWidth ?? 2}
@@ -1839,16 +1866,16 @@ export function GraphView({ theme, onOpenNote }: Props) {
                       />
                     )}
                     {graphSettings.pins?.[n.id] && (
-                      <SvgText x={sx + r * 0.5} y={sy - r * 0.5} fontSize={10}>
+                      <SvgText x={sx + r * 0.5} y={sy - r * 0.5} fontSize={10 * nodeZoom}>
                         📌
                       </SvgText>
                     )}
                     {showLabel && (
                       <SvgText
-                        x={sx + r + 4}
-                        y={sy + 4}
+                        x={sx + r + 4 * nodeZoom}
+                        y={sy + 4 * nodeZoom}
                         fill={theme.text}
-                        fontSize={11}
+                        fontSize={11 * nodeZoom}
                         fontWeight={inFocus || look.bold ? 'bold' : 'normal'}
                         onPress={() => {
                           if (Date.now() - lastDragEnd.current < 250) return;
@@ -2097,7 +2124,7 @@ export function GraphView({ theme, onOpenNote }: Props) {
           contentContainerStyle={{ padding: 12, gap: 12 }}
         >
           <View style={{ gap: 4 }}>
-            <Text style={{ color: theme.textMuted, fontSize: 12 }}>Rechercher des fichiers…</Text>
+            <Text style={{ color: theme.textMuted, fontSize: 12 }}>🔍 Rechercher un fichier</Text>
             <TextInput
               value={recherche}
               onChangeText={setRecherche}
@@ -2120,273 +2147,331 @@ export function GraphView({ theme, onOpenNote }: Props) {
               theme={theme}
               label="Recherche"
             />
-          </View>
-
-          <GraphViewsEditor
-            settings={graphSettings}
-            groups={groups}
-            onUpdateSettings={(update) => void updateGraphSettings(update)}
-            onSetGroups={(next) => void setGraphGroups(next)}
-            theme={theme}
-          />
-
-          <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Filtres</Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Text style={{ color: theme.text, fontSize: 13 }}>Orphelins (sans lien)</Text>
-            <Switch value={showOrphans} onValueChange={setShowOrphans} trackColor={{ false: theme.border, true: theme.accent }} />
-          </View>
-          {linkTypes.counts.size > 0 && (
-            <View style={{ gap: 4 }}>
-              <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Types de liens</Text>
-              {[...linkTypes.counts]
-                .sort((a, b) => (a[0] === TEXT_LINK_TYPE ? -1 : b[0] === TEXT_LINK_TYPE ? 1 : b[1] - a[1] || a[0].localeCompare(b[0])))
-                .map(([type, count]) => (
-                  <View key={type} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <Text style={{ color: theme.text, fontSize: 13, flex: 1 }} numberOfLines={1}>
-                      {type === TEXT_LINK_TYPE ? 'Liens du texte' : `Propriété « ${type} »`} · {count}
-                    </Text>
-                    <Switch
-                      value={!hiddenTypes.has(type)}
-                      onValueChange={(on) => void updateGraphSettings((cur) => withLinkTypeHidden(cur, type, !on))}
-                      trackColor={{ false: theme.border, true: theme.accent }}
-                      accessibilityLabel={`Afficher les liens de type ${type}`}
-                    />
-                  </View>
-                ))}
-            </View>
-          )}
-          <GraphFilterEditor
-            filter={graphFilter}
-            index={facetIndex}
-            matching={visibles.length}
-            onChange={(next) => void updateGraphSettings((cur) => withFilter(cur, next))}
-            theme={theme}
-          />
-
-          <GraphGroupsEditor
-            groups={groups}
-            counts={groupCounts}
-            facets={facetIndex}
-            folders={pathFolders}
-            onChange={(next) => void setGraphGroups(next)}
-            theme={theme}
-          />
-          {groups.length > 0 && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <Text style={{ color: theme.text, fontSize: 13 }}>Afficher la légende</Text>
-              <Switch value={showLegend} onValueChange={setShowLegend} trackColor={{ false: theme.border, true: theme.accent }} />
-            </View>
-          )}
-
-          <View style={{ gap: 6 }}>
-            <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Exporter</Text>
-            <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
-              {(PNG_EXPORT ? (['svg', 'png'] as const) : (['svg'] as const)).map((format) => (
-                <Pressable
-                  key={format}
-                  onPress={() => void exportGraph(format)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Exporter le graphe en ${format.toUpperCase()}`}
-                  style={{ borderRadius: 8, borderWidth: 1, borderColor: theme.border, paddingVertical: 6, paddingHorizontal: 12 }}
-                >
-                  <Text style={{ color: theme.text, fontSize: 13 }}>{format.toUpperCase()}</Text>
-                </Pressable>
-              ))}
-            </View>
-            {exportMsg && <Text style={{ color: theme.textMuted, fontSize: 11 }}>{exportMsg}</Text>}
-          </View>
-
-          <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Réglages</Text>
-          <View style={{ gap: 6 }}>
-            <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-              Nœuds épinglés : {Object.keys(graphSettings.pins ?? {}).length}
-            </Text>
             <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-              Glisser un nœud l’épingle là où vous le lâchez ; double-clic ou menu du nœud pour épingler / désépingler.
+              {searchHighlight ? 'Surligner : les résultats sont cerclés, le reste est estompé.' : 'Filtrer : seuls les fichiers trouvés restent affichés.'}
             </Text>
-            {Object.keys(graphSettings.pins ?? {}).length > 0 && (
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
               <Pressable
-                onPress={() => void updateGraphSettings((cur) => withoutPins(cur))}
+                onPress={resetGraphPanel}
                 accessibilityRole="button"
-                style={{ alignSelf: 'flex-start', borderRadius: 8, borderWidth: 1, borderColor: theme.border, paddingVertical: 6, paddingHorizontal: 12 }}
+                accessibilityLabel="Réinitialiser la recherche et les filtres du graphe"
+                style={{ borderRadius: 8, borderWidth: 1, borderColor: theme.border, paddingVertical: 4, paddingHorizontal: 10 }}
               >
-                <Text style={{ color: theme.text, fontSize: 13 }}>Tout désépingler</Text>
+                <Text style={{ color: theme.accent, fontSize: 12 }}>↺ Réinitialiser</Text>
               </Pressable>
-            )}
+            </View>
           </View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Mettre en évidence la note active</Text>
-            <Switch
-              value={highlightActive}
-              onValueChange={(on) =>
-                void updateGraphSettings((cur) => {
-                  const next = { ...cur };
-                  if (on) delete next.highlightActive;
-                  else next.highlightActive = false;
-                  return next;
-                })
-              }
-              trackColor={{ false: theme.border, true: theme.accent }}
-              accessibilityLabel="Mettre en évidence la note active"
-            />
-          </View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Mettre en évidence les notes ouvertes{openPaths.size > 0 ? ` (${openPaths.size})` : ''}</Text>
-            <Switch
-              value={highlightOpen}
-              onValueChange={(on) =>
-                void updateGraphSettings((cur) => {
-                  const next = { ...cur };
-                  if (on) delete next.highlightOpen;
-                  else next.highlightOpen = false;
-                  return next;
-                })
-              }
-              trackColor={{ false: theme.border, true: theme.accent }}
-              accessibilityLabel="Mettre en évidence les notes ouvertes"
-            />
-          </View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Flèches de sens des liens</Text>
-            <Switch
-              value={arrowsOn}
-              onValueChange={(on) =>
-                void updateGraphSettings((cur) => {
-                  const next = { ...cur };
-                  if (on) delete next.arrows;
-                  else next.arrows = false;
-                  return next;
-                })
-              }
-              trackColor={{ false: theme.border, true: theme.accent }}
-              accessibilityLabel="Flèches de sens des liens"
-            />
-          </View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Images sur les nœuds</Text>
-            <Switch
-              value={imagesOn}
-              onValueChange={(on) => void updateGraphSettings((cur) => ({ ...cur, images: on }))}
-              trackColor={{ false: theme.border, true: theme.accent }}
-              accessibilityLabel="Images sur les nœuds"
-            />
-          </View>
-          {imagesOn && (
-            <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-              Propriété « image » ou « cover », sinon première image de la note ({imageUrls.size} affichée{imageUrls.size > 1 ? 's' : ''}, {MAX_NODE_IMAGES} au plus).
-            </Text>
-          )}
-          <View style={{ gap: 6 }}>
-            <Text style={{ color: theme.textMuted, fontSize: 12 }}>Forme des nœuds</Text>
-            <ShapePicker
-              value={graphSettings.shape ?? DEFAULT_NODE_SHAPE}
-              onChange={(shape) => void updateGraphSettings((cur) => withGlobalShape(cur, shape ?? DEFAULT_NODE_SHAPE))}
-              theme={theme}
-              label="Forme des nœuds"
-            />
-            <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-              Réglable par groupe, par note (clic droit ou appui long sur un nœud) ou avec la propriété « forme ».
-            </Text>
-          </View>
-          <View style={{ gap: 6 }}>
-            <Text style={{ color: theme.textMuted, fontSize: 12 }}>Taille des nœuds selon</Text>
-            <ChoiceChips
-              options={NODE_SIZE_FUNCTIONS}
-              labels={NODE_SIZE_LABELS}
-              value={nodeSizeFn}
-              onChange={(fn) => void updateGraphSettings((cur) => ({ ...cur, nodeSize: fn }))}
-              theme={theme}
-              label="Taille des nœuds selon"
-            />
-            <Text style={{ color: theme.textMuted, fontSize: 12 }}>Épaisseur des liens selon</Text>
-            <ChoiceChips
-              options={LINK_SIZE_FUNCTIONS}
-              labels={LINK_SIZE_LABELS}
-              value={linkSizeFn}
-              onChange={(fn) => void updateGraphSettings((cur) => ({ ...cur, linkSize: fn }))}
-              theme={theme}
-              label="Épaisseur des liens selon"
-            />
-          </View>
-          <SliderField
-            label="Taille des nœuds"
-            value={nodeScale}
-            minimumValue={0.2}
-            maximumValue={1.5}
-            step={0.01}
-            format={(v) => v.toFixed(2)}
-            onValueChange={setNodeScale}
-            theme={theme}
-          />
-          <SliderField
-            label="Épaisseur des liens"
-            value={linkWidth}
-            minimumValue={0.3}
-            maximumValue={5}
-            step={0.1}
-            format={(v) => v.toFixed(2)}
-            onValueChange={setLinkWidth}
-            theme={theme}
-          />
-          <SliderField
-            label="Seuil d'affichage du texte"
-            value={textThreshold}
-            minimumValue={0}
-            maximumValue={1}
-            step={0.05}
-            format={(v) => v.toFixed(2)}
-            onValueChange={setTextThreshold}
-            theme={theme}
-          />
 
-          <Pressable onPress={() => setForcesOpen((v) => !v)} accessibilityRole="button" style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Text style={{ color: theme.textMuted, fontSize: 12 }}>{forcesOpen ? '▾' : '▸'}</Text>
-            <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Forces</Text>
-          </Pressable>
-          {forcesOpen && (
-            <View style={{ gap: 12 }}>
-              <SliderField
-                label="Force centrale"
-                value={forces.centrale}
-                minimumValue={0}
-                maximumValue={3}
-                step={0.05}
-                format={(v) => v.toFixed(2)}
-                onValueChange={(v) => recompute({ ...forces, centrale: v })}
-                theme={theme}
-              />
-              <SliderField
-                label="Force de répulsion"
-                value={forces.repulsion}
-                minimumValue={2}
-                maximumValue={60}
-                step={1}
-                format={(v) => v.toFixed(0)}
-                onValueChange={(v) => recompute({ ...forces, repulsion: v })}
-                theme={theme}
-              />
-              <SliderField
-                label="Force de liaison"
-                value={forces.liaison}
-                minimumValue={0.05}
-                maximumValue={1.5}
-                step={0.01}
-                format={(v) => v.toFixed(2)}
-                onValueChange={(v) => recompute({ ...forces, liaison: v })}
-                theme={theme}
-              />
-              <SliderField
-                label="Distance des liens"
-                value={forces.distance}
-                minimumValue={30}
-                maximumValue={200}
-                step={5}
-                format={(v) => v.toFixed(0)}
-                onValueChange={(v) => recompute({ ...forces, distance: v })}
-                theme={theme}
+          <GraphPanelSection
+            icon="👁️"
+            title="Affichage"
+            hint="Ce qui est montré ou mis en avant dans le graphe."
+            summary={displaySummary}
+            defaultOpen
+            theme={theme}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={{ color: theme.text, fontSize: 13 }}>Afficher les fichiers sans lien (orphelins)</Text>
+              <Switch value={showOrphans} onValueChange={setShowOrphans} trackColor={{ false: theme.border, true: theme.accent }} />
+            </View>
+            {linkTypes.counts.size > 0 && (
+              <View style={{ gap: 4 }}>
+                <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Types de liens</Text>
+                {[...linkTypes.counts]
+                  .sort((a, b) => (a[0] === TEXT_LINK_TYPE ? -1 : b[0] === TEXT_LINK_TYPE ? 1 : b[1] - a[1] || a[0].localeCompare(b[0])))
+                  .map(([type, count]) => (
+                    <View key={type} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <Text style={{ color: theme.text, fontSize: 13, flex: 1 }} numberOfLines={1}>
+                        {type === TEXT_LINK_TYPE ? 'Liens du texte' : `Propriété « ${type} »`} · {count}
+                      </Text>
+                      <Switch
+                        value={!hiddenTypes.has(type)}
+                        onValueChange={(on) => void updateGraphSettings((cur) => withLinkTypeHidden(cur, type, !on))}
+                        trackColor={{ false: theme.border, true: theme.accent }}
+                        accessibilityLabel={`Afficher les liens de type ${type}`}
+                      />
+                    </View>
+                  ))}
+              </View>
+            )}
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Mettre en évidence la note active</Text>
+              <Switch
+                value={highlightActive}
+                onValueChange={(on) =>
+                  void updateGraphSettings((cur) => {
+                    const next = { ...cur };
+                    if (on) delete next.highlightActive;
+                    else next.highlightActive = false;
+                    return next;
+                  })
+                }
+                trackColor={{ false: theme.border, true: theme.accent }}
+                accessibilityLabel="Mettre en évidence la note active"
               />
             </View>
-          )}
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Mettre en évidence les notes ouvertes{openPaths.size > 0 ? ` (${openPaths.size})` : ''}</Text>
+              <Switch
+                value={highlightOpen}
+                onValueChange={(on) =>
+                  void updateGraphSettings((cur) => {
+                    const next = { ...cur };
+                    if (on) delete next.highlightOpen;
+                    else next.highlightOpen = false;
+                    return next;
+                  })
+                }
+                trackColor={{ false: theme.border, true: theme.accent }}
+                accessibilityLabel="Mettre en évidence les notes ouvertes"
+              />
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Flèches de sens des liens</Text>
+              <Switch
+                value={arrowsOn}
+                onValueChange={(on) =>
+                  void updateGraphSettings((cur) => {
+                    const next = { ...cur };
+                    if (on) delete next.arrows;
+                    else next.arrows = false;
+                    return next;
+                  })
+                }
+                trackColor={{ false: theme.border, true: theme.accent }}
+                accessibilityLabel="Flèches de sens des liens"
+              />
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Images sur les nœuds</Text>
+              <Switch
+                value={imagesOn}
+                onValueChange={(on) => void updateGraphSettings((cur) => ({ ...cur, images: on }))}
+                trackColor={{ false: theme.border, true: theme.accent }}
+                accessibilityLabel="Images sur les nœuds"
+              />
+            </View>
+            {imagesOn && (
+              <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                Propriété « image » ou « cover », sinon première image de la note ({imageUrls.size} affichée{imageUrls.size > 1 ? 's' : ''}, {MAX_NODE_IMAGES} au plus).
+              </Text>
+            )}
+          </GraphPanelSection>
+
+          <GraphPanelSection
+            icon="🏷️"
+            title="Tags et propriétés"
+            hint="Touchez un tag pour ne garder que les fichiers qui le portent."
+            summary={tagSummary}
+            theme={theme}
+          >
+            <GraphFilterEditor
+              filter={graphFilter}
+              index={facetIndex}
+              matching={visibles.length}
+              onChange={(next) => void updateGraphSettings((cur) => withFilter(cur, next))}
+              theme={theme}
+              hideTitle
+              compact
+            />
+          </GraphPanelSection>
+
+          <GraphPanelSection
+            icon="🎨"
+            title="Groupes de couleurs"
+            hint="Coloriez les fichiers selon un dossier (path:), un tag (tag:) ou une recherche."
+            summary={groups.length > 0 ? String(groups.length) : undefined}
+            theme={theme}
+          >
+            <GraphGroupsEditor
+              groups={groups}
+              counts={groupCounts}
+              facets={facetIndex}
+              folders={pathFolders}
+              onChange={(next) => void setGraphGroups(next)}
+              theme={theme}
+              hideTitle
+            />
+            {groups.length > 0 && (
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Text style={{ color: theme.text, fontSize: 13 }}>Afficher la légende</Text>
+                <Switch value={showLegend} onValueChange={setShowLegend} trackColor={{ false: theme.border, true: theme.accent }} />
+              </View>
+            )}
+          </GraphPanelSection>
+
+          <GraphPanelSection
+            icon="💾"
+            title="Vues enregistrées"
+            hint="Gardez une combinaison de filtres et de couleurs pour la retrouver plus tard."
+            summary={viewSummary}
+            theme={theme}
+          >
+            <GraphViewsEditor
+              settings={graphSettings}
+              groups={groups}
+              onUpdateSettings={(update) => void updateGraphSettings(update)}
+              onSetGroups={(next) => void setGraphGroups(next)}
+              theme={theme}
+              hideTitle
+            />
+          </GraphPanelSection>
+
+          <GraphPanelSection
+            icon="⚙️"
+            title="Options avancées"
+            hint="Formes, tailles, disposition (forces), épingles et export."
+            theme={theme}
+          >
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.textMuted, fontSize: 12 }}>Forme des nœuds</Text>
+              <ShapePicker
+                value={graphSettings.shape ?? DEFAULT_NODE_SHAPE}
+                onChange={(shape) => void updateGraphSettings((cur) => withGlobalShape(cur, shape ?? DEFAULT_NODE_SHAPE))}
+                theme={theme}
+                label="Forme des nœuds"
+              />
+              <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                Réglable par groupe, par note (clic droit ou appui long sur un nœud) ou avec la propriété « forme ».
+              </Text>
+            </View>
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.textMuted, fontSize: 12 }}>Taille des nœuds selon</Text>
+              <ChoiceChips
+                options={NODE_SIZE_FUNCTIONS}
+                labels={NODE_SIZE_LABELS}
+                value={nodeSizeFn}
+                onChange={(fn) => void updateGraphSettings((cur) => ({ ...cur, nodeSize: fn }))}
+                theme={theme}
+                label="Taille des nœuds selon"
+              />
+              <Text style={{ color: theme.textMuted, fontSize: 12 }}>Épaisseur des liens selon</Text>
+              <ChoiceChips
+                options={LINK_SIZE_FUNCTIONS}
+                labels={LINK_SIZE_LABELS}
+                value={linkSizeFn}
+                onChange={(fn) => void updateGraphSettings((cur) => ({ ...cur, linkSize: fn }))}
+                theme={theme}
+                label="Épaisseur des liens selon"
+              />
+            </View>
+            <SliderField
+              label="Taille des nœuds"
+              value={nodeScale}
+              minimumValue={0.2}
+              maximumValue={1.5}
+              step={0.01}
+              format={(v) => v.toFixed(2)}
+              onValueChange={setNodeScale}
+              theme={theme}
+            />
+            <SliderField
+              label="Épaisseur des liens"
+              value={linkWidth}
+              minimumValue={0.3}
+              maximumValue={5}
+              step={0.1}
+              format={(v) => v.toFixed(2)}
+              onValueChange={setLinkWidth}
+              theme={theme}
+            />
+            <SliderField
+              label="Seuil d'affichage du texte"
+              value={textThreshold}
+              minimumValue={0}
+              maximumValue={1}
+              step={0.05}
+              format={(v) => v.toFixed(2)}
+              onValueChange={setTextThreshold}
+              theme={theme}
+            />
+
+            <Pressable onPress={() => setForcesOpen((v) => !v)} accessibilityRole="button" style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text style={{ color: theme.textMuted, fontSize: 12 }}>{forcesOpen ? '▾' : '▸'}</Text>
+              <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Forces</Text>
+            </Pressable>
+            {forcesOpen && (
+              <View style={{ gap: 12 }}>
+                <SliderField
+                  label="Force centrale"
+                  value={forces.centrale}
+                  minimumValue={0}
+                  maximumValue={3}
+                  step={0.05}
+                  format={(v) => v.toFixed(2)}
+                  onValueChange={(v) => recompute({ ...forces, centrale: v })}
+                  theme={theme}
+                />
+                <SliderField
+                  label="Force de répulsion"
+                  value={forces.repulsion}
+                  minimumValue={2}
+                  maximumValue={60}
+                  step={1}
+                  format={(v) => v.toFixed(0)}
+                  onValueChange={(v) => recompute({ ...forces, repulsion: v })}
+                  theme={theme}
+                />
+                <SliderField
+                  label="Force de liaison"
+                  value={forces.liaison}
+                  minimumValue={0.05}
+                  maximumValue={1.5}
+                  step={0.01}
+                  format={(v) => v.toFixed(2)}
+                  onValueChange={(v) => recompute({ ...forces, liaison: v })}
+                  theme={theme}
+                />
+                <SliderField
+                  label="Distance des liens"
+                  value={forces.distance}
+                  minimumValue={30}
+                  maximumValue={200}
+                  step={5}
+                  format={(v) => v.toFixed(0)}
+                  onValueChange={(v) => recompute({ ...forces, distance: v })}
+                  theme={theme}
+                />
+              </View>
+            )}
+
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+                Nœuds épinglés : {Object.keys(graphSettings.pins ?? {}).length}
+              </Text>
+              <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                Glisser un nœud l’épingle là où vous le lâchez ; double-clic ou menu du nœud pour épingler / désépingler.
+              </Text>
+              {Object.keys(graphSettings.pins ?? {}).length > 0 && (
+                <Pressable
+                  onPress={() => void updateGraphSettings((cur) => withoutPins(cur))}
+                  accessibilityRole="button"
+                  style={{ alignSelf: 'flex-start', borderRadius: 8, borderWidth: 1, borderColor: theme.border, paddingVertical: 6, paddingHorizontal: 12 }}
+                >
+                  <Text style={{ color: theme.text, fontSize: 13 }}>Tout désépingler</Text>
+                </Pressable>
+              )}
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Exporter une image du graphe</Text>
+              <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                {(PNG_EXPORT ? (['svg', 'png'] as const) : (['svg'] as const)).map((format) => (
+                  <Pressable
+                    key={format}
+                    onPress={() => void exportGraph(format)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Exporter le graphe en ${format.toUpperCase()}`}
+                    style={{ borderRadius: 8, borderWidth: 1, borderColor: theme.border, paddingVertical: 6, paddingHorizontal: 12 }}
+                  >
+                    <Text style={{ color: theme.text, fontSize: 13 }}>{format.toUpperCase()}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              {exportMsg && <Text style={{ color: theme.textMuted, fontSize: 11 }}>{exportMsg}</Text>}
+            </View>
+          </GraphPanelSection>
         </ScrollView>
       )}
     </View>
