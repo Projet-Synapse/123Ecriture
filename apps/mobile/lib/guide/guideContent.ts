@@ -12,7 +12,19 @@ export type GuideBlock =
   | { type: 'subtitle'; text: string }
   | { type: 'bullets'; items: readonly string[] }
   | { type: 'callout'; tone: 'tip' | 'info' | 'example'; title: string; text: string }
-  | { type: 'table'; headers: readonly [string, string]; rows: readonly (readonly [string, string])[] };
+  | { type: 'table'; headers: readonly [string, string]; rows: readonly (readonly [string, string])[] }
+  | { type: 'image'; src: GuideImageId; caption: string };
+
+export type GuideImageId =
+  | 'explorateur-plus'
+  | 'editeur-note'
+  | 'vue-graphique'
+  | 'canvas'
+  | 'cartographie'
+  | 'apercu-3d'
+  | 'synchronisation'
+  | 'mise-a-jour'
+  | 'parametres';
 
 export type GuideChapter = {
   id: string;
@@ -63,6 +75,17 @@ export const GUIDE_CHAPTERS: readonly GuideChapter[] = [
         ],
       },
       {
+        type: 'image',
+        src: 'synchronisation',
+        caption: 'Paramètres ▸ Synchronisation : la case « Ne pas mettre en pause la synchronisation après une mise à jour » est décochée par défaut.',
+      },
+      {
+        type: 'bullets',
+        items: [
+          'Après une mise à jour, la synchronisation est mise en pause par défaut, le temps de vérifier que la nouvelle version lit bien vos fichiers. La case « Ne pas mettre en pause la synchronisation après une mise à jour » évite cette pause.',
+        ],
+      },
+      {
         type: 'callout',
         tone: 'tip',
         title: 'Coffres partagés',
@@ -96,6 +119,16 @@ export const GUIDE_CHAPTERS: readonly GuideChapter[] = [
       {
         type: 'subtitle',
         text: 'L’explorateur de fichiers',
+      },
+      {
+        type: 'image',
+        src: 'explorateur-plus',
+        caption: 'Le bouton « + » de l’explorateur propose une note, un canvas, un graphique, un dessin, un fichier de code ou un dossier.',
+      },
+      {
+        type: 'image',
+        src: 'editeur-note',
+        caption: 'Une note ouverte : explorateur à gauche, modes Source, Intermédiaire et Aperçu, barre de mise en forme.',
       },
       {
         type: 'bullets',
@@ -263,6 +296,23 @@ export const GUIDE_CHAPTERS: readonly GuideChapter[] = [
         text: 'La Vue graphique affiche vos notes sous forme de nœuds reliés par leurs liens internes [[…]]. Elle permet d’explorer la structure d’un univers, d’un projet ou d’un ensemble de biomes en un coup d’œil.',
       },
       {
+        type: 'image',
+        src: 'vue-graphique',
+        caption: 'Vue graphique et sa barre latérale : recherche, affichage, tags, groupes, vues et options avancées.',
+      },
+      {
+        type: 'subtitle',
+        text: 'Zoom et barre latérale',
+      },
+      {
+        type: 'bullets',
+        items: [
+          'Le zoom agrandit aussi les nœuds et leurs noms : ils ne rétrécissent plus tout seuls après un coup de molette.',
+          'La barre latérale de droite regroupe la recherche (Filtrer ou Surligner), puis des sections repliables : Affichage, Tags et propriétés, Groupes de couleurs, Vues enregistrées et Options avancées.',
+          '« ↺ Réinitialiser » efface la recherche et les filtres, sans supprimer les vues, les groupes ni les épingles.',
+        ],
+      },
+      {
         type: 'subtitle',
         text: 'Flèches et liens nommés',
       },
@@ -322,6 +372,24 @@ export const GUIDE_CHAPTERS: readonly GuideChapter[] = [
           'Déplacez et redimensionnez les cartes, faites un cadre de sélection pour en sélectionner plusieurs, utilisez le clic droit pour dupliquer, colorer ou supprimer, et utilisez Annuler / Rétablir ainsi que le bouton Tout afficher.',
         ],
       },
+      {
+        type: 'image',
+        src: 'canvas',
+        caption: 'Un canvas avec des listes, des cases à cocher, un groupe, des couleurs libres et l’aperçu d’un modèle 3D.',
+      },
+      {
+        type: 'subtitle',
+        text: 'Listes, replis et couleurs libres',
+      },
+      {
+        type: 'bullets',
+        items: [
+          'Dans une carte texte, les listes à puces, les listes numérotées et les cases à cocher s’affichent comme de vraies listes. Cliquez une case pour la cocher ou la décocher.',
+          'Un titre (#, ##, ###) ou un bloc <details> se replie avec le chevron : le contenu reste dans la carte, il est seulement masqué.',
+          'Le chevron d’un groupe replie le cadre et masque les cartes qu’il contient. Déplier restaure la taille précédente.',
+          'En plus des couleurs 1 à 6, le sélecteur de couleur et le champ hex permettent une couleur libre pour une carte, un groupe ou un lien.',
+        ],
+      },
     ],
   },
   {
@@ -368,6 +436,24 @@ export const GUIDE_CHAPTERS: readonly GuideChapter[] = [
           'Créez des cartes ou des plans d’architecture avec pièces aimantées bord à bord, plusieurs étages et ouvertures (portes, fenêtres).',
           'Épinglez vos notes du coffre directement sur la carte ; les notes issues de supertags au rôle « 🗺️ Cartographique » reprennent la couleur de leur supertag.',
           'Le panneau latéral des épingles peut être masqué pour profiter de toute la largeur de la carte, puis réaffiché via sa pastille.',
+        ],
+      },
+      {
+        type: 'image',
+        src: 'cartographie',
+        caption: 'Cartographie : épingles d’une note et d’un modèle 3D, avec la vignette du modèle dans la liste.',
+      },
+      {
+        type: 'image',
+        src: 'apercu-3d',
+        caption: 'Aperçu d’un fichier OBJ ouvert depuis l’explorateur : glisser pour tourner, molette ou pincer pour zoomer.',
+      },
+      {
+        type: 'bullets',
+        items: [
+          'Les fichiers 3D du coffre (DAE, FBX, OBJ, GLB, GLTF, STL) s’ouvrent depuis l’explorateur dans un aperçu interactif. Un DXF s’affiche en aperçu 2D.',
+          'Un modèle peut être épinglé sur une carte comme une note. La liste des épingles montre sa vignette, et la fiche permet d’ouvrir l’aperçu.',
+          'Si une texture relative est absente, l’aperçu reste affiché sans elle. Un fichier trop volumineux (40 Mo, 12 Mo sur mobile) affiche un message clair au lieu de bloquer l’application.',
         ],
       },
     ],
@@ -428,6 +514,24 @@ export const GUIDE_CHAPTERS: readonly GuideChapter[] = [
       },
       {
         type: 'subtitle',
+        text: 'Mises à jour',
+      },
+      {
+        type: 'paragraph',
+        text: 'Quand une nouvelle version est disponible, une notification reste affichée et propose « Oui » pour télécharger et installer, ou « Pas maintenant » pour la masquer jusqu’au prochain lancement. Sur desktop, la progression, une erreur ou la fin du téléchargement s’affichent dans cette notification.',
+      },
+      {
+        type: 'image',
+        src: 'mise-a-jour',
+        caption: 'Notification de mise à jour avec les boutons « Oui » et « Pas maintenant ».',
+      },
+      {
+        type: 'image',
+        src: 'parametres',
+        caption: 'Paramètres ▸ Personnalisation de l’UI : thème, couleurs et apparence du coffre actif.',
+      },
+      {
+        type: 'subtitle',
         text: '🛡️ Démarrage en mode sûr (Android)',
       },
       {
@@ -468,6 +572,8 @@ function chapterSearchBlob(chapter: GuideChapter): string {
     } else if (block.type === 'table') {
       parts.push(...block.headers);
       for (const row of block.rows) parts.push(...row);
+    } else if (block.type === 'image') {
+      parts.push(block.caption);
     }
   }
   return foldText(parts.join(' '));

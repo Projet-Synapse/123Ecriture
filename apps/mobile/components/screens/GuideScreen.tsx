@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,12 +11,41 @@ import {
 } from 'react-native';
 
 import type { Theme } from '../../theme';
+
+
 import {
   GUIDE_CHAPTERS,
   searchGuideChapters,
   type GuideBlock,
   type GuideChapter,
 } from '../../lib/guide/guideContent';
+
+
+function GuideFigure({ source, label }: { source: number; label: string }) {
+  const [width, setWidth] = useState(0);
+  return (
+    <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={{ width: '100%' }}>
+      <Image
+        source={source}
+        accessibilityLabel={label}
+        resizeMode="contain"
+        style={{ width: '100%', height: width > 0 ? Math.round(width * 759 / 1200) : 220 }}
+      />
+    </View>
+  );
+}
+
+const GUIDE_IMAGES = {
+  'explorateur-plus': require('../../assets/guide/explorateur-plus.webp'),
+  'editeur-note': require('../../assets/guide/editeur-note.webp'),
+  'vue-graphique': require('../../assets/guide/vue-graphique.webp'),
+  canvas: require('../../assets/guide/canvas.webp'),
+  cartographie: require('../../assets/guide/cartographie.webp'),
+  'apercu-3d': require('../../assets/guide/apercu-3d.webp'),
+  synchronisation: require('../../assets/guide/synchronisation.webp'),
+  'mise-a-jour': require('../../assets/guide/mise-a-jour.webp'),
+  parametres: require('../../assets/guide/parametres.webp'),
+} as const;
 
 // ✒️ 123ECRITURE — components/screens/GuideScreen.tsx — section « 📖 Guide »
 //////////////////////////////////////////////////////////////////////////////
@@ -102,6 +132,14 @@ export function GuideScreen({ theme }: Props) {
             {block.title}
           </Text>
           <Text style={[styles.calloutText, { color: theme.text }]}>{block.text}</Text>
+        </View>
+      );
+    }
+    if (block.type === 'image') {
+      return (
+        <View key={idx} style={[styles.figure, { borderColor: theme.border, backgroundColor: theme.surface }]}>
+          <GuideFigure source={GUIDE_IMAGES[block.src]} label={block.caption} />
+          <Text style={[styles.figureCaption, { color: theme.textMuted }]}>{block.caption}</Text>
         </View>
       );
     }
@@ -464,6 +502,24 @@ const styles = StyleSheet.create({
   },
   chapterSummary: {
     fontSize: 14,
+  },
+  figure: {
+    borderWidth: 1,
+    borderRadius: 10,
+    overflow: 'hidden',
+    marginTop: 8,
+    marginBottom: 8,
+  },
+  figureImage: {
+    width: '100%',
+    aspectRatio: 1200 / 759,
+    backgroundColor: '#f4f1ea',
+  },
+  figureCaption: {
+    fontSize: 12,
+    lineHeight: 17,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
   },
   blocks: {
     gap: 12,
