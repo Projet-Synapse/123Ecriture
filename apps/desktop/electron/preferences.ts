@@ -45,6 +45,12 @@ export const DEFAULT_PREFERENCES: Preferences = {
   canvasToolbarOrder: [
     { id: 'add-text', visible: true },
     { id: 'add-note', visible: true },
+    { id: 'add-media', visible: true },
+    { id: 'add-link', visible: true },
+    { id: 'add-group', visible: true },
+    { id: 'undo', visible: true },
+    { id: 'redo', visible: true },
+    { id: 'fit', visible: true },
   ],
   chartToolbarOrder: [
     { id: 'add-column', visible: true },
