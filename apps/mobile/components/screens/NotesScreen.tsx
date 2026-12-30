@@ -116,6 +116,7 @@ import type { AppearanceTokens } from '../../lib/theme/appearance';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import type { NotesActions } from '../AppShell';
 import { CanvasEditor } from '../editors/CanvasEditor';
+import { ModelViewer } from '../models/ModelViewer';
 import { CodeEditor } from '../editors/CodeEditor';
 import { ChartEditor } from '../editors/ChartEditor';
 import { EditorToolbar } from '../editors/EditorToolbar';
@@ -1325,7 +1326,7 @@ export function NotesScreen({
           }
         }
         const leftRelPath = activeNoteRef.current?.relPath ?? null;
-        let text = await vault.readNote(node.relPath);
+        let text = node.kind === 'model' ? '' : await vault.readNote(node.relPath);
         // Propriétés dynamiques « à l'ouverture » : recalculées et écrites
         // seulement si une valeur change (pas d'écriture ni de conflit de
         // synchro inutiles). Échec → la note s'ouvre telle quelle.
@@ -4535,7 +4536,11 @@ export function NotesScreen({
 
             <View style={styles.editorMainRow}>
               <View style={styles.noteContent}>
-                {activeNote.kind === 'canvas' ? (
+                {activeNote.kind === 'model' ? (
+                  <View style={styles.editorBody}>
+                    <ModelViewer key={activeNote.relPath} relPath={activeNote.relPath} />
+                  </View>
+                ) : activeNote.kind === 'canvas' ? (
                   // Mobile aussi (v. CanvasEditor : affichage complet,
                   // panoramique au doigt, zoom/recadrage aux boutons).
                   <View style={styles.editorBody}>

@@ -83,6 +83,13 @@ const EXTENSION_TO_KIND: Record<string, VaultEntryKind> = {
   '.canvas': 'canvas',
   '.chart': 'chart',
   '.excalidraw': 'excalidraw',
+  '.dae': 'model',
+  '.fbx': 'model',
+  '.obj': 'model',
+  '.glb': 'model',
+  '.gltf': 'model',
+  '.stl': 'model',
+  '.dxf': 'model',
   ...Object.fromEntries(CODE_FILE_EXTENSIONS.map((extension) => [extension, 'code' as const])),
 };
 
@@ -95,6 +102,7 @@ const KIND_TO_EXTENSION: Record<VaultEntryKind, string> = {
   // nom — le flux normal fournit le nom AVEC l'extension choisie (port du
   // handler desktop, voir vault.ts create-note).
   code: '.js',
+  model: '.glb',
 };
 
 
@@ -356,6 +364,7 @@ export const webVaultAdapter = {
   },
 
   writeNote: async (relPath: string, content: string): Promise<void> => {
+    if (/\.(dae|fbx|obj|glb|gltf|stl|dxf)$/i.test(relPath)) throw new Error('Un fichier 3D ne peut pas être réécrit comme du texte.');
     const root = await requireActiveRoot();
     await writeFileText(root, relPath, content);
   },

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 
 import { isImageFile } from '../../lib/files/imageFormats';
+import { isModelFile } from '../../lib/models/modelFormats';
+import { ModelViewer } from '../models/ModelViewer';
 import { mapsStore, newMapId, useMaps } from '../../lib/maps';
 import { gridOf, lassoPolygon, parseRoomName, PLAN_SIZES, ROOM_SHAPES, roomFontSize, roomShapeFromCorners, snapOn, snapPoint, snapToGrid, snapRelative, snapRoomToNeighbors, visualCenter, roomSnapThreshold, type RoomShape , doorSwingPath, nearestEdge, openingGeom, OPENING_TYPES, remapOpeningsOnInsert, remapOpeningsOnRemove, type OpeningType } from '../../lib/maps/mapPlan';
 import { addFloor, countOnFloor, floorBelow, floorOf, moveFloor, onFloor, removeFloor, renameFloor } from '../../lib/maps/mapFloors';
@@ -124,6 +126,7 @@ function flattenNotes(tree: readonly VaultTreeNode[], out: { relPath: string; na
   for (const n of tree) {
     if (n.type === 'folder') flattenNotes(n.children, out, images);
     else if (n.kind === 'markdown') out.push({ relPath: n.relPath, name: n.name.replace(/\.(md|mdx|markdown)$/i, '') });
+    else if (n.kind === 'model') out.push({ relPath: n.relPath, name: n.name });
     else if (images && isImageFile(n.relPath)) images.add(n.relPath);
   }
   return out;
@@ -898,7 +901,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
             {pins.map((p) => (
               <View key={p.id} style={styles.pinRow}>
                 <Pressable style={styles.flex1} onPress={() => (p.missing ? setCardId(p.id) : onOpenNote(p.note))} accessibilityLabel={'Ouvrir ' + p.title}>
-                  <Text numberOfLines={1} style={{ color: p.missing ? theme.textMuted : theme.text, fontSize: 12 }}><Text style={{ color: p.color }}>{p.icon ?? '●'}</Text> {p.missing ? '⚠ ' : ''}{p.title}</Text>
+                  {isModelFile(p.note) ? <View style={{ width: 36, height: 36, borderRadius: 4, overflow: 'hidden' }}><ModelViewer relPath={p.note} thumbnail /></View> : null}<Text numberOfLines={1} style={{ color: p.missing ? theme.textMuted : theme.text, fontSize: 12 }}><Text style={{ color: p.color }}>{isModelFile(p.note) ? '🧊' : (p.icon ?? '●')}</Text> {p.missing ? '⚠ ' : ''}{p.title}</Text>
                 </Pressable>
                 <Pressable onPress={() => { setCardId(p.id); setStyling(true); }} accessibilityLabel={'Apparence de ' + p.title}>
                   <Text style={{ color: theme.textMuted, fontSize: 12 }}>🎨</Text>
@@ -927,9 +930,13 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
         <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <Text style={{ color: theme.text, fontWeight: '700' }} numberOfLines={2}>{card.icon ?? '📍'} {card.title}</Text>
           {card.tagId && specById.get(card.tagId) && <Text style={{ color: theme.textMuted, fontSize: 12 }}>{specById.get(card.tagId)?.icon ?? ''} #{specById.get(card.tagId)?.name}</Text>}
-          {card.missing ? <Text style={{ color: theme.danger, fontSize: 12 }}>Note introuvable : {card.note}</Text> : <Text style={{ color: theme.text, fontSize: 12 }} numberOfLines={styling ? 2 : 5}>{(cardExcerpt ?? '…') || '(note vide)'}</Text>}
+          {isModelFile(card.note) ? (
+            <View style={{ height: 160, borderRadius: 6, overflow: 'hidden' }}>
+              <ModelViewer relPath={card.note} />
+            </View>
+          ) : card.missing ? <Text style={{ color: theme.danger, fontSize: 12 }}>Note introuvable : {card.note}</Text> : <Text style={{ color: theme.text, fontSize: 12 }} numberOfLines={styling ? 2 : 5}>{(cardExcerpt ?? '…') || '(note vide)'}</Text>}
           <View style={styles.cardRow}>
-            {!card.missing && <Pressable onPress={() => { onOpenNote(card.note); setCardId(null); }} style={[styles.btn, { borderColor: theme.accent }]} accessibilityLabel="Ouvrir la note"><Text style={{ color: theme.accent, fontSize: 12 }}>Ouvrir</Text></Pressable>}
+            {!card.missing && <Pressable onPress={() => { onOpenNote(card.note); setCardId(null); }} style={[styles.btn, { borderColor: theme.accent }]} accessibilityLabel={isModelFile(card.note) ? 'Ouvrir le modèle 3D' : 'Ouvrir la note'}><Text style={{ color: theme.accent, fontSize: 12 }}>{isModelFile(card.note) ? 'Ouvrir le modèle' : 'Ouvrir'}</Text></Pressable>}
             <Pressable onPress={() => setStyling((x) => !x)} style={[styles.btn, { borderColor: styling ? theme.accent : theme.border, backgroundColor: styling ? theme.accent + '22' : 'transparent' }]} accessibilityLabel="Modifier l’épingle"><Text style={{ color: theme.text, fontSize: 12 }}>✎ Modifier</Text></Pressable>
             <Pressable onPress={() => { run((f) => removePin(f, mapId, card.id, now())); setCardId(null); }} style={btn} accessibilityLabel="Supprimer l’épingle"><Text style={{ color: theme.danger, fontSize: 12 }}>Supprimer</Text></Pressable>
             <Pressable onPress={() => setCardId(null)} style={btn} accessibilityLabel="Fermer la fiche"><Text style={{ color: theme.textMuted, fontSize: 12 }}>Fermer</Text></Pressable>
@@ -1145,7 +1152,7 @@ function NotePicker({ theme, notes, onPick, onClose }: { theme: Theme; notes: { 
   }, [notes, q]);
   const exact = notes.some((n) => n.name.toLowerCase() === q);
   return (
-    <Picker theme={theme} title="Lier l’épingle à une note" query={query} setQuery={setQuery} placeholder="Nom de la note…" onClose={onClose}>
+    <Picker theme={theme} title="Lier l’épingle à une note" query={query} setQuery={setQuery} placeholder="Nom de la note ou du modèle 3D…" onClose={onClose}>
       {q && !exact && (
         <Pressable onPress={() => onPick(null, query.trim())} style={styles.row}>
           <Text style={{ color: theme.accent }}>＋ Créer la note « {query.trim()} »</Text>
@@ -1153,7 +1160,7 @@ function NotePicker({ theme, notes, onPick, onClose }: { theme: Theme; notes: { 
       )}
       {shown.map((n) => (
         <Pressable key={n.relPath} onPress={() => onPick(n.relPath)} style={styles.row}>
-          <Text numberOfLines={1} style={{ color: theme.text, fontSize: 13 }}>📝 {n.name} <Text style={{ color: theme.textMuted, fontSize: 11 }}>{n.relPath}</Text></Text>
+          <Text numberOfLines={1} style={{ color: theme.text, fontSize: 13 }}>{isModelFile(n.relPath) ? '🧊' : '📝'} {n.name} <Text style={{ color: theme.textMuted, fontSize: 11 }}>{n.relPath}</Text></Text>
         </Pressable>
       ))}
     </Picker>

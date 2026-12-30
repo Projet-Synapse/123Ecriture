@@ -94,6 +94,7 @@ function kindRankOf(kind: SearchResultKind): number {
     case 'chart':
     case 'excalidraw':
     case 'code':
+    case 'model':
       return 0;
   }
 }

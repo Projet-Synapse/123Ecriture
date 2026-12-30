@@ -202,6 +202,8 @@ export const SYNC_ATTACHMENT_EXTENSIONS = [
   ...IMAGE_EXTENSIONS,
   '.pdf', '.txt', '.csv',
   '.mp3', '.wav', '.ogg', '.m4a', '.mp4', '.webm',
+  // Modèles 3D (aperçu cartographie) : synchronisés comme pièces jointes binaires.
+  '.dae', '.fbx', '.obj', '.glb', '.gltf', '.stl', '.dxf',
 ];
 
 function resolveIndexed(relPath: string): IndexEntry {
@@ -327,6 +329,7 @@ export function extensionKind(name: string): VaultEntryKind | null {
   if (lower.endsWith('.canvas')) return 'canvas';
   if (lower.endsWith('.chart')) return 'chart';
   if (lower.endsWith('.excalidraw')) return 'excalidraw';
+  if (/\.(dae|fbx|obj|glb|gltf|stl|dxf)$/.test(lower)) return 'model';
   // Fichiers code (.py/.ts/.js/…) — même liste que le desktop/web (source
   // de vérité unique : lib/codeLanguages.ts).
   if (CODE_FILE_EXTENSIONS.some((extension) => lower.endsWith(extension))) return 'code';
@@ -341,6 +344,7 @@ export const KNOWN_CONTENT_EXTS = [
   '.chart',
   '.excalidraw',
   '.base',
+  '.dae', '.fbx', '.obj', '.glb', '.gltf', '.stl', '.dxf',
   ...CODE_FILE_EXTENSIONS,
 ];
 
@@ -643,6 +647,7 @@ export const EXTENSION_FOR_KIND: Record<VaultEntryKind, string> = {
   canvas: '.canvas',
   chart: '.chart',
   excalidraw: '.excalidraw',
+  model: '.glb',
   // Extension de RETENU — le flux normal fournit le nom AVEC l'extension
   // choisie (`Sans titre.py`, reconnue via KNOWN_CONTENT_EXTS ci-dessus),
   // port du handler desktop (vault.ts create-note).
@@ -658,6 +663,7 @@ const MIME_FOR_KIND: Record<VaultEntryKind, string> = {
   chart: 'application/octet-stream',
   excalidraw: 'application/octet-stream',
   code: 'application/octet-stream',
+  model: 'application/octet-stream',
 };
 
 // Même règle de limite de mot que TAG_PATTERN dans
@@ -974,6 +980,7 @@ export const nativeVaultAdapter: VaultBridge = {
   },
 
   writeNote: async (relPath, content) => {
+    if (/\.(dae|fbx|obj|glb|gltf|stl|dxf)$/i.test(relPath)) throw new Error('Un fichier 3D ne peut pas être réécrit comme du texte.');
     const rootUriPourRepli = await getActiveVaultRootUri().catch(() => null);
     const direct = rootUriPourRepli ? cheminDirect(rootUriPourRepli, relPath) : null;
     const dossierDirect = direct ? direct.slice(0, direct.lastIndexOf('/')) : null;

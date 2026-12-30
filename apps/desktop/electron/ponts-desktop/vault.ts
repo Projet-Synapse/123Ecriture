@@ -170,6 +170,7 @@ export function registerVaultHandlers(getWindow: GetWindow): void {
   //////// 7. Handlers IPC — création/écriture /////////////////////////////
 
   ipcMain.handle('vault:write-note', async (_event, relPath: string, content: string) => {
+    if (/\.(dae|fbx|obj|glb|gltf|stl|dxf)$/i.test(relPath)) throw new Error('Un fichier 3D ne peut pas être réécrit comme du texte.');
     const vaultPath = getVaultPath();
     if (!vaultPath) throw new Error('Aucun vault sélectionné');
     const fullPath = resolveInVault(vaultPath, relPath);
