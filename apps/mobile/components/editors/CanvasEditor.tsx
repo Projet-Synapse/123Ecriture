@@ -191,10 +191,20 @@ function renderSimpleMarkdown(text: string, textColor: string, mutedColor: strin
           );
         }
         if (/^[-*]\s+/.test(line)) {
+          const content = line.replace(/^[-*]\s+/, '');
+          const bParts = content.split(/(\*\*[^*]+\*\*)/g);
           return (
             <Text key={i} style={{ color: textColor, fontSize: 13, lineHeight: 18 }}>
               <Text style={{ color: accentColor, fontWeight: '700' }}>• </Text>
-              {line.replace(/^[-*]\s+/, '')}
+              {bParts.map((part, pIdx) =>
+                part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
+                  <Text key={pIdx} style={{ fontWeight: '700' }}>
+                    {part.slice(2, -2)}
+                  </Text>
+                ) : (
+                  part
+                ),
+              )}
             </Text>
           );
         }
