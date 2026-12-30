@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, Text, TextInput, View } from 'react-native';
 
 import {
   addFilterProperty,
@@ -24,6 +24,8 @@ import type { Theme } from '../../../theme';
 //////////////////////////////////////////////////////////////////////////////
 
 const SHOWN = 24;
+// Panneau simplifié (30/12/2026) : quelques tags seulement au départ.
+const COMPACT_SHOWN = 6;
 
 function Chip({ label, active, onPress, theme, a11y }: { label: string; active: boolean; onPress: () => void; theme: Theme; a11y: string }) {
   return (
@@ -52,6 +54,8 @@ export function GraphFilterEditor({
   matching,
   onChange,
   theme,
+  hideTitle = false,
+  compact = false,
 }: {
   filter: GraphFilter | undefined;
   index: FacetIndex;
@@ -59,12 +63,20 @@ export function GraphFilterEditor({
   matching: number;
   onChange: (filter: GraphFilter | undefined) => void;
   theme: Theme;
+  // Titre masqué quand un en-tête de section le porte déjà.
+  hideTitle?: boolean;
+  // Quelques tags au départ + recherche parmi les tags.
+  compact?: boolean;
 }) {
+  const [tagQuery, setTagQuery] = useState('');
   const [allTags, setAllTags] = useState(false);
   const [addingProp, setAddingProp] = useState(false);
   const selectedTags = new Set(filter?.tags ?? []);
   // Les tags choisis restent visibles même s'ils sortent du haut de la liste.
-  const tagList = allTags ? index.tags : index.tags.filter((t, i) => i < SHOWN || selectedTags.has(t.name));
+  const shown = compact ? COMPACT_SHOWN : SHOWN;
+  const tagNeedle = tagQuery.trim().toLowerCase().replace(/^#/, '');
+  const matchingTags = tagNeedle ? index.tags.filter((t) => t.name.toLowerCase().includes(tagNeedle)) : index.tags;
+  const tagList = allTags || tagNeedle ? matchingTags : matchingTags.filter((t, i) => i < shown || selectedTags.has(t.name));
   const usedKeys = new Set((filter?.props ?? []).map((p) => p.key.toLowerCase()));
   const active = isFilterActive(filter);
   const muted = { color: theme.textMuted, fontSize: 11 } as const;
@@ -72,7 +84,7 @@ export function GraphFilterEditor({
   return (
     <View style={{ gap: 8 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Tags et propriétés</Text>
+        {hideTitle ? <View /> : <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Tags et propriétés</Text>}
         {active && (
           <Pressable onPress={() => onChange(undefined)} accessibilityRole="button" hitSlop={6}>
             <Text style={{ color: theme.accent, fontSize: 12 }}>Effacer</Text>
@@ -82,6 +94,16 @@ export function GraphFilterEditor({
       {active && <Text style={muted}>{matching} nœud{matching > 1 ? 's' : ''} correspondent.</Text>}
 
       <Text style={muted}>Tags</Text>
+      {compact && index.tags.length > COMPACT_SHOWN && (
+        <TextInput
+          value={tagQuery}
+          onChangeText={setTagQuery}
+          placeholder="Chercher un tag…"
+          placeholderTextColor={theme.textMuted}
+          accessibilityLabel="Chercher un tag"
+          style={{ borderWidth: 1, borderRadius: 8, paddingVertical: 4, paddingHorizontal: 8, fontSize: 12, color: theme.text, borderColor: theme.border }}
+        />
+      )}
       {index.tags.length === 0 ? (
         <Text style={muted}>Aucun tag trouvé dans les notes lues.</Text>
       ) : (
@@ -96,8 +118,15 @@ export function GraphFilterEditor({
               a11y={`Tag ${t.name}`}
             />
           ))}
-          {index.tags.length > SHOWN && (
-            <Chip label={allTags ? 'Moins' : `+ ${index.tags.length - SHOWN}`} active={false} onPress={() => setAllTags((v) => !v)} theme={theme} a11y="Afficher tous les tags" />
+          {tagNeedle && matchingTags.length === 0 && <Text style={muted}>Aucun tag ne correspond.</Text>}
+          {!tagNeedle && index.tags.length > shown && (
+            <Chip
+              label={allTags ? 'Moins' : compact ? `Voir tout (${index.tags.length})` : `+ ${index.tags.length - SHOWN}`}
+              active={false}
+              onPress={() => setAllTags((v) => !v)}
+              theme={theme}
+              a11y="Afficher tous les tags"
+            />
           )}
         </View>
       )}

@@ -434,6 +434,7 @@ export function GraphGroupsEditor({
   folders = [],
   onChange,
   theme,
+  hideTitle = false,
 }: {
   groups: GraphGroup[];
   // Nœuds dont le groupe de même rang est le premier gagnant.
@@ -444,10 +445,12 @@ export function GraphGroupsEditor({
   folders?: readonly FolderSuggestion[];
   onChange: (groups: GraphGroup[]) => void;
   theme: Theme;
+  // Titre masqué quand un en-tête de section le porte déjà.
+  hideTitle?: boolean;
 }) {
   return (
     <View style={{ gap: 10 }}>
-      <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Groupes</Text>
+      {!hideTitle && <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>Groupes</Text>}
       {groups.length === 0 && (
         <Text style={{ color: theme.textMuted, fontSize: 12 }}>
           Colore les fichiers qui correspondent à une requête (path:, file:, tag:, [propriété]…). Le premier groupe qui correspond l’emporte.

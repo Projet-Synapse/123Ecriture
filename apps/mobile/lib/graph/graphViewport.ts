@@ -106,3 +106,28 @@ export function screenToWorld(point: Point, m: ViewMapping): Point {
   if (!Number.isFinite(m.scale) || m.scale <= 0) return { x: point.x, y: point.y };
   return { x: (point.x - ORIGIN.x - m.pan.x) / m.scale + m.minX, y: (point.y - ORIGIN.y - m.pan.y) / m.scale + m.minY };
 }
+
+// TAILLE DES NŒUDS ET DES NOMS SELON LE ZOOM (30/12/2026).
+// Avant, le rayon des nœuds et la taille des noms étaient fixes en pixels
+// d'écran : pendant la molette, la transformation CSS provisoire les
+// agrandissait avec le reste, puis le redessin (140 ms après) les ramenait
+// à leur taille fixe — « le nœud et son nom deviennent petits tout seuls ».
+// Désormais ils suivent le zoom, comme dans Obsidian : facteur = zoom
+// (1 à 100 %), borné pour rester lisible très dézoomé et ne pas devenir
+// énorme très zoomé. Le facteur ne dépend QUE du zoom : la transformation
+// provisoire (k = zoom1/zoom0) donne donc exactement la taille finale.
+export const MIN_NODE_ZOOM_FACTOR = 0.5;
+export const MAX_NODE_ZOOM_FACTOR = 4;
+
+export function nodeZoomFactor(zoom: number): number {
+  if (!Number.isFinite(zoom) || zoom <= 0) return 1;
+  return Math.min(MAX_NODE_ZOOM_FACTOR, Math.max(MIN_NODE_ZOOM_FACTOR, zoom));
+}
+
+// Apparence d'un nœud mise à l'échelle du zoom (rayon et contour).
+export function scaleNodeLook<T extends { r: number; strokeWidth?: number }>(look: T, factor: number): T {
+  if (factor === 1) return look;
+  const out: T = { ...look, r: look.r * factor };
+  if (typeof look.strokeWidth === 'number') out.strokeWidth = look.strokeWidth * factor;
+  return out;
+}
