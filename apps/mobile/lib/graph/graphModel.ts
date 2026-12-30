@@ -377,7 +377,72 @@ export function forceStep(
     const push = enforceGroupBubbles(nodes, activeGroupForce, cooling);
     if (push > maxMove) maxMove = push;
   }
+  if (nodes.length >= STACK_SEPARATION_MIN_NODES) {
+    const push = separateStackedNodes(nodes, cooling);
+    if (push > maxMove) maxMove = push;
+  }
   return maxMove;
+}
+
+// Gros graphes (300 nœuds et plus) : les nœuds très liés finissaient empilés
+// au même endroit (répulsion bornée à dist = 1, déplacement borné à 10, et
+// direction nulle quand deux nœuds sont exactement superposés). Une passe de
+// séparation par grille spatiale (O(n) en pratique) écarte les paires plus
+// proches que STACK_MIN_DISTANCE. Deux nœuds exactement superposés partent
+// dans une direction déterministe (indices), donc reproductible.
+export const STACK_SEPARATION_MIN_NODES = 300;
+export const STACK_MIN_DISTANCE = 14;
+
+export function separateStackedNodes(nodes: GraphNode[], cooling: number): number {
+  const cell = STACK_MIN_DISTANCE;
+  const grid = new Map<number, number[]>();
+  const key = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
+  for (let i = 0; i < nodes.length; i++) {
+    const k = key(Math.floor(nodes[i].x / cell), Math.floor(nodes[i].y / cell));
+    const list = grid.get(k);
+    if (list) list.push(i);
+    else grid.set(k, [i]);
+  }
+  const strength = 0.5 * Math.max(0.2, cooling);
+  let maxPush = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    const a = nodes[i];
+    const cx = Math.floor(a.x / cell);
+    const cy = Math.floor(a.y / cell);
+    for (let gx = cx - 1; gx <= cx + 1; gx++) {
+      for (let gy = cy - 1; gy <= cy + 1; gy++) {
+        const list = grid.get(key(gx, gy));
+        if (!list) continue;
+        for (const j of list) {
+          if (j <= i) continue;
+          const b = nodes[j];
+          let dx = b.x - a.x;
+          let dy = b.y - a.y;
+          let dist = Math.hypot(dx, dy);
+          if (dist >= STACK_MIN_DISTANCE) continue;
+          if (dist < 1e-6) {
+            const angle = ((i * 7919 + j * 104729) % 360) * (Math.PI / 180);
+            dx = Math.cos(angle);
+            dy = Math.sin(angle);
+            dist = 1;
+          }
+          const push = ((STACK_MIN_DISTANCE - Math.min(dist, STACK_MIN_DISTANCE)) * strength) / 2;
+          const ux = dx / dist;
+          const uy = dy / dist;
+          if (!a.pinned) {
+            a.x -= ux * push;
+            a.y -= uy * push;
+          }
+          if (!b.pinned) {
+            b.x += ux * push;
+            b.y += uy * push;
+          }
+          if (push > maxPush) maxPush = push;
+        }
+      }
+    }
+  }
+  return maxPush;
 }
 
 // Layout complet d'un coup (tests, petits graphes).
