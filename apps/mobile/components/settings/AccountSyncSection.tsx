@@ -65,7 +65,7 @@ import { needsMergeDialog } from '../../lib/sync/linkGate';
 
 //////// 1. AccountSyncSection — les états et les handlers ////////////////////////////////
 
-export function AccountSyncSection() {
+export function AccountSyncSection({ part = 'account' }: { part?: 'account' | 'vaults' } = {}) {
   const { theme, preferences, setAutoSyncEnabled } = usePreferences();
   const auth = useAuth();
   const {
@@ -555,7 +555,7 @@ export function AccountSyncSection() {
 
   return (
     <View style={styles.stack}>
-      {auth.available && (
+      {part === 'account' && auth.available && (
         <View style={[s.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <Text style={[s.cardTitle, { color: theme.text }]}>Compte</Text>
           {auth.loading ? (
@@ -571,6 +571,12 @@ export function AccountSyncSection() {
               <Pressable onPress={() => void auth.signOut()} style={[s.button, { backgroundColor: theme.accent }]}>
                 <Text style={s.buttonText}>Se déconnecter</Text>
               </Pressable>
+              <Pressable onPress={() => void auth.signOut()} style={[s.button, { backgroundColor: theme.accent }]}>
+                <Text style={s.buttonText}>Changer de compte</Text>
+              </Pressable>
+              <Text style={[s.cardValue, { color: theme.textMuted }]}>
+                Changer de compte vous déconnecte, puis vous connectez l’autre compte. Les coffres liés au compte précédent restent sur cet appareil, sans être synchronisés avec le nouveau compte.
+              </Text>
             </>
           ) : (
             <>
@@ -634,6 +640,8 @@ export function AccountSyncSection() {
         </View>
       )}
 
+      {part === 'vaults' && (
+      <>
       {/* Coffres distants — ce que le COMPTE possède dans le cloud, quel que
           soit l'appareil (modèle inspiré d'Obsidian Sync : le coffre distant
           est l'objet central, on s'y connecte, il ne « disparaît » pas avec
@@ -1210,6 +1218,8 @@ export function AccountSyncSection() {
           onCancel={() => setConfirmDisconnectVault(null)}
           onSettled={() => setConfirmDisconnectVault(null)}
         />
+      )}
+      </>
       )}
     </View>
   );

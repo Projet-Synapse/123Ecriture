@@ -35,8 +35,8 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
   // Les VRAIS paramètres de synchronisation (types, coffres, dossiers vides,
   // Wi-Fi) + la bascule entre coffres.
   { id: 'coffres', label: 'Synchronisation', icon: '🔄' },
-  { id: 'account', label: 'Compte et synchronisation', icon: '👤' },
-  { id: 'journal', label: 'Journal de synchronisation', icon: '🔄' },
+  { id: 'account', label: 'Gestion du compte', icon: '👤' },
+  { id: 'journal', label: 'Corbeille', icon: '🗑️' },
   { id: 'files', label: 'Gestion des fichiers et des liens', icon: '🗂️' },
   { id: 'templates', label: 'Templates', icon: '🧩' },
   { id: 'formatting', label: 'Formatage', icon: '✨' },

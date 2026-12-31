@@ -9,6 +9,7 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import { useAuth } from './AuthContext';
 import { partitionWatchEvents } from './ownWrites';
 import { appendJournalEntries, runSync as runSyncEngine, SYNC_JOURNAL_READ_PATH } from './syncEngine';
+import { hydrateAccountVaultOwners, isOtherAccountVault, recordAccount } from './accountVaultOwners';
 import { loadPendingReview, type PendingReview } from './pendingReview';
 import { derivePause, deriveWarning, lastLoggedPause, pauseTransitionEntries, type SyncPause } from './syncPause';
 import type { SyncJournalEntry } from './journal';
@@ -146,7 +147,7 @@ function summarizeSuccess(summary: SyncSummary): string {
 export function SyncStatusProvider({ children }: { children: ReactNode }) {
   const { safeMode } = useSafeMode();
   const auth = useAuth();
-  const { activeVault } = useVaults();
+  const { activeVault, vaults } = useVaults();
   const { preferences, reloadVaultAppearance, reloadVaultPreferences } = usePreferences();
 
   const [status, setStatus] = useState<SyncStatus>('idle');
@@ -160,7 +161,25 @@ export function SyncStatusProvider({ children }: { children: ReactNode }) {
 
   const userId = auth.user?.id ?? null;
   const remoteVaultId = activeVault?.cloudLinked ? activeVault.remoteVaultId : null;
-  const cloudSyncConfigured = Boolean(userId && remoteVaultId);
+  const [ownersTick, setOwnersTick] = useState(0);
+  const ownersReadyRef = useRef(false);
+  useEffect(() => {
+    let cancelled = false;
+    void hydrateAccountVaultOwners().then(() => {
+      if (cancelled || !userId) return;
+      recordAccount(
+        userId,
+        vaults.filter((v) => v.cloudLinked && v.remoteVaultId).map((v) => v.id),
+      );
+      ownersReadyRef.current = true;
+      setOwnersTick((n) => n + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, vaults]);
+  const otherAccountVault = ownersTick >= 0 && isOtherAccountVault(activeVault?.id ?? null, userId);
+  const cloudSyncConfigured = Boolean(userId && remoteVaultId) && !otherAccountVault;
 
   // ÉTAT « EN PAUSE » (syncPause.ts) : ses sources sont suivies ICI, en
   // direct, pour que l'indicateur le dise AVANT qu'un cycle ne soit tenté.
@@ -239,10 +258,10 @@ export function SyncStatusProvider({ children }: { children: ReactNode }) {
   // closure ; sans ref, runSync lirait l'ANCIEN coffre actif (celui d'avant
   // la connexion) et ne synchroniserait pas le coffre récupéré. Mis à jour
   // en effet (pas pendant le rendu) pour rester correct en rendu concurrent.
-  const latestRef = useRef({ userId, remoteVaultId });
+  const latestRef = useRef<{ userId: string | null; remoteVaultId: string | null; localVaultId: string | null }>({ userId, remoteVaultId, localVaultId: activeVault?.id ?? null });
   useEffect(() => {
-    latestRef.current = { userId, remoteVaultId };
-  }, [userId, remoteVaultId]);
+    latestRef.current = { userId, remoteVaultId, localVaultId: activeVault?.id ?? null };
+  }, [userId, remoteVaultId, activeVault?.id]);
 
   // Déclencheur du cycle pour le journal (« manuel », « automatique (60 s) »,
   // « surveillance du dossier », « retour à l'app »…) — passé au moteur via
@@ -261,6 +280,9 @@ export function SyncStatusProvider({ children }: { children: ReactNode }) {
     if (trigger) triggerRef.current = trigger;
     const { userId: currentUserId, remoteVaultId: currentRemoteVaultId } = latestRef.current;
     if (!currentUserId || !currentRemoteVaultId) return;
+    // Coffre lié à un AUTRE compte (changement de compte) : aucune synchro,
+    // ni auto ni manuelle. Les fichiers locaux restent intacts.
+    if (!ownersReadyRef.current || isOtherAccountVault(latestRef.current.localVaultId, currentUserId)) return;
     // Cycle DÉJÀ en cours : l'appelant (bouton manuel) attend CE cycle au
     // lieu de recevoir une promesse résolue sans rien (spinner orphelin).
     if (syncingRef.current) {
