@@ -361,6 +361,7 @@ export interface Preferences {
   hiddenSidebarItems?: string[];
   settingsSectionOrder?: string[];
   hiddenSettingsSections?: string[];
+  shortcutOverrides?: Record<string, string>;
 }
 
 // Miroir de AppearanceProfile (apps/mobile/lib/appearance.ts).

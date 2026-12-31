@@ -23,6 +23,7 @@ import { SafeModeBanner } from './components/SafeModeBanner';
 import { ToastHost } from './components/ToastHost';
 import { UpdateGate } from './components/UpdateGate';
 import { UpdatePrompt } from './components/UpdatePrompt';
+import { WhatsNewBanner } from './components/WhatsNewBanner';
 import { VaultLinkIndexLoader } from './components/vault/VaultLinkIndexLoader';
 import { VaultTreeLoader } from './components/vault/VaultTreeLoader';
 import { SafeModeProvider } from './lib/startup/SafeModeContext';
@@ -363,6 +364,7 @@ function Root() {
       {/* Bulles de notification, par-dessus toute l'app (lib/notify). */}
       <ToastHost />
       <UpdatePrompt />
+      <WhatsNewBanner />
       <StatusBar style="auto" />
     </View>
   );

@@ -758,6 +758,7 @@ declare global {
     hiddenSidebarItems?: string[];
     settingsSectionOrder?: string[];
     hiddenSettingsSections?: string[];
+    shortcutOverrides?: Record<string, string>;
   }
 
   interface SidebarPanelLayout {

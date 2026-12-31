@@ -10,6 +10,7 @@ import {
   type UpdatePromptPhase,
 } from '../lib/updater/updatePromptCore';
 import { usePreferences } from '../preferences/PreferencesContext';
+import { loadReleaseNotes, normalizeVersion, summarizeRelease, type ReleaseNoteEntry } from '../lib/changelog/releaseNotes';
 
 // ✒️ 123ECRITURE — components/UpdatePrompt.tsx — notification de mise à jour persistante
 //////////////////////////////////////////////////////////////////////////////
@@ -34,6 +35,13 @@ export function UpdatePrompt() {
   const phaseRef = useRef<UpdatePromptPhase | null>(null);
   const acceptedRef = useRef(false);
   const versionRef = useRef<string | null>(null);
+  const [notes, setNotes] = useState<ReleaseNoteEntry[]>([]);
+  const [showNotes, setShowNotes] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void loadReleaseNotes().then((result) => { if (!cancelled) setNotes(result.entries); });
+    return () => { cancelled = true; };
+  }, []);
 
   const setPhaseBoth = useCallback((next: UpdatePromptPhase | null) => {
     phaseRef.current = next;
@@ -181,6 +189,24 @@ export function UpdatePrompt() {
         ) : view.busy ? (
           <View style={[styles.track, { backgroundColor: theme.border }]}>
             <View style={[styles.fill, { width: '35%', backgroundColor: theme.accent, opacity: 0.6 }]} />
+          </View>
+        ) : null}
+        {phase.kind === 'offer' ? (
+          <View style={{ marginTop: 6, gap: 2 }}>
+            {summarizeRelease(notes.find((entry) => entry.version === normalizeVersion(phase.version))).map((item) => (
+              <Text key={item} style={[styles.detail, { color: theme.textMuted }]} numberOfLines={showNotes ? undefined : 2}>• {item}</Text>
+            ))}
+            <Pressable onPress={() => setShowNotes((value) => !value)} accessibilityRole="button" accessibilityLabel="Voir les nouveautés">
+              <Text style={{ color: theme.accent, fontWeight: '600' }}>{showNotes ? 'Masquer les nouveautés' : 'Voir les nouveautés'}</Text>
+            </Pressable>
+            {showNotes ? notes.slice(0, 3).map((entry) => (
+              <View key={entry.version}>
+                <Text style={{ color: theme.text, fontWeight: '600' }}>Version {entry.version}</Text>
+                {entry.sections.flatMap((section) => section.items).map((item) => (
+                  <Text key={item} style={[styles.detail, { color: theme.textMuted }]}>• {item}</Text>
+                ))}
+              </View>
+            )) : null}
           </View>
         ) : null}
         <View style={styles.buttons}>

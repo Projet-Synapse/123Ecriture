@@ -2,11 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, Text, View } from 'react-native';
 
 import {
-  NOTES_TOOLBAR_ACTIONS,
-  NOTES_TOOLBAR_DESCRIPTIONS,
-  NOTES_TOOLBAR_SHORTCUT_LABELS,
-} from '../../lib/editor/notesToolbarActions';
-import {
   fetchLatestRelease,
   installedAppVersion,
   installedBuildNumber,
@@ -16,6 +11,7 @@ import {
 } from '../../lib/updaterAndroid';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { SettingsToggle } from './SettingsToggle';
+import { ReleaseNotesCard } from './ReleaseNotesCard';
 import { settingsStyles as s } from './settingsStyles';
 
 // ✒️ 123ECRITURE — components/settings/AboutSection.tsx — la carte « À propos »
@@ -179,46 +175,6 @@ export function AboutSection() {
     }
   }, [updater]);
 
-  // Raccourcis clavier (Ctrl sur Windows/Linux, Cmd sur macOS) —
-  // génération depuis les REGISTRES réels plutôt qu'une liste codée en
-  // dur : une liste locale dérive dès qu'un raccourci change (elle
-  // décrivait Ctrl+K "Recherche globale" alors qu'il ouvre la palette de
-  // commandes, et ignorait tout le formatage). Sources :
-  // NOTES_TOOLBAR_ACTIONS/NOTES_TOOLBAR_SHORTCUT_LABELS pour l'éditeur
-  // (lib/notesToolbarActions.ts — la même source que la barre d'outils et
-  // Paramètres → Éditeur), implémentations pour les globaux (AppShell.tsx
-  // palette, NotesScreen.tsx S/N, MdxEditor.tsx recherche dans la note).
-  // Section purement informative (pas de bridge), affichée AVANT le
-  // early-return `!updater` ci-dessous puisque ces raccourcis
-  // fonctionnent aussi en web, pas seulement desktop.
-  const globalShortcutRows: [string, string][] = [
-    ['Ctrl/Cmd + K', 'Palette de commandes & recherche globale'],
-    ['Ctrl/Cmd + K (dans l’éditeur)', 'Insérer un lien'],
-    ['Ctrl/Cmd + N', 'Nouvelle note'],
-    ['Ctrl/Cmd + S', 'Enregistrer la note'],
-    ['Ctrl/Cmd + F', 'Rechercher dans la note'],
-  ];
-  const formattingShortcutRows: [string, string][] = NOTES_TOOLBAR_ACTIONS.filter(
-    (action) => action.shortcut,
-  ).map((action) => [
-    NOTES_TOOLBAR_SHORTCUT_LABELS[action.id] ?? '',
-    NOTES_TOOLBAR_DESCRIPTIONS[action.id],
-  ]);
-  const shortcutRow = ([keys, label]: [string, string]) => (
-    <Text key={`${keys} — ${label}`} style={[s.cardValue, { color: theme.textMuted }]}>
-      {keys} — {label}
-    </Text>
-  );
-  const shortcuts = (
-    <View style={[s.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-      <Text style={[s.cardTitle, { color: theme.text }]}>Raccourcis clavier</Text>
-      <Text style={[s.label, { color: theme.text }]}>Généraux</Text>
-      {globalShortcutRows.map(shortcutRow)}
-      <Text style={[s.label, { color: theme.text }]}>Formatage (dans l’éditeur)</Text>
-      {formattingShortcutRows.map(shortcutRow)}
-    </View>
-  );
-
   if (!updater) {
     const installedVersion = installedAppVersion();
     return (
@@ -232,7 +188,6 @@ export function AboutSection() {
             {installedBuildNumber() !== null ? ` (build ${installedBuildNumber()})` : ''}
           </Text>
         </View>
-        {shortcuts}
         {/* NATIF (Android) : vérification des releases GitHub + ouverture
             de la page de téléchargement de l'APK (voir lib/updaterAndroid.ts).
             L'installation in-app d'un APK exige des permissions système
@@ -243,6 +198,7 @@ export function AboutSection() {
             Les mises à jour sont disponibles sur la version desktop pour l’instant.
           </Text>
         )}
+        <ReleaseNotesCard />
       </>
     );
   }
@@ -255,7 +211,6 @@ export function AboutSection() {
           123Ecriture {version ? `v${version}` : (installedAppVersion() ? `v${installedAppVersion()}` : '…')}
         </Text>
       </View>
-      {shortcuts}
       <View style={[s.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         <Text style={[s.cardTitle, { color: theme.text }]}>Mises à jour</Text>
         <Text style={[s.cardValue, { color: theme.textMuted }]}>Version installée : {version ?? '…'}</Text>
@@ -342,6 +297,7 @@ export function AboutSection() {
           </>
         )}
       </View>
+      <ReleaseNotesCard />
     </>
   );
 }

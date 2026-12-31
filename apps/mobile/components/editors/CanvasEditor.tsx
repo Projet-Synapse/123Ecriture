@@ -75,6 +75,7 @@ import { ensureVaultTreeReady } from '../../lib/notes/useVaultTree';
 import { findNodeByPath, flattenNotes } from '../../lib/notes/vaultTree';
 import { useVaults } from '../../lib/sync/VaultsContext';
 import { usePreferences } from '../../preferences/PreferencesContext';
+import { matchesShortcut } from '../../lib/shortcuts/shortcutRegistry';
 import { EditorToolbar } from './EditorToolbar';
 import { ModelViewer } from '../models/ModelViewer';
 import { isModelFile } from '../../lib/models/modelFormats';
@@ -625,15 +626,14 @@ export function CanvasEditor({ relPath, onOpenNote }: Props) {
       }
       if (inInput) return;
 
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-      } else if (mod && e.key.toLowerCase() === 'y') {
+      const overrides = preferences.shortcutOverrides;
+      if (matchesShortcut(e, 'canvas.redo', overrides) || matchesShortcut(e, 'canvas.redoAlt', overrides)) {
         e.preventDefault();
         handleRedo();
-      } else if (mod && e.key.toLowerCase() === 'd') {
+      } else if (matchesShortcut(e, 'canvas.undo', overrides)) {
+        e.preventDefault();
+        handleUndo();
+      } else if (matchesShortcut(e, 'canvas.duplicate', overrides)) {
         if (selectedNodesRef.current.length > 0) {
           e.preventDefault();
           handleDuplicateSelected();
@@ -647,7 +647,7 @@ export function CanvasEditor({ relPath, onOpenNote }: Props) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, handleDuplicateSelected, handleDeleteSelected]);
+  }, [handleUndo, handleRedo, handleDuplicateSelected, handleDeleteSelected, preferences.shortcutOverrides]);
 
   //////// 4. Interactions souris / molette / drop explorateur (Web) /////////
 
