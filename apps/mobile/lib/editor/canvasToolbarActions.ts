@@ -45,3 +45,21 @@ export const CANVAS_TOOLBAR_DESCRIPTIONS: Record<CanvasToolbarActionId, string> 
 
 export const DEFAULT_CANVAS_TOOLBAR_ORDER: { id: CanvasToolbarActionId; visible: boolean }[] =
   CANVAS_TOOLBAR_ACTIONS.map((action) => ({ id: action.id, visible: true }));
+
+// Complète une barre enregistrée avant l'ajout des boutons (#423) : les
+// anciennes préférences ne contenaient que « add-text » et « add-note ».
+// L'ordre et la visibilité choisis sont conservés ; les boutons absents
+// sont ajoutés à la fin, visibles. Les ids inconnus sont ignorés.
+export function mergeCanvasToolbarOrder(
+  stored: { id: string; visible: boolean }[] | undefined,
+): { id: CanvasToolbarActionId; visible: boolean }[] {
+  if (!Array.isArray(stored)) return DEFAULT_CANVAS_TOOLBAR_ORDER.map((item) => ({ ...item }));
+  const known = new Set(CANVAS_TOOLBAR_ACTIONS.map((action) => action.id));
+  const kept = stored.filter(
+    (item): item is { id: CanvasToolbarActionId; visible: boolean } =>
+      Boolean(item) && known.has(item.id as CanvasToolbarActionId),
+  ).map((item) => ({ id: item.id, visible: item.visible !== false }));
+  const seen = new Set(kept.map((item) => item.id));
+  const missing = DEFAULT_CANVAS_TOOLBAR_ORDER.filter((item) => !seen.has(item.id)).map((item) => ({ ...item }));
+  return [...kept, ...missing];
+}
