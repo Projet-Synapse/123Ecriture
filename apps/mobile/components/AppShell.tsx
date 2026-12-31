@@ -13,7 +13,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 
-import { sectionIndexFromKey, sectionShortcutKey, type Section } from '../navigation';
+import { sectionShortcutKey, type Section } from '../navigation';
 import { useSyncStatus } from '../lib/sync/SyncStatusContext';
 import {
   PROTECTED_SIDEBAR_IDS,
@@ -27,6 +27,7 @@ import {
 import { scrollTargetForTab, tabBarOverflowHints } from '../lib/ui/tabBarScroll';
 import { useResizablePanel } from '../lib/ui/useResizablePanel';
 import { usePreferences } from '../preferences/PreferencesContext';
+import { matchesShortcut } from '../lib/shortcuts/shortcutRegistry';
 import { CommandPalette } from './CommandPalette';
 import { ResizeHandle } from './ResizeHandle';
 import { ToolbarDragSource } from './settings/ToolbarDragSource';
@@ -240,8 +241,7 @@ export function AppShell({
     // en natif (window existe sous Hermes, mais window.addEventListener n'est
     // pas une fonction : crash au démarrage).
     if (Platform.OS !== 'web') return;
-    const isMac = /Mac|iPhone|iPad/.test(navigator.platform ?? '');
-    const handleKeyDown = (event: KeyboardEvent) => {
+      const handleKeyDown = (event: KeyboardEvent) => {
       // Alt+1..4 : saut direct aux sections dans l'ordre de la barre
       // latérale (Notes, Tâches, Calendrier, Paramètres). Alt plutôt que
       // Ctrl/Cmd : Mod-1..6 est DÉJÀ pris par les titres H1-H6 de
@@ -249,24 +249,24 @@ export function AppShell({
       // deux choses selon le focus, alors qu'Alt+chiffre est libre
       // partout dans l'app. Ctrl+K (palette) reste le chemin "aller à…"
       // en deux temps.
-      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-        const index = sectionIndexFromKey(event.key, visibleSections.length);
-        const section = index >= 0 ? visibleSections[index] : undefined;
-        if (section) {
+      const overrides = preferences.shortcutOverrides;
+      for (let index = 0; index < visibleSections.length; index++) {
+        const digit = index === visibleSections.length - 1 ? '0' : index < 9 ? String(index + 1) : null;
+        if (!digit) continue;
+        if (matchesShortcut(event, 'nav.' + digit, overrides)) {
           event.preventDefault();
-          onSelect(section.id);
+          onSelect(visibleSections[index].id);
           return;
         }
       }
-      const modifierPressed = isMac ? event.metaKey : event.ctrlKey;
-      if (!modifierPressed || event.key.toLowerCase() !== 'k') return;
+      if (!matchesShortcut(event, 'app.palette', overrides)) return;
       if (event.defaultPrevented) return;
       event.preventDefault();
       setCommandPaletteOpen((open) => !open);
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [visibleSections, onSelect]);
+  }, [visibleSections, onSelect, preferences.shortcutOverrides]);
 
   const sectionButton = (section: Section, index: number, narrow: boolean) => {
     const isActive = section.id === activeId;

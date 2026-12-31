@@ -21,6 +21,7 @@ export type SettingsSectionId =
   | 'properties'
   | 'notifications'
   | 'privacy'
+  | 'shortcuts'
   | 'about';
 
 export type SettingsSectionDef = {
@@ -44,5 +45,6 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
   { id: 'properties', label: 'Gestion des propriétés', icon: '🏷️' },
   { id: 'notifications', label: 'Notifications', icon: '🔔' },
   { id: 'privacy', label: 'Confidentialité et données', icon: '🔒' },
+  { id: 'shortcuts', label: 'Raccourcis', icon: '⌨️' },
   { id: 'about', label: 'À propos', icon: 'ℹ️' },
 ];

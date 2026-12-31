@@ -136,6 +136,8 @@ import { PropertiesBlock } from '../properties/PropertiesBlock';
 import { PropertiesPanel } from '../properties/PropertiesPanel';
 import { ResizeHandle } from '../ResizeHandle';
 import { ExplorerPager, type ExplorerPagerHandle } from '../explorer/ExplorerPager';
+import { PagerGestureContext } from '../explorer/pagerGesture';
+import { chordOf, matchesShortcut, toCodeMirrorKey, editorActionId } from '../../lib/shortcuts/shortcutRegistry';
 import { ExplorerToggleButton } from '../explorer/ExplorerToggleButton';
 import { RightSidebar, type SidebarTab } from '../vault/RightSidebar';
 import { AiAmpouleButton } from '../vault/AiAmpouleButton';
@@ -915,8 +917,11 @@ export function NotesScreen({
     () =>
       NOTES_TOOLBAR_ACTIONS.filter((action): action is ToolbarAction & { shortcut: string } =>
         Boolean(action.shortcut),
-      ).map((action) => ({ key: action.shortcut, run: action.run })),
-    [],
+      ).map((action) => ({
+        key: toCodeMirrorKey(chordOf(editorActionId(action.id), preferences.shortcutOverrides)),
+        run: action.run,
+      })),
+    [preferences.shortcutOverrides],
   );
 
 //////// 2. Chargement de l'arborescence et résolutions dérivées ///////////
@@ -3341,6 +3346,33 @@ export function NotesScreen({
         setCutClipboardState(null);
         return;
       }
+      const overrides = preferences.shortcutOverrides;
+      if (matchesShortcut(event, 'app.save', overrides)) {
+        event.preventDefault();
+        if (formatOnSaveRef.current) formatActiveFileRef.current?.();
+        flushSave();
+        return;
+      }
+      if (matchesShortcut(event, 'app.newNote', overrides)) {
+        event.preventDefault();
+        void handleCreateNote();
+        return;
+      }
+      if (matchesShortcut(event, 'app.closeTab', overrides)) {
+        event.preventDefault();
+        if (activeNoteRef.current) closeTab(activeNoteRef.current.relPath);
+        return;
+      }
+      if (matchesShortcut(event, 'app.prevTab', overrides)) {
+        event.preventDefault();
+        cycleOpenTabs(-1);
+        return;
+      }
+      if (matchesShortcut(event, 'app.nextTab', overrides)) {
+        event.preventDefault();
+        cycleOpenTabs(1);
+        return;
+      }
       if (!(event.metaKey || event.ctrlKey)) return;
       const key = event.key.toLowerCase();
       if (key === 'x' || key === 'v') {
@@ -3359,33 +3391,11 @@ export function NotesScreen({
         }
         return;
       }
-      switch (key) {
-        case 's':
-          event.preventDefault();
-          // Paramètres → Formatage → « Formater à l'enregistrement » :
-          // formater (dans l'éditeur, annulable) PUIS enregistrer.
-          if (formatOnSaveRef.current) formatActiveFileRef.current?.();
-          flushSave();
-          break;
-        case 'n':
-          event.preventDefault();
-          void handleCreateNote();
-          break;
-        case 'w':
-          event.preventDefault();
-          if (activeNoteRef.current) closeTab(activeNoteRef.current.relPath);
-          break;
-        case 'tab':
-          event.preventDefault();
-          cycleOpenTabs(event.shiftKey ? -1 : 1);
-          break;
-        default:
-          break;
-      }
+      // Ctrl+S, Ctrl+N, Ctrl+W et Ctrl+Tab passent par le registre ci-dessus.
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [flushSave, handleCreateNote, closeTab, cycleOpenTabs, handleCutNode, handlePasteAt]);
+  }, [flushSave, handleCreateNote, closeTab, cycleOpenTabs, handleCutNode, handlePasteAt, preferences.shortcutOverrides]);
 
   // Dernier filet pour la même fenêtre de debouncing : fermer la fenêtre
   // dans les 600 ms suivant une frappe perdait la frappe silencieusement.
@@ -3823,6 +3833,12 @@ export function NotesScreen({
   const tabLayouts = useRef(new Map<string, { x: number; width: number }>());
   const tabScroll = useRef({ offset: 0, viewport: 0 });
   const [tabsTouched, setTabsTouched] = useState(false);
+  // Barre d'outils touchée : même verrou que les onglets (voir pagerGesture.tsx).
+  const [toolbarTouched, setToolbarTouched] = useState(false);
+  const pagerGestureLock = useMemo(
+    () => ({ lock: () => setToolbarTouched(true), unlock: () => setToolbarTouched(false) }),
+    [],
+  );
   const activeTabRelPath = activeNote?.relPath ?? null;
   const revealActiveTab = useCallback(() => {
     if (!activeTabRelPath) return;
@@ -5030,14 +5046,16 @@ export function NotesScreen({
           défilement horizontale à la place de la poignée. DESKTOP/WEB :
           rangée explorateur | poignée | éditeur, inchangée. */}
       {isNativeLayout ? (
+        <PagerGestureContext.Provider value={pagerGestureLock}>
         <ExplorerPager
           ref={pagerRef}
           theme={theme}
-          scrollEnabled={draggingRelPath === null && !tabsTouched}
+          scrollEnabled={draggingRelPath === null && !tabsTouched && !toolbarTouched}
           onPageChange={setPagerPage}
           explorer={renderExplorer}
           editor={editorArea}
         />
+        </PagerGestureContext.Provider>
       ) : (
         <>
           {renderExplorer()}

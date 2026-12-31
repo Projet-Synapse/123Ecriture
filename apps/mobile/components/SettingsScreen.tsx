@@ -13,6 +13,7 @@ import {
 import { SETTINGS_SECTIONS, type SettingsSectionId } from '../lib/ui/settingsSections';
 import { usePreferences } from '../preferences/PreferencesContext';
 import { AboutSection } from './settings/AboutSection';
+import { ShortcutsSection } from './settings/ShortcutsSection';
 import { AccountSyncSection } from './settings/AccountSyncSection';
 import { EditorSection } from './settings/EditorSection';
 import { FilesLinksSection } from './settings/FilesLinksSection';
@@ -90,6 +91,8 @@ function renderSection(id: SettingsSectionId) {
       return <NotificationsSection />;
     case 'privacy':
       return <PrivacyDataSection />;
+    case 'shortcuts':
+      return <ShortcutsSection />;
     case 'about':
       return <AboutSection />;
   }

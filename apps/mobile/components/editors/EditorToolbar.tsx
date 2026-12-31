@@ -9,6 +9,7 @@ import {
 } from '../../lib/editor/toolbarItems';
 import { placePopover, solidColor, type Rect } from '../../lib/ui/popover';
 import { ToolbarButtonFace } from './ToolbarButtonFace';
+import { usePagerGestureLock } from '../explorer/pagerGesture';
 
 import type { Theme } from '../../theme';
 
@@ -70,6 +71,12 @@ export function EditorToolbar({ items, theme, onItemRun, compact = Platform.OS !
   const buttonRefs = useRef(new Map<string, View | null>());
   const rootRef = useRef<View>(null);
   const screen = useWindowDimensions();
+  const pagerLock = usePagerGestureLock();
+  const [scrollX, setScrollX] = useState(0);
+  const [viewportW, setViewportW] = useState(0);
+  const [contentW, setContentW] = useState(0);
+  const overflowLeft = scrollX > 2;
+  const overflowRight = contentW - viewportW - scrollX > 2;
 
   // Fermeture au clic extérieur (desktop) et à Échap (partout où le clavier
   // est disponible). En compact, le fond du Modal ferme déjà le menu.
@@ -179,15 +186,47 @@ export function EditorToolbar({ items, theme, onItemRun, compact = Platform.OS !
       : { left: Math.max(8, (screen.width - size.width) / 2), top: 80, maxHeight: screen.height - 160 };
     const solid = solidColor(theme.surface, solidColor(theme.background, '#ffffff'));
     return (
-      <View ref={rootRef} style={[styles.compactContainer, { borderColor: theme.border }]}>
+      <View
+        ref={rootRef}
+        style={[styles.compactContainer, { borderColor: theme.border }]}
+        onTouchStart={() => pagerLock?.lock()}
+        onTouchEnd={() => pagerLock?.unlock()}
+        onTouchCancel={() => pagerLock?.unlock()}
+      >
         <ScrollView
           horizontal
-          showsHorizontalScrollIndicator={false}
+          nestedScrollEnabled
+          directionalLockEnabled
+          showsHorizontalScrollIndicator
           keyboardShouldPersistTaps="always"
+          scrollEventThrottle={16}
+          onScroll={(event) => setScrollX(event.nativeEvent.contentOffset.x)}
+          onLayout={(event) => setViewportW(event.nativeEvent.layout.width)}
+          onContentSizeChange={(width) => setContentW(width)}
           contentContainerStyle={styles.compactRow}
         >
           {buttons}
         </ScrollView>
+        {overflowLeft ? (
+          <View pointerEvents="none" style={[styles.fade, styles.fadeLeft, { backgroundColor: theme.surface }]} />
+        ) : null}
+        {overflowRight ? (
+          <View pointerEvents="none" style={[styles.fade, styles.fadeRight, { backgroundColor: theme.surface }]} />
+        ) : null}
+        {overflowLeft || overflowRight ? (
+          <View pointerEvents="none" style={styles.overflowTrack}>
+            <View
+              style={[
+                styles.overflowThumb,
+                {
+                  backgroundColor: theme.accent,
+                  width: `${Math.max(12, Math.min(100, (viewportW / Math.max(contentW, 1)) * 100))}%`,
+                  left: `${contentW > viewportW ? (scrollX / (contentW - viewportW)) * (100 - Math.max(12, (viewportW / contentW) * 100)) : 0}%`,
+                },
+              ]}
+            />
+          </View>
+        ) : null}
         <Modal visible={Boolean(openGroup)} transparent animationType="none" onRequestClose={() => setOpenGroupId(null)}>
           {/* Fond invisible plein écran : un appui hors du menu le ferme. */}
           <Pressable style={styles.backdrop} onPress={() => setOpenGroupId(null)} accessibilityLabel="Fermer le menu" />
@@ -279,6 +318,29 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     flexGrow: 0,
     flexShrink: 0,
+  },
+  fade: {
+    position: 'absolute',
+    top: 0,
+    bottom: 3,
+    width: 22,
+    opacity: 0.72,
+  },
+  fadeLeft: { left: 0 },
+  fadeRight: { right: 0 },
+  overflowTrack: {
+    height: 3,
+    marginHorizontal: 8,
+    marginBottom: 2,
+    borderRadius: 2,
+    backgroundColor: 'rgba(127,127,127,0.25)',
+    overflow: 'hidden',
+  },
+  overflowThumb: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    borderRadius: 2,
   },
   compactRow: {
     flexDirection: 'row',

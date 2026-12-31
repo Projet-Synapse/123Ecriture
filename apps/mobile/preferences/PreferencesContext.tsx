@@ -181,6 +181,7 @@ type PreferencesContextValue = {
   setSettingsSectionOrder: (order: string[]) => Promise<void>;
   setHiddenSettingsSections: (hidden: string[]) => Promise<void>;
   resetSettingsLayout: () => Promise<void>;
+  setShortcutOverrides: (overrides: Record<string, string>) => Promise<void>;
   // Notes épinglées (voir NotesScreen.tsx, menu contextuel "Ajouter aux
   // favoris"/"Retirer des favoris" + section "⭐ Favoris" de l'explorateur) —
   // bascule l'appartenance de `relPath` à `favoriteRelPaths` en une seule
@@ -727,6 +728,10 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     () => persist({ settingsSectionOrder: [], hiddenSettingsSections: [] }),
     [persist],
   );
+  const setShortcutOverrides = useCallback(
+    (overrides: Record<string, string>) => persist({ shortcutOverrides: overrides }),
+    [persist],
+  );
   const toggleFavorite = useCallback(
     (relPath: string) => {
       const current = preferences.favoriteRelPaths;
@@ -908,6 +913,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       setSettingsSectionOrder,
       setHiddenSettingsSections,
       resetSettingsLayout,
+      setShortcutOverrides,
       toggleFavorite,
       remapFavoritesAfterRename,
       setAutoSyncEnabled,
@@ -976,6 +982,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       setSettingsSectionOrder,
       setHiddenSettingsSections,
       resetSettingsLayout,
+      setShortcutOverrides,
       toggleFavorite,
       remapFavoritesAfterRename,
       setAutoSyncEnabled,
