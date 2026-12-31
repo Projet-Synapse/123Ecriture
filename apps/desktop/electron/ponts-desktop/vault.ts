@@ -82,6 +82,17 @@ import { normalizeRelPath } from '../../../mobile/lib/sync/relPath';
 import { resolveRenameName } from '../../../mobile/lib/notes/renameTarget';
 import { normalizeAttachmentsFolder, safeAttachmentName } from '../../../mobile/lib/notes/embedResolution';
 import { newNoteFrontmatter } from '../../../mobile/lib/properties/frontmatter';
+
+const IMPORT_IMAGE_FILTERS: Record<string, { name: string; extensions: string[] }[]> = {
+  png: [{ name: 'PNG', extensions: ['png'] }],
+  jpeg: [{ name: 'JPG / JPEG', extensions: ['jpg', 'jpeg', 'jfif'] }],
+  webp: [{ name: 'WebP', extensions: ['webp'] }],
+  svg: [{ name: 'SVG', extensions: ['svg'] }],
+  gif: [{ name: 'GIF', extensions: ['gif'] }],
+  bmp: [{ name: 'BMP', extensions: ['bmp'] }],
+  tiff: [{ name: 'TIFF', extensions: ['tif', 'tiff'] }],
+  all: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'jfif', 'webp', 'svg', 'gif', 'bmp', 'avif', 'tif', 'tiff', 'heic'] }],
+};
 export { EXTENSION_TO_KIND, resolveInVault, getVaultPath, walkTree } from './coffre-outils';
 // Critères de résolution des cibles d'embed façon Obsidian (chemin exact →
 // suffixe → nom seul, casse ignorée) — fonction PURE partagée avec le port
@@ -325,11 +336,17 @@ export function registerVaultHandlers(getWindow: GetWindow): void {
   // vault (pas à côté de la note) : une pièce jointe référencée par son seul
   // nom reste valide même si la note qui la référence est ensuite déplacée/
   // renommée — un dossier par note casserait ce lien à chaque déplacement.
-  ipcMain.handle('vault:import-attachment', async () => {
+  ipcMain.handle('vault:import-attachment', async (_event, format?: unknown) => {
     const vaultPath = getVaultPath();
     if (!vaultPath) throw new Error('Aucun vault sélectionné');
 
-    const result = await dialog.showOpenDialog({ properties: ['openFile'] });
+    // Filtre de format (cartographie, 31/12/2026) : le sélecteur s'ouvre
+    // déjà limité au format choisi. Sans format : comme avant.
+    const filters = typeof format === 'string' ? IMPORT_IMAGE_FILTERS[format] : undefined;
+    const result = await dialog.showOpenDialog({
+      properties: ['openFile'],
+      ...(filters ? { filters: [...filters, { name: 'Tous les fichiers', extensions: ['*'] }] } : {}),
+    });
     if (result.canceled || result.filePaths.length === 0) return null;
 
     const sourcePath = result.filePaths[0];

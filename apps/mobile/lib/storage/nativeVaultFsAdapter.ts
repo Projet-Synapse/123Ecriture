@@ -2,6 +2,7 @@ import { Alert } from "react-native";
 import { markStartup } from '../startup/startupTrace';
 import { emitVaultTreeRefreshed } from './vaultTreeEvents';
 import * as DocumentPicker from "expo-document-picker";
+import { androidTypesFor, type MapImageFormatId } from '../maps/mapImageFormats';
 import * as FileSystem from "expo-file-system/legacy";
 
 import { parseFrontmatter } from "../properties/frontmatter";
@@ -667,9 +668,10 @@ export function createVaultFsAdapter(deps: VaultFsAdapterDeps) {
 
     // 📎 Pièce jointe : copie dans `<attachmentsFolder>/` (créé s'il
     // manque), nom libre (`photo 2.jpg`…), puis `![[nom]]` côté appelant.
-    importAttachment: async () => {
+    importAttachment: async (format?: string) => {
       const result = await DocumentPicker.getDocumentAsync({
         copyToCacheDirectory: true,
+        ...(typeof format === 'string' ? { type: androidTypesFor(format as MapImageFormatId) } : {}),
       });
       if (result.canceled) return null;
       const asset = result.assets?.[0];

@@ -91,7 +91,8 @@ declare global {
     // Rescan SAF complet du coffre — natif uniquement (optionnel : le pont
     // Electron relit le disque à chaque listTree, pas besoin).
     rescan?: () => Promise<void>;
-    importAttachment: () => Promise<{ relPath: string; name: string } | null>;
+    // `format` (cartographie) : filtre le sélecteur sur un format d'image.
+    importAttachment: (format?: string) => Promise<{ relPath: string; name: string } | null>;
     // Pièce jointe déjà lue (collage, glisser-déposer, bouton Android) :
     // copiée dans `<attachmentsFolder>/` (créé s'il manque), nom libre
     // (`photo 2.jpg`). Optionnel : le coffre web ne l'implémente pas.

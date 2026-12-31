@@ -1,6 +1,7 @@
 import { Alert } from 'react-native';
 import { noteLocalWrite } from '../sync/editQuiet';
 import * as DocumentPicker from 'expo-document-picker';
+import { androidTypesFor, type MapImageFormatId } from '../maps/mapImageFormats';
 import * as FileSystem from 'expo-file-system/legacy';
 import { StorageAccessFramework } from 'expo-file-system/legacy';
 
@@ -1352,8 +1353,11 @@ export const nativeVaultAdapter: VaultBridge = {
   // desktop ({relPath, name} pour l'embed `![[nom]]`) ; `null` = choix
   // annulé, cas géré sans erreur par l'appelant (NotesScreen.tsx,
   // handleInsertAttachment).
-  importAttachment: async () => {
-    const result = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
+  importAttachment: async (format?: string) => {
+    const result = await DocumentPicker.getDocumentAsync({
+      copyToCacheDirectory: true,
+      ...(typeof format === 'string' ? { type: androidTypesFor(format as MapImageFormatId) } : {}),
+    });
     if (result.canceled) return null;
     const asset = result.assets?.[0];
     if (!asset) return null;
