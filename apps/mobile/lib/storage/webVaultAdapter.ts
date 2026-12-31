@@ -40,6 +40,7 @@ import { newNoteFrontmatter, parseFrontmatter } from '../properties/frontmatter'
 import { matchesEmbedTarget } from '../notes/embedResolution';
 import { resolveRenameName } from '../notes/renameTarget';
 import { mimeTypeForFile } from '../files/imageFormats';
+import { webAcceptFor, type MapImageFormatId } from '../maps/mapImageFormats';
 import { CODE_FILE_EXTENSIONS, isCodeFile } from '../editor/codeLanguages';
 import {
   type FsaDirectoryHandleLike,
@@ -473,12 +474,17 @@ export const webVaultAdapter = {
   // jointes (préférences, défaut `attachments/`) à la racine du coffre,
   // dédoublonnage inclus — même disposition que desktop pour qu'une note
   // référencée par `![[nom]]` reste valide sur les deux plateformes.
-  importAttachment: async (): Promise<{ relPath: string; name: string } | null> => {
+  importAttachment: async (format?: string): Promise<{ relPath: string; name: string } | null> => {
     const root = await requireActiveRoot();
     if (typeof window === 'undefined' || typeof window.showOpenFilePicker !== 'function') {
       throw new Error('Ce navigateur ne prend pas en charge l’import de fichier local.');
     }
-    const [handle] = await window.showOpenFilePicker({ multiple: false });
+    // Format choisi (cartographie) : sélecteur déjà filtré.
+    const accept = typeof format === 'string' ? webAcceptFor(format as MapImageFormatId) : null;
+    const [handle] = await window.showOpenFilePicker({
+      multiple: false,
+      ...(accept ? { types: [{ description: 'Images', accept }] } : {}),
+    });
     const file = await handle.getFile();
 
     const attachmentsDir = await getDirByRelPath(root, readWebAttachmentsFolder(), true);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 
 import { isImageFile } from '../../lib/files/imageFormats';
+import { matchesMapImageFormat, visibleMapImageFormats, type MapImageFormatId } from '../../lib/maps/mapImageFormats';
 import { isModelFile } from '../../lib/models/modelFormats';
 import { ModelViewer } from '../models/ModelViewer';
 import { mapsStore, newMapId, useMaps } from '../../lib/maps';
@@ -148,7 +149,7 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
   const [img, setImg] = useState<{ image: string; uri: string; w: number; h: number } | { image: string; error: string } | null>(null);
   const [addMode, setAddMode] = useState(false);
   const [zoomCmd, setZoomCmd] = useState<{ n: number; kind: 'in' | 'out' | 'fit' }>({ n: 0, kind: 'fit' });
-  const [dialog, setDialog] = useState<null | { kind: 'map' } | { kind: 'new' } | { kind: 'plan' } | { kind: 'note'; rx: number; ry: number; pinId?: string; shape?: { kind: ShapeKind; id: string } }>(null);
+  const [dialog, setDialog] = useState<null | { kind: 'formats' } | { kind: 'map' } | { kind: 'new' } | { kind: 'plan' } | { kind: 'note'; rx: number; ry: number; pinId?: string; shape?: { kind: ShapeKind; id: string } }>(null);
   const [cardId, setCardId] = useState<string | null>(null);
   const [styling, setStyling] = useState(false);
   const [hover, setHover] = useState<{ pin: PinDisplay; x: number; y: number } | null>(null);
@@ -1015,8 +1016,29 @@ export function MapsScreen({ theme, onOpenNote, onOpenWikilink }: Props) {
           })}
         </View>
       )}
-      {dialog?.kind === 'new' && <NewMapChooser theme={theme} onImage={() => setDialog({ kind: 'map' })} onPlan={() => setDialog({ kind: 'plan' })} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'new' && <NewMapChooser theme={theme} onImage={() => setDialog({ kind: 'formats' })} onPlan={() => setDialog({ kind: 'plan' })} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'plan' && <PlanCreator theme={theme} onCreate={addPlan} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'formats' && (
+        <MapImageFormatChooser
+          theme={theme}
+          onPick={(format) => {
+            setDialog(null);
+            void (async () => {
+              try {
+                const r = await window.vault?.importAttachment(format);
+                if (!r) return;
+                if (!isImageFile(r.relPath)) notify({ type: 'error', message: 'Ce fichier n’est pas une image.' });
+                else if (format !== 'all' && !matchesMapImageFormat(r.relPath, format)) notify({ type: 'error', message: 'Ce fichier n’est pas au format choisi.' });
+                else addMapFrom(r.relPath);
+              } catch (e) {
+                notify({ type: 'error', message: 'Import impossible : ' + (e instanceof Error ? e.message : String(e)) });
+              }
+            })();
+          }}
+          onVault={() => setDialog({ kind: 'map' })}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {dialog?.kind === 'map' && <ImagePicker theme={theme} tree={tree} taken={new Set(file.maps.map((m) => m.image))} onPick={addMapFrom} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'note' && <NotePicker theme={theme} notes={notes} onPick={(rel, create) => void chooseNote(rel, create)} onClose={() => setDialog(null)} />}
     </View>
@@ -1040,7 +1062,7 @@ function Picker({ theme, title, children, query, setQuery, placeholder, onClose 
   );
 }
 
-function ImagePicker({ theme, tree, taken, onPick, onClose }: { theme: Theme; tree: readonly VaultTreeNode[]; taken: ReadonlySet<string>; onPick: (relPath: string) => void; onClose: () => void }) {
+function ImagePicker({ theme, tree, taken, onPick, onClose, format, onImportInstead }: { theme: Theme; tree: readonly VaultTreeNode[]; taken: ReadonlySet<string>; onPick: (relPath: string) => void; onClose: () => void; format?: MapImageFormatId; onImportInstead?: () => void }) {
   const [query, setQuery] = useState('');
   const [listed, setListed] = useState<string[] | null>(null);
   useEffect(() => {
@@ -1051,16 +1073,18 @@ function ImagePicker({ theme, tree, taken, onPick, onClose }: { theme: Theme; tr
     const search = typeof window !== 'undefined' ? window.search : undefined;
     const p = search?.listFiles ? search.listFiles().catch(() => [] as SearchFileEntry[]) : Promise.resolve([] as SearchFileEntry[]);
     void p.then((files) => {
-      for (const f of files) if (isImageFile(f.relPath)) fromTree.add(f.relPath);
+      for (const f of files) if (isImageFile(f.relPath) && (!format || format === 'all' || matchesMapImageFormat(f.relPath, format))) fromTree.add(f.relPath);
       setListed([...fromTree].sort((a, b) => a.localeCompare(b, 'fr')));
     });
-  }, [tree]);
+  }, [tree, format]);
   const q = query.trim().toLowerCase();
   const shown = (listed ?? []).filter((r) => !q || r.toLowerCase().includes(q)).slice(0, 200);
-  const importOne = async () => {
+  // Format choisi dans MapImageFormatChooser : sélecteur système déjà filtré.
+  const importOne = async (pickedFormat?: MapImageFormatId) => {
     try {
-      const r = await window.vault!.importAttachment();
-      if (r && isImageFile(r.relPath)) onPick(r.relPath);
+      const r = await window.vault!.importAttachment(pickedFormat ?? format);
+      if (r && isImageFile(r.relPath) && (() => { const f = pickedFormat ?? format; return !f || f === 'all' || matchesMapImageFormat(r.relPath, f); })()) onPick(r.relPath);
+      else if (r && isImageFile(r.relPath)) notify({ type: 'error', message: 'Ce fichier n’est pas au format choisi.' });
       else if (r) notify({ type: 'error', message: 'Ce fichier n’est pas une image.' });
     } catch (e) {
       notify({ type: 'error', message: 'Import impossible : ' + (e instanceof Error ? e.message : String(e)) });
@@ -1068,7 +1092,7 @@ function ImagePicker({ theme, tree, taken, onPick, onClose }: { theme: Theme; tr
   };
   return (
     <Picker theme={theme} title="Ajouter une carte" query={query} setQuery={setQuery} placeholder="Filtrer les images du coffre…" onClose={onClose}>
-      <Pressable onPress={() => void importOne()} style={styles.row}><Text style={{ color: theme.accent }}>⤓ Importer une image…</Text></Pressable>
+      <Pressable onPress={() => (onImportInstead ? onImportInstead() : void importOne(format))} style={styles.row}><Text style={{ color: theme.accent }}>⤓ Importer une image…</Text></Pressable>
       {listed === null && <Text style={{ color: theme.textMuted, padding: 6 }}>Recherche des images…</Text>}
       {listed !== null && shown.length === 0 && <Text style={{ color: theme.textMuted, padding: 6 }}>Aucune image trouvée dans le coffre.</Text>}
       {shown.map((r) => (
@@ -1088,6 +1112,40 @@ function ToolRow({ wide, children }: { wide: boolean; children: React.ReactNode 
     <ScrollView horizontal style={styles.toolScroll} contentContainerStyle={styles.chips} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
       {children}
     </ScrollView>
+  );
+}
+
+// Format de l'image (31/12/2026) : le sélecteur du système s'ouvre déjà
+// filtré sur le format choisi. TIFF n'est pas décodé par Chromium (PC, web) :
+// masqué. SVG est affiché par Chromium.
+function MapImageFormatChooser({ theme, onPick, onVault, onClose }: { theme: Theme; onPick: (format: MapImageFormatId) => void; onVault: () => void; onClose: () => void }) {
+  const choices = visibleMapImageFormats({ svg: true, tiff: false });
+  return (
+    <View style={styles.overlay}>
+      <View style={[styles.dialog, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+        <View style={styles.cardRow}>
+          <Text style={{ color: theme.text, fontWeight: '700', flex: 1 }}>🖼️ À partir d’une image</Text>
+          <Pressable onPress={onClose} accessibilityLabel="Fermer"><Text style={{ color: theme.textMuted }}>✕</Text></Pressable>
+        </View>
+        <Text style={{ color: theme.textMuted, fontSize: 12 }}>Choisis le format : la fenêtre de fichiers s’ouvrira déjà filtrée dessus.</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {choices.map((c) => (
+            <Pressable
+              key={c.id}
+              onPress={() => onPick(c.id)}
+              accessibilityRole="button"
+              accessibilityLabel={`Importer une image ${c.label}`}
+              style={[styles.choice, { borderColor: c.id === 'all' ? theme.accent : theme.border, paddingVertical: 8, paddingHorizontal: 12 }]}
+            >
+              <Text style={{ color: c.id === 'all' ? theme.accent : theme.text, fontWeight: '600' }}>{c.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <Pressable onPress={onVault} accessibilityRole="button" style={styles.row}>
+          <Text style={{ color: theme.accent }}>🗂️ Choisir une image déjà dans le coffre…</Text>
+        </Pressable>
+      </View>
+    </View>
   );
 }
 

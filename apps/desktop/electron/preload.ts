@@ -45,7 +45,7 @@ contextBridge.exposeInMainWorld('vault', {
   ensureDailyNote: (dateIso: string) => ipcRenderer.invoke('vault:ensure-daily-note', dateIso),
   reorder: (parentRelPath: string | undefined, orderedNames: string[]) =>
     ipcRenderer.invoke('vault:reorder', parentRelPath, orderedNames),
-  importAttachment: () => ipcRenderer.invoke('vault:import-attachment'),
+  importAttachment: (format?: string) => ipcRenderer.invoke('vault:import-attachment', format),
   importAttachmentData: (name: string, base64: string, mimeType?: string) =>
     ipcRenderer.invoke('vault:import-attachment-data', name, base64, mimeType),
   readAttachmentDataUrl: (relPath: string) => ipcRenderer.invoke('vault:read-attachment-data-url', relPath),
