@@ -58,17 +58,20 @@ function renderSection(id: SettingsSectionId) {
         </>
       );
     case 'coffres':
-      return <SyncSettingsSection />;
+      return (
+        <>
+          <SyncSettingsSection />
+          <AccountSyncSection part="vaults" />
+          <SyncJournalSection />
+        </>
+      );
     case 'account':
       return <AccountSyncSection />;
     case 'journal':
-      return <SyncJournalSection />;
+      return <TrashSection />;
     case 'files':
       return (
-        <>
-          <FilesLinksSection />
-          <TrashSection />
-        </>
+        <FilesLinksSection />
       );
     case 'templates':
       return <TemplatesSection />;

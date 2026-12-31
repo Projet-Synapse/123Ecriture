@@ -33,6 +33,7 @@ import {
 import { useVaults } from '../lib/sync/VaultsContext';
 import { darkTheme, lightTheme, type Theme } from '../theme';
 import { writeNoteIfChanged } from '../lib/storage/writeIfChanged';
+import { themeShownBeforeMigration, vaultPreferencesPayload, withDeviceTheme } from './deviceTheme';
 
 // Point central de la personnalisation de l'interface (voir
 // docs/ARCHITECTURE.md §7 et l'écran Paramètres → Personnalisation) :
@@ -372,6 +373,8 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   // du coffre n'a pas eu lieu : sans lui, le démarrage écrirait le contenu
   // LOCAL par-dessus le fichier du coffre avant de l'avoir lu.
   const [vaultPrefsTick, setVaultPrefsTick] = useState(0);
+  // Thème tel qu'écrit dans le fichier du coffre (conservé à la réplication).
+  const vaultThemeRef = useRef<unknown>(undefined);
   const [vaultPrefsSyncAllowed, setVaultPrefsSyncAllowed] = useState(false);
   // Coffre dont les préférences (et la migration des replis) ont vraiment
   // été lues. Sert à (1) exposer vaultPreferencesLoaded, (2) verrouiller
@@ -393,10 +396,12 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     void (async () => {
       try {
         let fromFile: Preferences | null = null;
+        vaultThemeRef.current = undefined;
         try {
           const raw = await vault.readNote('.123ecriture/preferences.json');
           if (cancelled) return;
           const stored = JSON.parse(raw) as Partial<Preferences>;
+          vaultThemeRef.current = stored && typeof stored === 'object' ? stored.themeMode : undefined;
           if (stored && typeof stored === 'object') {
             fromFile = mergeStoredPreferences(stored);
           }
@@ -409,8 +414,24 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
         if (fromFile) {
           const hydrated = await hydrateExplorerCollapsed(fromFile, vault);
           if (cancelled) return;
-          setPreferences(hydrated);
+          // Thème propre à l'appareil : le fichier du coffre ne l'écrase plus.
+          const localStored = bridge ? await bridge.get().catch(() => null) : null;
+          const migrated = Boolean((localStored as { themeDeviceMigrated?: boolean } | null)?.themeDeviceMigrated);
+          const localTheme = mergeStoredPreferences(localStored).themeMode;
+          const deviceTheme = migrated
+            ? localTheme
+            : themeShownBeforeMigration(vaultThemeRef.current, localTheme);
+          if (!migrated && bridge) {
+            await bridge.set({ themeMode: deviceTheme, themeDeviceMigrated: true } as Partial<Preferences>).catch(() => undefined);
+          }
+          setPreferences(withDeviceTheme(hydrated, deviceTheme));
         } else {
+          if (bridge) {
+            const localStored = await bridge.get().catch(() => null);
+            if (!(localStored as { themeDeviceMigrated?: boolean } | null)?.themeDeviceMigrated) {
+              await bridge.set({ themeDeviceMigrated: true } as Partial<Preferences>).catch(() => undefined);
+            }
+          }
           const legacy = vault.getCollapsedPaths ? await vault.getCollapsedPaths() : [];
           if (cancelled) return;
           const resolved = resolveExplorerCollapsedPaths(undefined, legacy);
@@ -432,6 +453,7 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       cancelled = true;
     };
     // Seul l'IDENTIFIANT compte (même convention que l'apparence ci-dessus).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeVaultId, preferencesLoaded, vaultPrefsTick]);
 
   // v0.4.65 — DOUBLE PERSISTENCE : en plus du stockage local historique
@@ -455,7 +477,11 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
       (p) => vault.readNote(p),
       (p, c) => vault.writeNote(p, c),
       '.123ecriture/preferences.json',
-      JSON.stringify(preferences, null, 2),
+      JSON.stringify(
+        vaultPreferencesPayload(preferences as unknown as Record<string, unknown>, vaultThemeRef.current),
+        null,
+        2,
+      ),
     ).catch((error) => console.error('[preferences] échec d’écriture dans le coffre :', error));
   }, [preferences, preferencesLoaded, vaultPrefsSyncAllowed]);
 
