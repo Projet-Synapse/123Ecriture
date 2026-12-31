@@ -33,10 +33,12 @@ import {
   savePendingReview,
   reconcileRemoteDeletions,
   sameRemoteDeletions,
+  withoutRemoteDeletions,
   type PendingReview,
 } from './pendingReview';
 import { baseWithoutKept, mergeGuardSuspension, settleReviewAfterCycle } from './massDeletionReview';
 import { collectRemoteDeletionCandidates, shouldTripBreaker, splitRenameFollowUps } from './safetyNet';
+import { findMovedTarget } from './renamePairs';
 import { pickActiveRemoteVault } from './activeVault';
 import {
   capJournalEntries,
@@ -1166,11 +1168,51 @@ async function runLockedCycle(
   // non modifié ici : PAS de revue — il suit le renommage après les pulls
   // (voir « Renommages venus d'ailleurs » plus bas). Sinon les deux
   // fichiers restaient côte à côte sur cet appareil.
-  const { followUps: renameFollowUps, review: remoteDeletionCandidates } = splitRenameFollowUps(
+  const split = splitRenameFollowUps(
     allRemoteDeletionCandidates,
     reviewBefore.remoteDeletions ?? [],
   );
+  const renameFollowUps = split.followUps;
+  let remoteDeletionCandidates = split.review;
   for (const followUp of renameFollowUps) pendingRemoteDeletionPaths.delete(followUp.path);
+  // DÉPLACEMENTS DÉTECTÉS APRÈS COUP (31/12/2026) : l'ancien chemin d'un
+  // fichier déplacé ailleurs dont le nouveau chemin est déjà présent (reçu
+  // à un cycle précédent, ou demande en attente depuis des jours) est un
+  // déplacement, pas une suppression — même contenu vivant ailleurs dans le
+  // cloud, fichier non modifié ici. Appliqué comme un déplacement local.
+  {
+    const lookup = {
+      remoteAlive: new Map([...remoteByPath.entries()].map(([p, r]) => [p, r.contentHash] as [string, string])),
+      local: new Map([...localByPath.entries()].map(([p, n]) => [p, n.contentHash] as [string, string])),
+    };
+    const known = new Set(renameFollowUps.map((f) => f.path));
+    const stillReview: typeof remoteDeletionCandidates = [];
+    for (const c of remoteDeletionCandidates) {
+      const localHash = localByPath.get(c.path)?.contentHash ?? '';
+      const target = c.modified || known.has(c.path) ? null : findMovedTarget(c.path, localHash, lookup);
+      if (target) {
+        renameFollowUps.push({ path: c.path, renamedTo: target });
+        pendingRemoteDeletionPaths.delete(c.path);
+        keepPreviousRef.add(c.path);
+      } else stillReview.push(c);
+    }
+    // Vieilles demandes : réévaluées même si elles n'étaient plus candidates.
+    for (const old of reviewBefore.remoteDeletions ?? []) {
+      if (renameFollowUps.some((f) => f.path === old.path) || !localByPath.has(old.path)) continue;
+      // Encore en attente (pierre tombale toujours là, fichier toujours ici)
+      // et non modifié ici : même s'il n'est plus recalculé comme candidat.
+      const listed = stillReview.find((c) => c.path === old.path);
+      if (pendingRemoteDeletionPaths.has(old.path) && !listed?.modified && !old.modified) {
+        const target = findMovedTarget(old.path, localByPath.get(old.path)?.contentHash ?? '', lookup);
+        if (target) {
+          renameFollowUps.push({ path: old.path, renamedTo: target });
+          pendingRemoteDeletionPaths.delete(old.path);
+          stillReview.splice(stillReview.findIndex((c) => c.path === old.path), 1);
+        }
+      }
+    }
+    remoteDeletionCandidates = stillReview;
+  }
   for (const relPath of pendingRemoteDeletionPaths) keepPreviousRef.add(relPath);
   for (const followUp of renameFollowUps) keepPreviousRef.add(followUp.path);
   summary.pendingRemoteDeletions = pendingRemoteDeletionPaths.size;
@@ -1178,6 +1220,7 @@ async function runLockedCycle(
   // Une SEULE lecture/écriture de la file pour ce cycle. Illisible
   // (PendingReviewUnreadableError) : JAMAIS traitée comme vide ni écrasée —
   // erreur du cycle, rien n'est supprimé.
+  const autoTrashedPaths = new Set<string>();
   try {
     const review = await loadPendingReview(bridges.vault);
     let next: PendingReview = review;
@@ -1221,6 +1264,44 @@ async function runLockedCycle(
       }
     }
     if (next !== review) await savePendingReview(bridges.vault, next);
+    // SUPPRESSION AUTOMATIQUE (option d'appareil, décochée par défaut) :
+    // seulement les suppressions VRAIMENT distantes, fichier non modifié
+    // ici, pas un déplacement. Toujours la corbeille, jamais définitif.
+    // Au-delà de 20 fichiers ou 10 % du coffre : confirmation conservée.
+    if (fullyIndexed && syncSettings.autoTrashRemoteDeletions) {
+      const current = await loadPendingReview(bridges.vault);
+      const eligible = (current.remoteDeletions ?? []).filter((e) => !e.modified && !e.renamedTo);
+      const vaultSize = Math.max(1, localByPath.size);
+      if (eligible.length > 0 && eligible.length <= 20 && eligible.length / vaultSize <= 0.1) {
+        const done: string[] = [];
+        for (const entry of eligible) {
+          try {
+            await bridges.vault.delete(entry.path, { silent: true });
+            done.push(entry.path);
+            autoTrashedPaths.add(entry.path);
+            keepPreviousRef.delete(entry.path);
+            journal.push(
+              makeJournalEntry('delete', {
+                path: entry.path,
+                detail: `supprimé sur ${entry.deletedByDevice ?? 'un autre appareil'} — mis à la corbeille ici (suppression automatique)`,
+              }),
+            );
+          } catch (error) {
+            journal.push(makeJournalEntry('error', { path: entry.path, detail: `suppression automatique impossible : ${errorMessage(error)}` }));
+          }
+        }
+        if (done.length > 0) {
+          const fresh = await loadPendingReview(bridges.vault);
+          await savePendingReview(bridges.vault, withoutRemoteDeletions(fresh, done));
+        }
+      } else if (eligible.length > 0) {
+        journal.push(
+          makeJournalEntry('info', {
+            detail: `suppression automatique non appliquée : ${eligible.length} fichier(s) dépassent le seuil (20 fichiers ou 10 % du coffre) — confirmation demandée`,
+          }),
+        );
+      }
+    }
   } catch (error) {
     console.error('[sync] file de revue des suppressions distantes :', error);
     summary.errors.push(`suppressions distantes en attente non enregistrées : ${errorMessage(error)}`);
@@ -1673,16 +1754,35 @@ async function runLockedCycle(
   // cycle ou déjà présent) → l'ancien nom, intact ici, va à la corbeille du
   // coffre (récupérable, comme « Approuver » dans la revue). Sinon base
   // conservée : le cycle suivant le rejuge (revue si le lien est perdu).
-  const renameTrashed = new Set<string>();
+  const renameTrashed = new Set<string>(autoTrashedPaths);
   for (const { path: oldPath, renamedTo } of renameFollowUps) {
     if (!pulledPaths.has(renamedTo) && !localByPath.has(renamedTo)) continue;
     try {
-      await bridges.vault.delete(oldPath, { silent: true });
+      // Déplacement local (31/12/2026) : ni suppression ni corbeille.
+      //  • nouveau chemin absent ici → l'ancien fichier est DÉPLACÉ ;
+      //  • nouveau chemin déjà présent avec le même contenu → l'ancien
+      //    exemplaire, en double, est retiré définitivement (le contenu
+      //    reste au nouveau chemin) ;
+      //  • nouveau chemin présent avec un AUTRE contenu → rien touché.
+      const oldHash = localByPath.get(oldPath)?.contentHash;
+      const newLocal = localByPath.get(renamedTo);
+      // Reçu à CE cycle : absent du parcours d'avant, présent sur le disque.
+      const pulledNow = !newLocal && pulledPaths.has(renamedTo);
+      const pulledSame = pulledNow && !!oldHash && remoteByPath.get(renamedTo)?.contentHash === oldHash;
+      let detail: string;
+      if (!newLocal && !localByPath.has(renamedTo) && !pulledNow) {
+        if (!bridges.vault.setPath) throw new Error('déplacement indisponible');
+        await bridges.vault.setPath(oldPath, renamedTo);
+        detail = `déplacé vers ${renamedTo} sur un autre appareil — déplacé ici aussi`;
+      } else if ((newLocal && oldHash && newLocal.contentHash === oldHash) || pulledSame) {
+        await bridges.vault.delete(oldPath, { silent: true, permanent: true });
+        detail = `déplacé vers ${renamedTo} sur un autre appareil — déjà présent ici, ancien chemin retiré`;
+      } else {
+        throw new Error(`le nouveau chemin ${renamedTo} a un autre contenu ici — ancien chemin conservé`);
+      }
       renameTrashed.add(oldPath);
       keepPreviousRef.delete(oldPath);
-      journal.push(
-        makeJournalEntry('delete', { path: oldPath, detail: `renommé en ${renamedTo} sur un autre appareil — ancien nom mis à la corbeille ici` }),
-      );
+      journal.push(makeJournalEntry('info', { path: oldPath, detail: `📦 Déplacé : ${detail}` }));
     } catch (error) {
       journal.push(makeJournalEntry('error', { path: oldPath, detail: `ancien nom conservé : ${errorMessage(error)}` }));
     }

@@ -88,6 +88,17 @@ export function SyncSettingsSection() {
             Décochée (par défaut), la synchro attend votre confirmation après chaque mise à jour. Cochée, elle reprend seule : une nouvelle version qui lirait mal vos fichiers pourrait alors les synchroniser avant que vous l’ayez vérifié.
           </Text>
         </View>
+        <View style={{ gap: 2 }}>
+          <SettingsToggle
+            label="Supprimer automatiquement les fichiers et dossiers supprimés sur un autre appareil"
+            value={settings.autoTrashRemoteDeletions}
+            onChange={(v) => update({ autoTrashRemoteDeletions: v })}
+            theme={theme}
+          />
+          <Text style={[s.hint, { color: theme.textMuted, paddingLeft: 28 }]}>
+            ⚠️ Risque : cochée, un fichier supprimé ailleurs part dans la corbeille de cet appareil sans vous demander (jamais définitivement). Au-delà de 20 fichiers ou de 10 % du coffre, la confirmation reste demandée.
+          </Text>
+        </View>
         <SettingsToggle label="Uniquement en Wi-Fi (Android)" value={settings.wifiOnly} onChange={(v) => update({ wifiOnly: v })} theme={theme} />
         <SettingsToggle label="Synchroniser les dossiers vides" value={settings.emptyFolders} onChange={(v) => update({ emptyFolders: v })} theme={theme} />
         <ConflictResolutionPicker

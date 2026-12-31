@@ -207,6 +207,11 @@ export function SyncReviewSection() {
   const hasBlocked = Boolean(review.syncBlocked);
   const hasMass = Boolean(review.suspiciousDeletions);
   const hasRemote = (review.remoteDeletions ?? []).length > 0;
+  // Déplacé / renommé : le nouveau chemin est connu et le fichier n'a pas
+  // été modifié ici → appliqué automatiquement comme un déplacement.
+  // Modifié ici : décision manuelle, rangé avec les suppressions.
+  const movedEntries = (review.remoteDeletions ?? []).filter((r) => r.renamedTo && !r.modified);
+  const deletedEntries = (review.remoteDeletions ?? []).filter((r) => !r.renamedTo || r.modified);
   if (!hasBlocked && !hasMass && !hasRemote) {
     // Décision tranchée : l'alerte a disparu, le résultat reste visible.
     if (!massNotice) return null;
@@ -281,25 +286,45 @@ export function SyncReviewSection() {
             Les fichiers restent intacts ici tant que vous n’avez pas décidé. Approuver = corbeille locale ; Refuser = le
             fichier est restauré dans le cloud.
           </Text>
-          {(review.remoteDeletions ?? []).length > 1 && (
+          {deletedEntries.length > 0 && (
             <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
               <Pressable
                 disabled={busy}
-                onPress={() => void approuver((review.remoteDeletions ?? []).map((r) => r.path))}
+                onPress={() => void approuver(deletedEntries.map((r) => r.path))}
                 style={[s.modeButton, { borderColor: theme.border, alignSelf: 'flex-start' }]}
               >
                 <Text style={{ color: theme.text }}>🗑️ Tout approuver</Text>
               </Pressable>
               <Pressable
                 disabled={busy}
-                onPress={() => void refuser((review.remoteDeletions ?? []).map((r) => r.path))}
+                onPress={() => void refuser(deletedEntries.map((r) => r.path))}
                 style={[s.modeButton, { borderColor: theme.border, alignSelf: 'flex-start' }]}
               >
                 <Text style={{ color: theme.text }}>♻️ Tout refuser</Text>
               </Pressable>
             </View>
           )}
-          {(review.remoteDeletions ?? []).map((r) => (
+          {movedEntries.length > 0 && (
+            <View style={{ gap: 2 }}>
+              <Text style={{ color: theme.text, fontWeight: '600', fontSize: 13 }}>
+                📦 Déplacés / renommés ({movedEntries.length}) — traités automatiquement
+              </Text>
+              <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                Le contenu existe sous un autre chemin : appliqué comme un déplacement au prochain cycle, sans corbeille.
+              </Text>
+              {movedEntries.map((r) => (
+                <Text key={r.path} style={{ color: theme.textMuted, fontSize: 12 }}>
+                  · {r.path} → {r.renamedTo}
+                </Text>
+              ))}
+            </View>
+          )}
+          {deletedEntries.length > 0 && (
+            <Text style={{ color: theme.text, fontWeight: '600', fontSize: 13 }}>
+              🗑️ Vraiment supprimés ({deletedEntries.length})
+            </Text>
+          )}
+          {deletedEntries.map((r) => (
             <View key={r.path} style={{ gap: 2 }}>
               <Text style={{ color: theme.text, fontSize: 13 }}>
                 · {r.path}
