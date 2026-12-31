@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { EMPTY_SHA256 } from './folderMarker';
-import { pairRenames } from './renamePairs';
+import { pairRenames, findMovedTarget } from './renamePairs';
 import { planSync, type SyncBase } from './threeWay';
 
 describe('pairRenames', () => {
@@ -135,5 +135,25 @@ describe('conversion .md ⇄ .mdx : un seul fichier final partout', () => {
     expect(gone?.kind).toBe('tombstone-remote');
     expect(gone?.renamedTo).toBe('Idée.md');
     expect(p.guard.suspended).toBe(false);
+  });
+});
+
+describe('findMovedTarget : déplacement dont le nouveau chemin est déjà là', () => {
+  const lookup = (remote: Record<string, string>) => ({ remoteAlive: new Map(Object.entries(remote)), local: new Map<string, string>() });
+  it('même empreinte sous un autre chemin → ce chemin', () => {
+    expect(findMovedTarget('a/Plantes.md', 'h1', lookup({ 'b/Plantes.md': 'h1', 'c/Autre.md': 'h2' }))).toBe('b/Plantes.md');
+  });
+  it('aucun autre chemin avec ce contenu → suppression (null)', () => {
+    expect(findMovedTarget('a/Plantes.md', 'h1', lookup({ 'c/Autre.md': 'h2' }))).toBeNull();
+  });
+  it('fichier vide : jamais apparié', () => {
+    expect(findMovedTarget('a/vide.md', EMPTY_SHA256, lookup({ 'b/vide.md': EMPTY_SHA256 }))).toBeNull();
+  });
+  it('plusieurs candidats : le même nom de fichier tranche, sinon revue', () => {
+    expect(findMovedTarget('a/Plantes.md', 'h1', lookup({ 'b/Plantes.md': 'h1', 'c/Copie.md': 'h1' }))).toBe('b/Plantes.md');
+    expect(findMovedTarget('a/Plantes.md', 'h1', lookup({ 'b/X.md': 'h1', 'c/Y.md': 'h1' }))).toBeNull();
+  });
+  it('la corbeille ne compte pas comme nouveau chemin', () => {
+    expect(findMovedTarget('a/Plantes.md', 'h1', lookup({ '.trash/Plantes.md': 'h1' }))).toBeNull();
   });
 });

@@ -45,6 +45,9 @@ export type SyncSettings = {
   // Option (30/12/2026) : NE PAS mettre la synchro en pause quand une mise
   // à jour de l'app est détectée. false par défaut = comportement historique.
   skipPauseAfterUpdate: boolean;
+  // Option (31/12/2026) : mettre à la corbeille, sans demander, les fichiers
+  // VRAIMENT supprimés sur un autre appareil. false par défaut.
+  autoTrashRemoteDeletions: boolean;
   // « Résolution des conflits » (conflictResolution.ts) : fusion automatique
   // (défaut) ou fichier de conflit visible à côté de la note.
   conflictResolution: ConflictResolution;
@@ -69,6 +72,7 @@ export const DEFAULT_SYNC_SETTINGS: SyncSettings = {
   lastSeenVersion: null,
   pausedAfterUpdate: false,
   skipPauseAfterUpdate: false,
+  autoTrashRemoteDeletions: false,
   conflictResolution: 'merge',
 };
 
@@ -124,6 +128,7 @@ export function normalizeSyncSettings(raw: unknown): SyncSettings {
     lastSeenVersion: typeof r.lastSeenVersion === 'string' ? r.lastSeenVersion : null,
     pausedAfterUpdate: r.pausedAfterUpdate === true,
     skipPauseAfterUpdate: r.skipPauseAfterUpdate === true,
+    autoTrashRemoteDeletions: r.autoTrashRemoteDeletions === true,
     conflictResolution: normalizeConflictResolution(r.conflictResolution),
   };
 }

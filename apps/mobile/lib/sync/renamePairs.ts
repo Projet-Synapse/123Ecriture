@@ -71,3 +71,38 @@ export function pairRenames(removed: RenameSide[], added: RenameSide[]): RenameP
 
   return pairs.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
 }
+
+//////// Déplacements détectés APRÈS coup (31/12/2026) ///////////////////////
+//
+// Un fichier déplacé sur un autre appareil laisse une pierre tombale à
+// l'ancien chemin. Si le nouveau chemin est arrivé au MÊME cycle, le plan
+// l'apparie (pairRenames). Mais si le nouveau chemin était déjà là (reçu
+// avant, ou demande restée en attente depuis des jours), plus rien ne
+// l'appariait : l'ancien chemin restait « supprimé » dans la liste
+// d'approbation.
+//
+// Ici : l'ancien chemin est un déplacement si un AUTRE chemin, vivant dans
+// le cloud, porte exactement le même contenu (empreinte), et si le fichier
+// local n'a pas été modifié ici. Plusieurs candidats : on préfère le même
+// nom de fichier ; sinon on ne tranche pas (revue).
+
+export type MoveLookup = {
+  // Chemins vivants dans le cloud (non tombstonés) → empreinte.
+  remoteAlive: ReadonlyMap<string, string>;
+  // Fichiers locaux → empreinte.
+  local: ReadonlyMap<string, string>;
+};
+
+const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+
+export function findMovedTarget(oldPath: string, hash: string, lookup: MoveLookup): string | null {
+  if (!hash || hash === EMPTY_SHA256) return null;
+  const candidates = [...lookup.remoteAlive.entries()]
+    .filter(([p, h]) => p !== oldPath && h === hash && !p.startsWith('.trash/'))
+    .map(([p]) => p)
+    .sort();
+  if (candidates.length === 0) return null;
+  if (candidates.length === 1) return candidates[0];
+  const sameName = candidates.filter((p) => baseName(p) === baseName(oldPath));
+  return sameName.length === 1 ? sameName[0] : null;
+}
