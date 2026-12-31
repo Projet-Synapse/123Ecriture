@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useColorScheme } from 'react-native';
 
-import { DEFAULT_CANVAS_TOOLBAR_ORDER } from '../lib/editor/canvasToolbarActions';
+import { DEFAULT_CANVAS_TOOLBAR_ORDER, mergeCanvasToolbarOrder } from '../lib/editor/canvasToolbarActions';
 import { remapPathsAfterRename } from '../lib/notes/renameTarget';
 import { normalizeLockedPaths, remapAiLocks, toggleAiLock as toggleAiLockPure } from '../lib/ai/aiLock';
 import { normalizeAiGateway, remapGatewayFolderPaths, type AiGatewaySettings } from '../lib/ai/aiPolicy';
@@ -242,6 +242,10 @@ function mergeStoredPreferences(stored: Partial<Preferences> | null | undefined)
   // individuels, sans quoi ce bouton disparaîtrait de la barre pour une
   // utilisatrice ayant déjà personnalisé son ordre.
   merged.notesToolbarOrder = normalizeNotesToolbarOrder(merged.notesToolbarOrder);
+  // Le fichier du coffre (.123ecriture/preferences.json) passe ici, pas par
+  // mergeToolbarOrder des adaptateurs locaux : une ancienne liste canvas
+  // (texte + note seulement) masquait les boutons ajoutés ensuite.
+  merged.canvasToolbarOrder = mergeCanvasToolbarOrder(merged.canvasToolbarOrder);
   // Groupes v0.4.43 : si la préférence n'existe pas encore sur disque,
   // migration depuis l'ancien ordre plat (respect des masqués/groupes
   // d'alors) ; sinon simple complétion des boutons nouveaux.
