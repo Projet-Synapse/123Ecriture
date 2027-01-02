@@ -29,6 +29,8 @@ export type AiStoredMessage = {
   at: string;
   // Références lisibles des notes jointes (pas le contenu).
   attachments?: AiStoredAttachment[];
+  // Note ouverte jointe par la case « Joindre la note ouverte » au moment de l'envoi.
+  openNote?: { relPath: string; name: string };
   // Génération arrêtée (bouton Stop, ou appli fermée avant la fin).
   status?: 'interrupted';
   // Réponses précédentes après un « Régénérer ». `content` est toujours
@@ -127,6 +129,10 @@ export function parseAiConversations(text: string | null | undefined): AiConvers
               )
               .map((m) => {
                 const attachments = parseStoredAttachments(m.attachments);
+                const openNote =
+                  m.role === 'user' && m.openNote && typeof m.openNote === 'object' && typeof m.openNote.relPath === 'string' && m.openNote.relPath.trim()
+                    ? { relPath: m.openNote.relPath, name: typeof m.openNote.name === 'string' && m.openNote.name.trim() ? m.openNote.name : m.openNote.relPath }
+                    : undefined;
                 const variants = m.role === 'assistant' ? parseStoredVariants(m.variants) : undefined;
                 const variantIndex = variants ? parseVariantIndex(m.variantIndex, variants.length) : undefined;
                 const processVariants = variants ? parseProcessVariants(m.processVariants, variants.length) : undefined;
@@ -142,6 +148,7 @@ export function parseAiConversations(text: string | null | undefined): AiConvers
                   content: variants ? variants[variantIndex ?? variants.length - 1] : m.content,
                   at: typeof m.at === 'string' ? m.at : '',
                   attachments,
+                  openNote,
                   status: m.status === 'interrupted' ? ('interrupted' as const) : undefined,
                   variants,
                   variantIndex,
