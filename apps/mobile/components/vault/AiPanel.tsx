@@ -100,6 +100,7 @@ import { AiModelPicker } from './AiModelPicker';
 import { resolveActiveAiChat } from '../../lib/ai/aiGeminiProfile';
 import { useGeminiProfile } from '../../lib/ai/aiGeminiStorage';
 import { AiAttachmentChips } from './AiAttachmentChips';
+import { AiOpenNoteChip } from './AiOpenNoteChip';
 import { AiNotePicker } from './AiNotePicker';
 import { AiSetupMenu, AiSetupPills } from './AiSetupMenu';
 import { AiLiveHeader, AiProcessView } from './AiProcessView';
@@ -825,6 +826,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
       content: trimmed,
       at: now,
       attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
+      ...(includeNote && currentNote ? { openNote: { relPath: currentNote.relPath, name: currentNote.name } } : {}),
     };
     // Le réglage en vigueur est figé dans la conversation au premier message :
     // changer le défaut plus tard ne modifie pas une conversation commencée.
@@ -1186,6 +1188,7 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
                 {msg.role === 'user' && msg.attachments && msg.attachments.length > 0 ? (
                   <AiAttachmentChips items={msg.attachments} theme={theme} />
                 ) : null}
+                {msg.role === 'user' && msg.openNote ? <AiOpenNoteChip note={msg.openNote} theme={theme} /> : null}
                 {msg.role === 'assistant' && !regeneratingThis && !isAiInterruptedMessage(msg) && (gateway.enabled || (msg.process?.steps?.length ?? 0) > 0) ? (() => {
                   const activity = summarizeAssistantTools(msg.process?.steps);
                   return (
@@ -1322,6 +1325,10 @@ export function AiPanel({ theme, variant = 'panel', onOpenSettings, currentNote,
               {currentNote ? ` (« ${currentNote.name} »)` : ' (aucune ouverte)'}
             </Text>
           </Pressable>
+
+          {includeNote && currentNote ? (
+            <AiOpenNoteChip note={currentNote} theme={theme} onRemove={() => setIncludeNoteOverride(false)} />
+          ) : null}
 
           <View
             ref={composerBoxRef}
